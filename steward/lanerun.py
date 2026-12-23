@@ -18,6 +18,7 @@ from steward import (
     expect,
     farlanes,
     hostedstart,
+    keep,
     laneaction,
     lanerecord,
     laneretire,
@@ -138,7 +139,8 @@ def escalate(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> i
 
 def _report(root: Path, environ: dict[str, str], kind: str, data: dict) -> int:
     lane = _own_lane(root, environ)
-    print(log.inert(_backend(root, lane, environ).report(lane, kind, data)))  # Orca's message id
+    print(log.inert(_backend(root, lane, environ).report(lane, kind, data)), flush=True)  # Orca's message id
+    keep.save(root, environ, lane, kind)  # last, as it may be cut off
     return 0
 
 

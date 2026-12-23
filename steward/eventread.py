@@ -64,6 +64,7 @@ SHAPES = {
     "lane.exited": {"delivered": [str]},
     "lane.read": {"ids": [str]},
     "lane.unpushed": {"head": str},
+    "lane.saved": {"saved": str, "text": str},
     "lane.undelivered": {"messages": [str]},
     "github.head": {"head": str},
     "github.review": {"review": str},

@@ -126,6 +126,7 @@ class Config(NamedTuple):
     # The host's available memory in MiB lane starts leave free ([lanes] min_available_mb); None: a share of
     # the host's (`now.floor`)
     min_available_mb: int | None
+    save_work: bool  # whether lanes save on GitHub what they have not pushed ([lanes] save_work, `keep`)
     heavy_places: int | None  # the heavy runs at once per host ([heavy] places); None: by its CPUs (`heavy`)
     heavy_time_limit: int  # seconds one may run ([heavy] time_limit)
     branch_prefix: str  # what a new lane branch starts with ([lanes] branch_prefix, `lane_branch`)
@@ -389,6 +390,7 @@ def load(root: Path) -> Config:
         due=due_seconds,
         lanes_max=bounds["max"],
         min_available_mb=bounds["min_available_mb"],
+        save_work=limits.get("save_work", bool, False),
         heavy_places=bounds["places"],
         heavy_time_limit=heavy.duration("time_limit", DEFAULT_HEAVY_TIME_LIMIT),
         branch_prefix=branch_prefix,

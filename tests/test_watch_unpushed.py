@@ -14,6 +14,19 @@ from logfixtures import LATER, T0, logged
 from steward import cache, children, lanerecord, lanewatch
 
 
+def test_unpushed_names_the_commits_only_a_remote_other_than_origin_holds(plain, monkeypatch):
+    lab = plain
+    for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(name, T0)
+    does = "git commit -q --allow-empty -m 1; git init -q --bare ../other; git remote add other $PWD/../other"
+    lab.set_behaviour(does + "; git push -q other HEAD:refs/heads/up")
+    lane = lab.started("--kind", "author", env={"STEWARD_CLOCK": T0})
+    lab.wait_unlocked(lane, "lane.exited")
+    lanewatch._tick_lanes(lab.root, {**os.environ, **LATER})
+    (event,) = logged(lab.root, "lane.unpushed")
+    assert event["data"]["text"].startswith("1 commits not pushed")
+
+
 @pytest.mark.parametrize("plant", ["pointer", "worktree config"])
 def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch, plant):
     # A live lane may flip its worktree's .git and its git dir's commondir at any moment (here between every

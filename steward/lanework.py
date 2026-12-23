@@ -34,7 +34,7 @@ SUBMODULE_CLEAN = re.compile(
 
 def work(
     source: Path, launch: dict, slug: str, subs: Iterable[changes.Submodule] = ()
-) -> tuple[str | None, list[tuple[str, ...]], list[tuple[str, ...]]]:
+) -> tuple[str | None, list[tuple[str, ...]], list[tuple[str, ...]], set[str]]:
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
     git cannot read it, its work, each as a refusal's parts in steward's words: uncommitted changes
     (`changes.CHANGES`, refused first while git cannot see all of the tree, `changes.changed`), what its git
@@ -45,7 +45,8 @@ def work(
     the shared repository's `shallow`), for `by_hand` to quote after its step. Read through the launch
     record's git directory, never the tree's own `.git`, so it reads the same whether the tree lost its git
     link or lost its directory, which leaves only what the index stages; and the work in each of its
-    checked-out submodules `subs` (`submodule_work`), named with the submodule, behind a marker of its own."""
+    checked-out submodules `subs` (`submodule_work`), named with the submodule, behind a marker of its own.
+    Last, the refs of saved work (`keep`) on origin, none unless its others hold all the lane's commits."""
     gitdir = Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
     said: list[tuple[str, ...]] = []
@@ -91,8 +92,8 @@ def work(
         listed = owngit.source_git(source, "ls-remote", url, remote=url).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
-        # commit only such a tip holds counts as not pushed, so the tree is kept.
-        tips = sorted({line.partition("\t")[0] for line in listed if line})
+        # commit only such a tip, or a ref the retire deletes (`keep`), holds counts as not pushed.
+        tips = sorted({line.partition("\t")[0] for line in listed if line and "\trefs/keep/" not in line})
         head = owngit.lane_git(source, launch, "rev-parse", "HEAD")
         # What still holds a commit once the tree is gone, steward's own git in the owner's checkout reads: a
         # shared ref or the checkout's own, by its tip, and a shared reflog or the checkout's HEAD's. A symref
@@ -109,6 +110,10 @@ def work(
         pushed = [*held, *(f"^{tip}" for tip in tips)]
         counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
         unpushed = int(owngit.source_git(source, *counted, stdin="\n".join([head, *pushed])))
+        branch = None if launch.get("resumed_by") else launch.get("branch")  # then no more the lane's own
+        had = [head, shared.get(f"refs/heads/{branch}", head)]
+        lacks = owngit.source_git(source, *counted, stdin="\n".join([*had, *(f"^{tip}" for tip in tips)]))
+        saved = {line.partition("\t")[2] for line in listed if "\trefs/keep/" in line and lacks == "0"}
         # Refs private to the tree hold commits too, and go with it: refs/worktree/*, refs/bisect/*,
         # refs/rewritten/* and the tree's reflogs, HEAD's too (#328). The lane's git names every commit a ref
         # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
@@ -124,12 +129,12 @@ def work(
         private = int(owngit.source_git(source, *reflogs, stdin="\n".join(kept)))
     except Refused as error:
         unchecked, quoted = could_not_check("commits steward could not check", error)
-        return None, [*work, unchecked], [*said, quoted]
+        return None, [*work, unchecked], [*said, quoted], set()
     if unpushed:
         work.append((f"{unpushed} commits not pushed, at HEAD ", Written(head)))
     if private:
         work.append((f"{private} commits not pushed that only the worktree's own refs and reflogs hold",))
-    return head, work, said
+    return head, work, said, saved
 
 
 def submodule_work(

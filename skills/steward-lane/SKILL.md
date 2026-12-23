@@ -62,6 +62,11 @@ Each rule carries its reason and, where there is one, the owner's words.
   so the coordinator and the gate see it, and push once per round rather than once per fix: every push starts
   CI again and makes the gated head stale. Commits are signed, pushes are never forced, and `--no-verify` is
   never used.
+- **Act on `not saved on GitHub`.** Where the project saves lanes' work, a heartbeat, `lane escalate` or `lane
+  done` prints it for work that is on this machine alone, with why. A file with a secret you ignore or remove,
+  never commit; a commit with a secret you amend, never push. A string GitHub already has, such as a test
+  fixture's, or one that is no secret, you commit and push instead. Any other file it names you commit, ignore
+  or remove, and for any other reason you clear it or push. It comes again at each save until you do.
 - **Stop what you start, and only that.** Every process, server or container you start, you stop before
   `lane done`. Record each PID when you start it, and kill only that exact PID, after
   `ps -o command= -p <pid>` shows it is still that process (Linux and macOS alike); never by pattern

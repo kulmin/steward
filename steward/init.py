@@ -241,11 +241,13 @@ codex = {config.DEFAULT_ASK_WAIT["codex"]}
 # each, could take its available memory in MiB (the available column of `free -m` on Linux; vm_stat's pages
 # free, inactive and speculative on macOS) below `min_available_mb` (unset: an eighth of each host's own
 # memory). A new lane's branch is `branch_prefix`, lowercase words ending in /, and its id, and a `--branch`
-# must start with it.
+# must start with it. `save_work`: whether each lane saves what it has not pushed, untracked files too, to
+# refs/keep/<lane> on GitHub as it reports, in private repositories alone (unset: false).
 [lanes]
 # max = 4
 # min_available_mb = 15000
 # branch_prefix = "steward/"
+# save_work = true
 
 # `steward heavy -- <command>`: how many builds, test suites and renders, of all projects, run at once on one
 # host (unset: one for every 6 of its CPUs, at least 1), and how long one may run once it has its place.

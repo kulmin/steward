@@ -13,6 +13,7 @@ from steward import (
     config,
     dispatch,
     events,
+    keep,
     laneaction,
     lanelive,
     lanelock,
@@ -321,7 +322,7 @@ def _life(rows: list) -> tuple[int, set[str]]:
 
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: set[tuple[str, str]]) -> None:
-    """UNPUSHED once per head: the lane's commits no remote has (`owngit.unpushed`), nor a head of an open
+    """UNPUSHED once per head: the lane's commits (`owngit.unpushed`) neither origin has nor a head of an open
     PR of its repo in a fresh snapshot of `watch github`'s mirror (`pushed`), the oldest past UNPUSHED: a lane
     that pushed by URL leaves its remote-tracking ref behind (#407). Read from those refs and the mirror,
     which a tick can afford, never asking origin: a lane that forges a ref, or points its `commondir` at refs
@@ -331,27 +332,26 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: s
     if not worktree.is_dir():
         return
     # ended with `--`, so a top-level entry named HEAD (`head` where names fold) is never ambiguous (#369)
-    revisions = [*owngit.unpushed(record), "--not", "--remotes", "--"]
+    revisions = [*owngit.unpushed(record), "--not", "--remotes=origin", "--"]
+    saves = rows if config.load(root).save_work else []  # given up, its refs may be gone
     # The mirrored heads go on stdin, each one revision; one this clone does not hold is left out
     # (`--ignore-missing`), never fetched (`lane_git`), so its commits count as not pushed.
-    heads = "\n".join(f"^{head}" for repo, head in pushed if repo == record["repo"])
-    log = owngit.lane_git(
+    heads = [head for repo, head in pushed if repo == record["repo"]] + [keep.last(saves, "saved")]
+    listing = owngit.lane_git(
         root / "src" / record["repo"],
         record,
         *("log", "--format=%H %ct", "--ignore-missing", "--stdin", *revisions),
-        stdin=heads,
+        stdin="\n".join(f"^{head}" for head in heads if head),
     )
-    commits = [line.split() for line in log.splitlines()]
+    commits = [line.split() for line in listing.splitlines()]
     if not commits:
         return
     head, oldest = commits[0][0], min(int(seconds) for _, seconds in commits)
     flagged = {lanes.event_data(row).get("head") for row in rows if row["kind"] == "lane.unpushed"}
     if now - oldest >= UNPUSHED and head not in flagged:
-        write(
-            "lane.unpushed",
-            f"{len(commits)} commits not pushed, the oldest for {clock.span(now - oldest)}",
-            head=head,
-        )
+        text = f"{len(commits)} commits not pushed, the oldest for {clock.span(now - oldest)}"
+        why = Written(keep.last(saves, "text"))
+        write("lane.unpushed", log.fitted(text, why and ". ", why), head=head)
 
 
 watch.WATCHERS["lanes"] = watch.Watcher(

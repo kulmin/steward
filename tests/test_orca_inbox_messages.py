@@ -284,9 +284,15 @@ def test_orcas_notice_of_a_message_unread_in_the_lanes_turn_reaches_nobody_and_a
     lane = lab.started("--kind", "investigate")
     lab.wait_kind(lane, "lane.heartbeat")
     dispatch = data_of(lab, lane, "lane.dispatched")["dispatch"]
-    sent = steward("lane", "send", lane, "--body", "Redirect", cwd=lab.root).stdout.strip()
     by_hand = ["--to", f"dispatch:{dispatch}", "--type", "merge_ready", "--subject", "s", "--body", "by hand"]
+
+    def send():
+        return steward("lane", "send", lane, "--body", "Redirect", cwd=lab.root).stdout.strip()
+
+    sent = send()
     unlogged = raw("orchestration", "send", *by_hand)["message"]["id"]
+    later = send()
+    send()  # after each notice was written, so none counts it
     turn = (
         f"Queued. dispatch:{dispatch}'s terminal is running a program Orca does not type into; delivery "
         "waits until the agent is back at its prompt."
@@ -295,15 +301,23 @@ def test_orcas_notice_of_a_message_unread_in_the_lanes_turn_reaches_nobody_and_a
         f"Queued. dispatch:{dispatch}'s terminal has typed text that is not sent yet; delivery is held until "
         "it is sent or cleared."
     )
-    # In its turn; at its prompt; and in its turn, of a message steward's log does not hold, so cannot time
-    for latest, reason in ((sent, turn), (sent, draft), (unlogged, turn)):
-        payload = {"dispatchId": dispatch, "kind": "held", "reason": reason, "latestMessageId": latest}
-        body = f"1 queued message for the worker of {lane} is still unread: {reason} ({latest})"
-        orca_send(lab, lane, "escalation", "--body", body, "--subject", "s", "--payload", json.dumps(payload))
-    drained = steward("inbox", "drain", cwd=lab.root)
-    assert drained.returncode == 0, drained.stderr
-    assert [line for line in drained.stdout.splitlines() if "escalation: " in line] == [
-        f"  {lane} escalation: 1 queued message for the worker of {lane} is still unread: {reason} ({latest})"
-        for latest, reason in ((sent, draft), (unlogged, turn))
-    ]
+
+    def drained(*notices):
+        """The escalations a drain prints once Orca sent `notices`: each its latest, count and reason."""
+        for latest, count, reason in notices:
+            payload = {"dispatchId": dispatch, "kind": "held", "reason": reason, "unreadCount": count}
+            payload = json.dumps({**payload, "latestMessageId": latest})
+            orca_send(lab, lane, "escalation", "--body", latest, "--subject", "s", "--payload", payload)
+        result = steward("inbox", "drain", cwd=lab.root)
+        assert result.returncode == 0, result.stderr
+        return [line for line in result.stdout.splitlines() if "escalation: " in line]
+
+    # In its turn; at its prompt; and in its turn, of a message steward's log does not hold, so cannot time:
+    # the latest, and one before the latest
+    said = drained((sent, 1, turn), (sent, 1, draft), (unlogged, 2, turn), (later, 3, turn))
+    assert said == [f"  {lane} escalation: {latest}" for latest in (sent, unlogged, later)]
+    escalations = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.escalation"]
+    assert [data["latest"] for data in escalations] == [sent, unlogged, later]  # for `lanewatch`
+    lanes.append(lab.root, lane, "lane.read", {"ids": [later]}, os.environ, by=lanes.actor(lane))
+    assert drained((later, 3, turn)) == said  # read meanwhile: the delivery not acknowledged, and no more
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))

@@ -106,6 +106,11 @@ class Lane:
         """Replies and messages the agent has not read yet, oldest first."""
         return [event for key, event in self.messages.items() if key not in self.read]
 
+    def through(self, message: object) -> list[str]:
+        """The ids of its replies and messages up to `message`, oldest first, or none when it is not one."""
+        ids = list(self.messages)
+        return ids[: ids.index(message) + 1] if message in ids else []
+
     def deliverable(self) -> list[dict]:
         """The unread ones a relaunch may still deliver: each at most MAX_DELIVERIES times."""
         return [
@@ -199,7 +204,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
         elif kind == "lane.ask":
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
-            lane.messages[key] = {"id": key, "kind": kind, "data": data}
+            lane.messages[key] = {"id": key, "kind": kind, "data": data, "ts": row["ts"]}
         # an exit's are a refused relaunch's (`plainrelaunch.relaunch`)
         if kind in ("lane.resumed", "lane.exited"):
             delivered = data.get("delivered") or []  # a list of strs (`eventread.SHAPES`)

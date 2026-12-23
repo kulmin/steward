@@ -18,7 +18,6 @@ from steward import (
     lanerecord,
     lanes,
     log,
-    orcainbox,
     owngit,
     plainrelaunch,
     process,
@@ -71,8 +70,6 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             if name not in backends:
                 backends[name] = laneaction.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows, pushed)
-            if name == "orca" and state.status not in lanes.TERMINAL:
-                _unread(root, environ, now.timestamp(), lane)
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
@@ -190,6 +187,12 @@ def _check_lane(
                 step = f"): fix the cause, then `steward lane send {state.id}` it again, or retire the lane"
                 why = Written(current.exited or what)
                 write("lane.undelivered", log.fitted(given, why, step), messages=spent)
+            judges = backend.name == "orca" and launched and current.status not in lanes.TERMINAL
+            late = _late(now, current, rows, told) if judges else {}
+            if ids := list(late)[: lanes.BATCH]:
+                text = f"its agent has not read message {', '.join(ids)} for {clock.span(late[ids[0]])}, "
+                text += "as long as a stall takes: read its terminal, then steer, restart or retire the lane"
+                write("lane.undelivered", log.fitted(text), messages=ids)
             # PROMPT once per wait on an input prompt: an agent that waits sends no sign of life, so STALL
             # alone would say only that, 25 minutes on, and a lane that asked may wait on one too (#332).
             # - A read that finds no wait (False) ends the wait, stamped or not. One that cannot tell (None:
@@ -257,31 +260,14 @@ def _check_lane(
         _UNCHECKED.discard(state.id)
 
 
-def _unread(root: Path, environ: dict[str, str], now: float, lane: str) -> None:
-    """UNDELIVERED once per reply or message an Orca lane's agent has not read for STALL seconds (#823), in a
-    turn or not: the inbox drops Orca's notice of one unread in a turn (`orcainbox`), and Orca says none
-    again. Not one sent before a notice of Orca's that the inbox did log, which said it."""
-    rows = lanes.history(root, lane)
-    sent: dict[str, str] = {}  # message id → when it was sent, of those nothing said yet
-    for row in rows:
-        data = lanes.event_data(row)
-        if row["kind"] in lanes.MESSAGE_KINDS:
-            sent[lanes.message_id(row, data)] = row["ts"]
-        elif str(data.get("message")).startswith(orcainbox.UNREAD_NOTICE):
-            sent.clear()
-        elif row["kind"] == "lane.undelivered":
-            for key in data.get("messages") or []:
-                sent.pop(key, None)
-    waits = {
-        message["id"]: now - datetime.datetime.fromisoformat(sent[message["id"]]).timestamp()
-        for message in lanes.fold(rows).unread()
-        if message["id"] in sent
-    }
-    if late := [key for key, waited in waits.items() if waited >= STALL][: lanes.BATCH]:
-        text = f"its agent has not read message {', '.join(late)} for {clock.span(waits[late[0]])}, "
-        text += "as long as a stall takes: read its terminal, then steer, restart or retire the lane"
-        data = {"text": log.fitted(text), "messages": late}
-        lanes.append(root, lane, "lane.undelivered", data, environ, by="monitor:lanes")
+def _late(now: float, lane: Lane, rows: list, told: set[str]) -> dict[str, float]:
+    """The replies and messages an Orca lane's agent has not read for STALL seconds (#823), in a turn or not,
+    with how long each waits: the inbox drops Orca's notice of one unread in a turn (`orcainbox`), and Orca
+    says none again. Not one `told`, nor one a notice the inbox did log covers: each up to its `latest`."""
+    notices = [lanes.event_data(row).get("latest") for row in rows if row["kind"] == "lane.escalation"]
+    told = told.union(*map(lane.through, notices))
+    sent = {row["id"]: datetime.datetime.fromisoformat(row["ts"]).timestamp() for row in lane.unread()}
+    return {key: now - at for key, at in sent.items() if key not in told and now - at >= STALL}
 
 
 def _life(rows: list) -> tuple[int, set[str]]:

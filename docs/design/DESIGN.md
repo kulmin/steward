@@ -1701,12 +1701,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   Each of these is also written as the same steward event as under the plain backend, with the Orca message
   id in `message`; that id is the
   ask's or message's id in steward too. Orca's own runtime sends the Run an `escalation` when a message to a
-  worker is still unread five minutes after a send Orca held back, once, with why in its payload (`kind`
-  `held`, `reason`, `latestMessageId`; orca-ide 1.4.310 and 1.4.317). For a lane in a turn that is no news: the
+  worker is still unread five minutes after a send Orca held back, once, with why in its payload (`reason`,
+  `unreadCount`, `latestMessageId`; orca-ide 1.4.310 and 1.4.317). For a lane in a turn that is no news: the
   lane reads the message at its next `lane check` or when its turn ends. So the pull logs no event for the
   notice whose reason Orca gives only while the agent itself says it works ("is running a program Orca does
-  not type into") and whose message the log holds; any other reason (a draft, a dialog, an agent not at work)
-  and any other wording reach the coordinator as the lane's escalation. A message that stays unread is then
+  not type into") once the lane read its latest message, or while the log holds as many unread ones up to
+  that as it counts; any other reason (a draft, a dialog, an agent not at work) and any other wording reach the
+  coordinator as the lane's escalation, whose `latest` is that message. One that stays unread is then
   `watch lanes`' to say (`UNDELIVERED`, below), and `steward now` names each live lane's unread ones (#823).
   Whichever side reads a message no event records yet (one sent with
   `orca-ide` directly, as Orca's own preamble says) writes its event: the coordinator's inbox for a lane's
@@ -2335,8 +2336,8 @@ and never repeats an unchanged state:
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
   the agent's exit code and error, `UNDELIVERED` once per message a plain lane's relaunches gave up
-  or an Orca lane's agent has not read for 25 minutes, in a turn or not, unless Orca's own notice of it
-  reached the inbox (#823),
+  or an Orca lane's agent has not read for 25 minutes, in a turn or not, unless a notice of Orca's that
+  covers it (one up to its `latest`) reached the inbox (#823),
   `LOW` once per episode of low memory on the host (the host's memory limit, above),
   and `UNPUSHED` once per head when
   its oldest commit that neither a remote-tracking ref nor a mirrored head holds is 30 minutes old. A

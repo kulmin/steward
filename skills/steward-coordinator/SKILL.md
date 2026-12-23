@@ -137,9 +137,9 @@ Every wake runs the same steps, in one turn:
      steward restarted it onto the one installed: re-prove it, as the paragraph on re-proving says.
    - `UNDELIVERED` from `watch lanes`: no relaunch delivers the message it names any more, for the reason
      in parentheses. Fix that cause, then send the message again with `steward lane send <lane>`, or retire
-     the lane. Of an Orca lane it says that its agent has not read the message for 25 minutes: read the lane's
-     terminal first, as a long turn that works needs nothing. `steward now` names each live lane's unread
-     messages before that.
+     the lane. Where the line says instead that the lane's agent has not read the message for 25 minutes, read
+     the lane's terminal first, as a long turn that works needs nothing. `steward now` names each live lane's
+     unread messages before that.
    - `LOW` from `watch lanes`: the host's available memory fell below the floor, and the line names the lanes,
      of any project, that hold most. No lane starts until there is room again, and steward ends none: retire
      the lanes that settled, then steer one of yours that holds much to stop what it does not need. Leave

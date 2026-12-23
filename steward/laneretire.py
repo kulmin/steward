@@ -167,15 +167,16 @@ def retire(
         if launch.get("retired"):
             # A retire cut off between its record and its event leaves the event to this one. Only root's
             # receipt counts, in whatever form an older steward wrote it; one the lane wrote does not.
-            if not any(
+            logged = any(
                 row["kind"] == "lane.retired" and row["actor"] == "root" for row in lanes.history(root, lane)
-            ):
+            )
+            if not logged:
                 retired(root, lane, environ)
             _parked(root, lane, environ)  # and a park cut off between the two, to its event
             # What a retire before #427 left of its agent's, which `doctor` names (`lane.tmp`)
             if left := laneremove.agent_tmp(launch, environ):
                 raise Refused(f"{lane} is retired, but could not remove {recordable(*left[0])}")
-            return f"{lane} is already retired"
+            return f"{lane} is already retired" if logged else f"retired {lane}"
         launch = laneremove.completed(root, lane, launch)
         kept = _stop(backend, lane, launch, agent_stopped)
         reasons: list[tuple[str, ...]] = [kept] if kept else []
@@ -264,10 +265,10 @@ def retire(
             ]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = laneaction.joined(reasons)
-            lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             refusal = Kept(*reason)
             if present and worktree.is_dir():  # never a tree that leads through a link (`followed`)
-                refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"
+                refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"  # slow, so first
+            lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             raise refusal
         if tip:  # before the retire, so one cut off after it is recorded parked again (above)
             lanerecord.update_record(root, lane, parked=tip)

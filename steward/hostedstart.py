@@ -32,6 +32,7 @@ from steward.refusals import Refused
 # What a start's home reads in its exit code, beside 0, started, now or before, and 1 or 2, refused, which may
 # be sent again
 USED_UP = 5  # its id starts nothing any more
+KEPT = 6  # what a retire's home reads: the lane is stopped, its worktree kept
 
 
 class UsedUp(Refused):

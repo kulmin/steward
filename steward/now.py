@@ -3,12 +3,12 @@
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
 kind, PR, age and phase; the lane slots in use, the memory limit the lanes of every project on this host share
 (`[lanes]`) with where it comes from, and the other projects' live lanes; lanes whose agent exited before it
-reported done, with why; settled lanes not yet retired; stopped lanes with the reason their worktree was kept;
-lanes `handoff --park` parked, each with the command that starts it again; starts this host left unfinished
-before `lane.started`, with their worktree; the open PRs `steward watch github` mirrors, with their head, CI
-and gate verdict; root's open owner requests, each with why and the owner's step; open lane questions, marking
-the lanes that wait for them; overdue expectations; the watchers, whether each runs, with their last beat; and
-root's pins.
+reported done, with why; settled lanes not yet retired, one whose ack left it so with the step; stopped lanes
+with the reason their worktree was kept; lanes `handoff --park` parked, each with the command that starts it
+again; starts this host left unfinished before `lane.started`, with their worktree; the open PRs `steward
+watch github` mirrors, with their head, CI and gate verdict; root's open owner requests, each with why and the
+owner's step; open lane questions, marking the lanes that wait for them; overdue expectations; the watchers,
+whether each runs, with their last beat; and root's pins.
 """
 
 from __future__ import annotations
@@ -109,6 +109,9 @@ def sections(
     ).fetchall()
     monitors = {row["name"]: row for row in connection.execute("SELECT * FROM monitors")}
     pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
+    from steward import githubwatch, inboxack  # which import gate or lanestart, which import this module
+
+    unretired = inboxack.unretired(root, connection)
     live, exited, settled, stopped, parked, questions = [], [], [], [], [], []
     for row in rows:
         state = states[row["id"]]
@@ -144,7 +147,8 @@ def sections(
                 f"{row['id'] if named else shlex.quote(row['id'])}  {kind}  {where(row)}{at}: {then}"
             )
         else:
-            settled.append(f"{row['id']}  {kind}  {row['status']}  {where(row)}")
+            step = f": {inboxack.STEP}" if row["id"] in unretired else ""
+            settled.append(f"{row['id']}  {kind}  {row['status']}  {where(row)}{step}")
         for ask, data in state.asks.items() if state and row["status"] in LIVE else ():
             if state.reply_to(ask) is None:
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
@@ -155,8 +159,6 @@ def sections(
             root, {row["id"] for row in connection.execute("SELECT id FROM lanes")}
         ).items()
     ]
-    from steward import githubwatch  # which imports gate, which imports this module
-
     watchers = []
     # Every one, as doctor names them: one that never ran here has no file (#174).
     for name in watch.instances(root):

@@ -34,8 +34,7 @@ from steward.lanes import Lane
 from steward.refusals import Refused, Written
 
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life or work
-ENDED = 3 * 60  # seconds after which a turn that ended without a report is a STALL
-LONG = 90 * 60  # seconds after which a lane that works, or waits for its own run, without a word is said once
+LONG = 90 * 60  # seconds a lane may work without a word, or wait for one run of its own, unsaid
 UNSENT = 60  # seconds after its dispatch from which the watcher looks for an Orca lane's unsent brief
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 LOW = "lanes.low"  # whether `watch lanes` said LOW and no lane may start since (`_memory`); no `.json` either
@@ -45,9 +44,9 @@ _UNSHOWN: set[str] = set()  # and those whose terminal Orca last could not show,
 _UNREAD: set[str] = set()  # and those whose prompt's draft Orca last could not read, which it said once
 # The unstamped wait of each lane `watch lanes` said PROMPT for: its sign of life, its key
 _UNSTAMPED: dict[str, tuple[str, str]] = renewal.KEPT.setdefault("unstamped", {})
-# Each lane's last sign of life, by its event's id, and when it was last seen at work since, so a tick that
-# cannot read its turn changes nothing
-_WORKED: dict[str, tuple[str, float]] = renewal.KEPT.setdefault("worked", {})
+# Each lane's last sign of life, by its event's id, and of life or work, so a tick that cannot read its work
+# changes nothing
+_SEEN: dict[str, tuple[str, float]] = renewal.KEPT.setdefault("seen", {})
 
 
 @lanerecord.once()  # the coordinator check of each Orca call reads the launch records once a tick (#490)
@@ -129,7 +128,7 @@ def _check_lane(
         lanes.append(root, state.id, kind, {"text": text, **data}, environ, by="monitor:lanes")
 
     # Every verdict but STALL, and the relaunch, acts on what steward launched here: a lane with no launch
-    # record on this host is only judged STALL, from its events (`_silent`).
+    # record on this host is only judged STALL, from its events.
     record = lanerecord.record(root, state.id)
     relaunched = (
         record is not None
@@ -150,7 +149,7 @@ def _check_lane(
             current = lanes.fold(rows) or state
             life, since = _life(rows)
             last = str(rows[life]["ts"])  # a synced line's may be missing: a ValueError, reported per lane
-            alive_at = datetime.datetime.fromisoformat(last).timestamp()
+            quiet = now - datetime.datetime.fromisoformat(last).timestamp()
             record = lanerecord.record(root, state.id)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
             live = current.status in ("starting", "running", "exited")
@@ -184,11 +183,7 @@ def _check_lane(
             if judged and not plainrelaunch.due(record, current) and "lane.dead" not in since:
                 write("lane.dead", log.fitted(f"{what} (", Written(current.exited or current.status), ")"))
             elif not gone and live:
-                kind, *text = _silent(backend, current, rows[life]["id"], alive_at, now) or (None,)
-                # Each once since the last sign of life, but for a STALL from before the LONG: it worked since
-                past = since[since.index("lane.long") :] if "lane.long" in since else since
-                if kind and kind not in past:
-                    write(kind, log.fitted(*text))
+                _silent(backend, current, rows, rows[life]["id"], quiet, now, write)
             # UNDELIVERED once per unread message past MAX_DELIVERIES while nothing runs the agent: no
             # relaunch delivers it any more, refused or unread, so the coordinator is told what to do (#488),
             # and why: the last launch's exit, or that nothing runs it, for one that recorded none.
@@ -270,34 +265,35 @@ def _check_lane(
         _UNCHECKED.discard(state.id)
 
 
-def _silent(backend, state: Lane, last: str, life: float, now: float) -> tuple[str, ...] | None:
-    """The event a lane that runs is due, and its text's parts (#824), by its last sign of life (the event
-    `last`, at `life`) and its agent's turn, whose steps, and whose wait for a background run of its own, are
-    signs of work: `lane.stall` STALL seconds after the last of either, or ENDED seconds after a turn that
-    ended without a report; `lane.long` for one still at work LONG seconds after its last sign of life."""
-    quiet, turn = now - life, None
-    if quiet < ENDED:
-        return None
+def _silent(backend, state: Lane, rows: list, last: str, quiet: float, now: float, write) -> None:
+    """STALL of a lane that runs, once STALL seconds passed since it was last seen at work: its last sign of
+    life (the event `last`, `quiet` seconds ago), its agent's last step, or now while that waits for a
+    background run of its own (#824). LONG for one seen at work since, once LONG seconds passed since that
+    sign of life, or since that wait began. Neither holds back the next: a STALL is said again once the lane
+    was seen at work after it, a LONG for each wait and each sign of life."""
+    work = None
     # Orca's refusal, or files that cannot be read, tell nothing
     with contextlib.suppress(OSError, ValueError, RecursionError, Refused, orca.OrcaError):
-        turn = backend.turn(state.id)
-    waits = turn is not None and turn.waits is not None
-    kept, worked = _WORKED.get(state.id, (last, life))
-    worked = max(worked if kept == last else life, now if waits else turn.at if turn else life)
-    _WORKED[state.id] = last, worked
+        work = backend.work(state.id)
+    waits = work is not None and work.waits is not None
+    kept, seen = _SEEN.get(state.id, (last, 0.0))
+    seen = max(now - quiet, seen if kept == last else 0.0, now if waits else work.at if work else 0.0)
+    _SEEN[state.id] = last, seen
     silent = f"no heartbeat or phase change for {clock.span(quiet)}"
-    ago = f"{clock.span(now - turn.at)} ago" if turn else ""
-    # Before its first heartbeat no turn may have begun; the others wait for root, or are about to read it
-    due = state.phase and not (state.open_ask() or state.escalated or state.unread())
-    if due and turn and not turn.runs and now - worked >= ENDED:
-        return "lane.stall", f"its turn ended {ago} without a report"
-    if now - worked >= STALL:
-        return "lane.stall", f"{silent} (phase ", Written(state.phase or "-"), ")"
-    if quiet >= LONG and waits:
-        return "lane.long", f"{silent}; its turn ended {ago}, and it waits for its run: ", Written(turn.waits)
-    if quiet >= LONG and turn and turn.runs:
-        return "lane.long", f"{silent}; its turn runs, its last step {ago}"
-    return None
+    if now - seen >= STALL:
+        stalls = [row["ts"] for row in rows if row["kind"] == "lane.stall"][-1:]
+        if not stalls or datetime.datetime.fromisoformat(stalls[0]).timestamp() < seen:
+            write("lane.stall", log.fitted(f"{silent} (phase ", Written(state.phase or "-"), ")"))
+        return
+    if waits:
+        of, long = work.at, now - work.at
+        text = f"its agent has waited {clock.span(long)} for its background run: ", Written(work.waits)
+    else:
+        of, long = last, quiet
+        text = (f"{silent}; its last step {clock.span(now - seen)} ago",)
+    said = [lanes.event_data(row).get("of") for row in rows if row["kind"] == "lane.long"]
+    if long >= LONG and of not in said:
+        write("lane.long", log.fitted(*text), of=of)
 
 
 def _late(now: float, lane: Lane, rows: list, told: set[str]) -> dict[str, float]:
@@ -310,9 +306,9 @@ def _late(now: float, lane: Lane, rows: list, told: set[str]) -> dict[str, float
     return {key: now - at for key, at in sent.items() if key not in told and now - at >= STALL}
 
 
-def _life(rows: list) -> tuple[int, list[str]]:
+def _life(rows: list) -> tuple[int, set[str]]:
     """The index of the lane's last sign of life (the last event of the lane, its supervisor or root, but a
-    message to it), and the kinds this watcher wrote since then, in order."""
+    message to it), and the kinds this watcher wrote since then."""
     life = max(
         (
             index
@@ -321,7 +317,7 @@ def _life(rows: list) -> tuple[int, list[str]]:
         ),
         default=0,
     )
-    return life, [row["kind"] for row in rows[life + 1 :]]
+    return life, {row["kind"] for row in rows[life + 1 :]}
 
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: set[tuple[str, str]]) -> None:

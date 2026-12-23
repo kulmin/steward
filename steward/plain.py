@@ -25,7 +25,6 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import (
-    agentsession,
     blobs,
     environment,
     lanelock,
@@ -36,7 +35,7 @@ from steward import (
     plaintmux,
     refusals,
 )
-from steward.dispatch import DispatchBackend, Target, Turn, new_tree, worktrees_dir
+from steward.dispatch import DispatchBackend, Target, Work, new_tree, worktrees_dir, written
 from steward.lanes import Lane
 from steward.lanetree import add_worktree, remove_worktree
 from steward.log import ERRORS
@@ -170,18 +169,14 @@ class PlainBackend(DispatchBackend):
         written, so it never shows an input prompt to wait on."""
         return False
 
-    def turn(self, lane: str) -> Turn | None:
-        """A headless agent runs one turn and exits, so while it runs its turn does. Its last step is what
-        Claude last wrote to its transcript, as its log holds only its last words, and Codex to its log."""
+    def work(self, lane: str) -> Work | None:
+        """By Claude's transcript or a subagent's, as its log holds only its last words, or Codex's log."""
         record = lanerecord.owned(self.root, lane)
         if record.get("agent") == "codex":
-            try:
-                return Turn(True, (worktrees_dir(self.root) / f"{lane}.log").stat().st_mtime)
-            except FileNotFoundError:
-                return None
-        session = record.get("session")
-        home = environment.claude_dir(self.environ)
-        return agentsession.claude_turn(home, session) if plainargv.resumable(session) else None
+            return written([worktrees_dir(self.root) / f"{lane}.log"])
+        session, projects = record.get("session"), environment.claude_dir(self.environ) / "projects"
+        names = (f"{session}.jsonl", f"{session}/subagents/*.jsonl") if plainargv.resumable(session) else ()
+        return written(path for name in names for path in projects.glob(f"*/{name}"))
 
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
         """Stop the supervisor's group (`plainspawn.end_supervisor`), a `plainspawn.unresolved` one's once

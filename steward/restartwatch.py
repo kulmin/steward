@@ -32,7 +32,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import (
-    agentsession,
     arming,
     dispatch,
     lanelive,
@@ -47,6 +46,7 @@ from steward import (
 from steward.project import ProjectError
 from steward.refusals import Refusal, Refused, Written, parts
 
+TAIL = 4 << 20  # bytes of a transcript's end read for its last turn
 ROOT_WAIT = 120.0  # seconds a session started again may take to be seen running on the installed version
 RUN_WAIT = 30.0  # seconds a call of tmux, systemctl, systemd-run or open may take
 READY_WAIT = 120.0  # seconds a started Orca may take to answer as running
@@ -93,16 +93,39 @@ def _session(record: dict) -> Session | None:
             path = max(home.glob("sessions/*/*/*/rollout-*.jsonl"), key=lambda each: each.stat().st_mtime)
         if not (named and path and path.name.endswith(f"{named}.jsonl")):
             return None
-        with path.open("rb") as file:
-            idle, written = agentsession.ended(record["agent"], file), path.stat().st_mtime
+        rows, written = _rows(path), path.stat().st_mtime
     except (IndexError, OSError, ValueError):  # no such file, or none that holds JSON
         return None
-    return Session(named, version if isinstance(version, str) else None, idle, written)
+    idle = None
+    for row in reversed(rows):
+        if record["agent"] == "claude":
+            ends, begins = row.get("subtype") == "turn_duration", row.get("type") in ("user", "assistant")
+        else:
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            kind = payload.get("type") if row.get("type") == "event_msg" else None
+            ends, begins = kind in ("task_complete", "turn_aborted"), kind == "task_started"
+        if idle is None and (ends or begins):
+            idle = ends
+    return Session(named, version if isinstance(version, str) else None, bool(idle), written)
 
 
 def _escaped(text: str) -> str:
     """`text` as a glob matches it alone."""
     return re.sub(r"([*?\[])", r"[\1]", text)
+
+
+def _rows(path: Path) -> list[dict]:
+    """The JSON objects of a transcript's last TAIL bytes, in order."""
+    with path.open("rb") as file:
+        size = file.seek(0, os.SEEK_END)
+        file.seek(max(0, size - TAIL))
+        lines = file.read().split(b"\n")
+    rows = []
+    for line in lines[1:] if size > TAIL else lines:  # the first one cut in the middle
+        with contextlib.suppress(ValueError, RecursionError):  # a line cut short, or nested past the decoder
+            if isinstance(row := json.loads(line), dict):
+                rows.append(row)
+    return rows
 
 
 # The watcher.

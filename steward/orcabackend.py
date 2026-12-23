@@ -30,7 +30,6 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import (
-    agentsession,
     codexhome,
     lanelock,
     lanerecord,
@@ -44,7 +43,7 @@ from steward import (
     plain,
     scrub,
 )
-from steward.dispatch import DispatchBackend, Turn
+from steward.dispatch import DispatchBackend, Work, written
 from steward.lanes import Lane
 from steward.orcainbox import OrcaInbox
 from steward.orcastart import OrcaStart
@@ -175,14 +174,13 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
             self._workers[run] = recorded, (workers := self._orca(orcaworkers.workers, run))
         return next((worker for worker in workers if worker.dispatch == record["dispatch"]), None)
 
-    def turn(self, lane: str) -> Turn | None:
-        """The agent's turn, by what its hooks told Orca (`orcaworkers.turn`), or a Codex's, which has none
-        there, by its rollout in the lane's own home."""
+    def work(self, lane: str) -> Work | None:
+        """By what its hooks told Orca, or a Codex's, which has none there, by any session in its own home."""
         record = self._dispatched(lane)
         if record.get("agent") == "codex":
-            return agentsession.codex_turn(codexhome.codex_home(self.root, lane))
+            return written(codexhome.codex_home(self.root, lane).glob("sessions/*/*/*/rollout-*.jsonl"))
         worker = self._worker(record)
-        return worker and orcaworkers.turn(worker)
+        return worker and orcaworkers.work(worker)
 
     def prompt(self, lane: str) -> tuple[int | float | None, str] | bool | None:
         terminal = lanerecord.owned(self.root, lane).get("terminal")

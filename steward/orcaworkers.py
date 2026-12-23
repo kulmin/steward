@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import orca
-from steward.dispatch import Turn
+from steward.dispatch import Work
 from steward.refusals import Written
 
 # Milliseconds Orca may take to make a worker ready, below `orca.CALL_TIMEOUT`: past it Orca still answers,
@@ -50,7 +50,7 @@ class Worker(NamedTuple):
     dispatch: str
     task: str
     status: str  # the Dispatch's status: `dispatched` while the worker owns its task
-    projection: object = None  # what Orca shows of its agent, unread (`turn`)
+    projection: object = None  # what Orca shows of its agent, unread (`work`)
 
 
 def read_workers(result: dict, verb: str = "worker-list") -> list[Worker]:
@@ -66,21 +66,18 @@ def read_workers(result: dict, verb: str = "worker-list") -> list[Worker]:
     ]
 
 
-def turn(worker: Worker) -> Turn | None:
-    """The turn of the worker's agent as its hooks told Orca, which Claude's do and those of a Codex on a home
-    of steward's do not: one that ended over a background shell has a `backgroundWait`, one that ended over a
-    background subagent is still `working` (recorded: `worker-list-waits.json`, orca-ide 1.4.317). None when
+def work(worker: Worker) -> Work | None:
+    """What the worker's agent last did, as its hooks told Orca: its last step, or the background shell its
+    turn ended over (`backgroundWait`; over a background subagent there is none, orca-ide 1.4.317). None when
     Orca cannot tell: no hook, or none for 30 minutes, or the agent waits on a prompt."""
     wait = orca.get(worker.projection, "stage.backgroundWait", dict, "worker-list", True)
     if wait is not None:
         commands = orca.get(wait, "commands", list, "worker-list: backgroundWait")
         since = orca.get(wait, "since", (int, float), "worker-list: backgroundWait")
-        return Turn(False, since / 1000, ", ".join(map(str, commands)))
+        return Work(since / 1000, ", ".join(map(str, commands)))
     activity = orca.get(worker.projection, "stage.activity", str, "worker-list", True)
-    if activity not in ("working", "done"):
-        return None
     at = orca.get(worker.projection, "liveness.observedAt", (int, float), "worker-list", True)
-    return None if at is None else Turn(activity == "working", at / 1000)
+    return Work(at / 1000) if activity in ("working", "done") and at is not None else None
 
 
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).

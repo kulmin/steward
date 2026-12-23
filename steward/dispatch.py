@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import abc
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -42,12 +42,17 @@ OWNER_CODEX_HOME = "STEWARD_OWNER_CODEX_HOME"
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 
-class Turn(NamedTuple):
-    """What a lane's agent's own records show of its last turn (`DispatchBackend.turn`)."""
+class Work(NamedTuple):
+    """The last a lane's agent shows of its work (`DispatchBackend.work`)."""
 
-    runs: bool
-    at: float  # the epoch second of its last step, or of its end
-    waits: str | None = None  # it ended, and waits for this background run of its own, which wakes its agent
+    at: float  # the epoch second of its last step, or since when it waits
+    waits: str | None = None  # the background run of its own it waits for, which wakes it
+
+
+def written(paths: Iterable[Path]) -> Work | None:
+    """The last write to any of an agent's own files, as its last step; None for no file."""
+    times = [path.stat().st_mtime for path in paths]
+    return Work(max(times)) if times else None
 
 
 class DispatchBackend(abc.ABC):
@@ -127,8 +132,8 @@ class DispatchBackend(abc.ABC):
         None where the backend cannot tell."""
 
     @abc.abstractmethod
-    def turn(self, lane: str) -> Turn | None:
-        """The turn of the lane's agent, which runs; None where the backend cannot tell."""
+    def work(self, lane: str) -> Work | None:
+        """What the lane's agent last did, by its own files or Orca; None where the backend cannot tell."""
 
     @abc.abstractmethod
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:

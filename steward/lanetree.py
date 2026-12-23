@@ -65,7 +65,7 @@ def add_worktree(source: Path, path: Path, target: dispatch.Target) -> None:
         if saved := target.saved:  # its commit goes into no ref and no reflog, which a retire would count
             head = gitrun.git("rev-parse", f"{saved}^1", **how)
             steps += [("checkout", "--quiet", "--detach", head)] if head != target.sha else []
-            steps += [("read-tree", "-m", "-u", "HEAD", saved), ("reset", "--quiet")]
+            steps += [("read-tree", "--reset", "-u", saved), ("reset", "--quiet", "-N")]
         for step in steps:
             gitrun.git(*step, wait=gitrun.CHECKOUT_WAIT, **how)
     except Refused:

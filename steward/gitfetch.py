@@ -73,8 +73,8 @@ def resolve_target(
     they are, once `branch` is that branch and the tip holds all of `origin`'s, which without `pr` may have
     none yet. `at`: the commit a parked lane's `branch`, or a parked PR reader's PR, is at on origin (`lane
     redispatch`), with or without `pr`, refused unless the fetched tip, the one checked out, is exactly it;
-    one without `pr` keeps the `base` it started from. Nothing in the source checkout's branches changes
-    here."""
+    one without `pr` keeps the `base` it started from, as one resumed without a `base` does. Nothing in the
+    source checkout's branches changes here."""
     if pr is not None and kind in PR_READERS:
         # Into no ref: steward keeps none of its own among origin's branches, where one at
         # refs/remotes/origin/pr/<N> leaves no room for a branch pr/<N>/x (#771). The lane's worktree holds
@@ -103,17 +103,17 @@ def resolve_target(
             return dispatch.Target(
                 remote, branch, kept, "pr-branch", url, _local(source, branch, branch, remote)
             )
-        what, tip = f"PR #{pr}'s branch" if pr else "--branch", adopt.tip
-        if adopt.branch != branch:
-            refusal = Marked((f"{what} is not the branch of the lane it resumes",))
-            refusal = refusal.marked("The PR's branch" if pr else "The branch", name)
-            raise Refusal(*refusal.marked("The lane's branch", Written(adopt.branch)))
+        stopped, tip = adopt.launch["branch"], adopt.tip
+        if stopped != branch:
+            refusal = Marked((f"PR #{pr}'s branch is not the branch of the lane it resumes",))
+            refusal = refusal.marked("The PR's branch", name)
+            raise Refusal(*refusal.marked("The lane's branch", Written(stopped)))
         if remote and not contains(source, tip, remote):
-            of = f" of PR #{pr}" if pr else ""
-            refusal = Marked((f"origin's branch{of} has commits that the resumed lane's tip lacks",))
+            refusal = Marked(("origin's branch has commits that the resumed lane's tip lacks",))
             raise Refusal(*refusal.marked("The branch", name).marked("The tip", Written(tip)))
         local = _local(source, branch, branch, tip)
-        return dispatch.Target(tip, branch, None, "pr-branch", url, local, adopt.saved)
+        kept = None if pr else base or adopt.launch.get("base")
+        return dispatch.Target(tip, branch, kept, "pr-branch", url, local, adopt.saved)
     base = base or repo.default_branch
     name = Written(base)
     sha = fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))

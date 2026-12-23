@@ -73,35 +73,33 @@ def save(root: Path, environ: dict[str, str], lane: str, kind: str) -> None:
         print(log.inert(f"steward lane: not saved on GitHub: {text}"), file=sys.stderr)
 
 
-def taken(root: Path, source: Path, url: str, took: list[str], branch: str, own: bool) -> dispatch.Adopted:
-    """What a resume takes over of `took[0]`, whose worktree is gone: the last save of the first of `took`
-    that has one, as a lane that died before its first save left only what it took. `own`: whether `branch`
-    was that lane's on this host, so the commits there that the save lacks were made since: taken too."""
+def taken(root: Path, source: Path, url: str, gone: str, launch: dict) -> dispatch.Adopted:
+    """What a resume takes over of the lane `gone`, whose worktree is: its last save, or, where it never made
+    one, that of the last lane it took over that did; and the commits its branch here has since."""
     listed = owngit.source_git(source, "ls-remote", url, "refs/keep/*", remote=url).split("\n")
     there = {line.partition("\trefs/keep/")[2] for line in listed}
-    lane = next((each for each in took if each in there), None)
+    lane = next((each for each in (gone, *launch.get("took", [])) if each in there), None)
     if lane is None:
-        raise Refused(f"lane {took[0]} has no worktree here and no saved work on GitHub to take over")
+        raise Refused(f"lane {gone} has no worktree here and no saved work on GitHub to take over")
     saved = gitfetch.fetch(source, url, (f"refs/keep/{lane}",))
     head, *rest = owngit.source_git(source, "rev-parse", f"{saved}^@").split()
-    tip, ref = rest[0] if rest else head, ("refs/heads/", Written(branch))
-    local = own and owngit.source_git(source, "rev-parse", "--verify", "--quiet", ref, check=False)
+    tip, ref = rest[0] if rest else head, ("refs/heads/", Written(launch["branch"]))
+    local = owngit.source_git(source, "rev-parse", "--verify", "--quiet", ref, check=False)
     if local and not gitfetch.contains(source, tip, local):
         tip = local
     when = owngit.source_git(source, "show", "--no-patch", "--format=%cI", saved, "--")
-    told = f"the worktree of lane {took[0]} is gone. This one holds what lane {lane} last saved on GitHub, "
+    told = f"the worktree of lane {gone} is gone. This one holds what lane {lane} last saved on GitHub, "
     told += f"at {when}: its commits and, as uncommitted changes, none of them staged, the rest"
     if head != tip:
+        told += f". HEAD was off the branch's tip, {tip}, as in a rebase, a bisect or before a later commit: "
         told += (
-            f". Its HEAD was not at its branch's tip, as in the middle of a rebase or before a later commit: "
-            f"yours is detached at {head}, as it was, and the branch is at {tip}. Git no longer knows of a "
-            "rebase (no `--continue`) or a conflict, which only the markers in a file show: finish it "
-            "yourself, by putting the branch's commits that HEAD lacks onto HEAD, or drop HEAD's and go back "
-            "to the branch"
+            f"yours is detached at {head}, as it was. Git no longer knows of a rebase (no `--continue`) or "
         )
+        told += "a conflict, which only the markers in a file show: put the branch's commits that HEAD lacks "
+        told += "onto HEAD yourself, or drop HEAD's and go back to the branch"
     if text := last(lanes.history(root, lane), "text"):
         told += f". Its last save said: {log.shown(log.recordable(Written(text)))}"
-    return dispatch.Adopted(branch, tip, took, saved, told)
+    return dispatch.Adopted(launch, tip, saved, told)
 
 
 def _saved(root: Path, launch: dict, lane: str, scratch: Path, before: str) -> tuple[str | None, list]:
@@ -125,7 +123,8 @@ def _saved(root: Path, launch: dict, lane: str, scratch: Path, before: str) -> t
     ahead = _ahead(git, ["--ignore-missing", head, tip, *known])
     left = _add(git, tree, head, tip, ahead)
     taken = git("write-tree", "--missing-ok")
-    if not (before or ahead or taken != git("rev-parse", f"{head}^{{tree}}")):
+    # What the lane took over is older than what it has, so its own save replaces that, though GitHub has all
+    if not (before or ahead or launch.get("took") or taken != git("rev-parse", f"{head}^{{tree}}")):
         return None, left
     slug, wait = launch["slug"], max(0, int(ends - time.monotonic()))
     if github.gh("api", f"repos/{slug}", "--jq", ".visibility", wait=wait).strip() != "private":

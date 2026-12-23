@@ -44,28 +44,23 @@ from steward.refusals import Marked, Refusal, Refused, Written
 
 @contextlib.contextmanager
 def hand_over(
-    root: Path,
-    lane: str,
-    repo: config.Repo,
-    url: str,
-    given: str | None,
-    agent_stopped: bool,
-    environ: Mapping[str, str],
+    root: Path, lane: str, repo: config.Repo, url: str, agent_stopped: bool, environ: Mapping[str, str]
 ) -> Iterator[dispatch.Adopted]:
     """Free the branch of the stopped author lane `lane` for the lane that resumes it (`lane start --resume`):
     its agent is stopped, as `lane retire` stops it, and so is the lane (`lane.stopped`), so neither `lane
     send`, a relaunch nor `watch lanes` runs or judges it again beside the lane that resumes it; its worktree,
     clean and at its branch's tip, is detached there, its check (`changes.changed`) fetching what a partial
     clone lacks of HEAD's trees from origin at `url` (`origin_url`, #144). Where that worktree is gone, or the
-    lane retired, what it saved on GitHub is taken instead (`keep.taken`); of a lane with no launch record
-    here, only once it is retired by hand, on the branch `given` to the start. Yields that branch and tip,
-    this host's launch record's, never a local branch's that no lane of steward's held, once it is detached
-    and before it records the stop: a start refused from there on names them, and a second `--resume` goes on
-    from there."""
+    lane retired, what it saved on GitHub is taken instead (`keep.taken`). Yields that branch and tip, this
+    host's launch record's, never a local branch's that no lane of steward's held, once it is detached and
+    before it records the stop: a start refused from there on names them, and a second `--resume` goes on from
+    there."""
     source = root / "src" / repo.name
-    if lanerecord.record(root, lane) is None and given and lanes.status(root, lane) == "retired":
-        yield keep.taken(root, source, url, [lane], given, own=False)
-        return
+    if lanerecord.record(root, lane) is None:
+        raise Refused(
+            f"{lanerecord.LEGACY.format(lane=lane)}; have a new lane take back what it saved on GitHub: `git "
+            f"fetch origin refs/keep/{lane} && git switch -C <branch> FETCH_HEAD`, then `git reset -N HEAD^`"
+        )
     backend = laneaction.owner_backend(root, lane, environ)
     with lanelock.locked(root, lane):  # as `lane retire`, so neither acts on a tree the other changes
         launch = lanerecord.owned(root, lane)
@@ -76,13 +71,12 @@ def hand_over(
             raise Refused(
                 f"lane {lane} is a {launch['kind']} lane of {launch['repo']}, not an author of {repo.name}"
             )
-        took = [lane, *launch.get("took", [])]
-        if launch.get("retired"):
-            yield keep.taken(root, source, url, took, launch["branch"], own=True)
-            return
         # Its start launches under this lock, so a start that has not launched yet never launches after this.
         if not launch.get("launched", True):
             raise Refused(f"lane {lane}'s start has launched no agent, so it has no commits to take over")
+        if launch.get("retired"):
+            yield keep.taken(root, source, url, lane, launch)
+            return
         if worktree is None or not launch.get("gitdir"):
             raise Refused(f"lane {lane} has no worktree whose commits a lane could take over")
         gone = not os.path.lexists(worktree)
@@ -104,12 +98,13 @@ def hand_over(
                     f"lane {lane}'s worktree {worktree}: ", *laneremove.cleared(cause, ", then resume it")
                 )
             if gone:
-                adopted = keep.taken(root, source, url, took, branch, own=True)
+                adopted = keep.taken(root, source, url, lane, launch)
                 if lanetree.counts_as_worktrees(gitdir):  # git holds the branch by its HEAD, or a rebase
                     owngit.lane_git(source, launch, "rebase", "--quit", ok=(0, 1, 128))  # else none runs
                     owngit.lane_git(source, launch, "update-ref", "--no-deref", "HEAD", "HEAD")
+                    filesystem.delete(gitdir / "BISECT_LOG")  # by which a bisect there holds the branch too
             else:
-                adopted = dispatch.Adopted(branch, _detached(source, lane, launch, repo, url), took)
+                adopted = dispatch.Adopted(launch, _detached(source, lane, launch, repo, url))
         except Refused as error:
             refused = refusals.parts(error)
             reason += (", which refused: ", *refused)
@@ -130,6 +125,9 @@ def _detached(source: Path, lane: str, launch: dict, repo: config.Repo, url: str
     # directory as its tree (#314).
     if not worktree.is_dir():
         raise Refusal(f"lane {lane} has no worktree whose commits a lane could take over")
+    if not os.path.lexists(worktree / ".git"):
+        lost = f"lane {lane}'s worktree {worktree} has no .git, so no resume can read it: keep what you need "
+        raise Refusal(f"{lost}of it, delete it, and resume the lane again from what it saved on GitHub")
     slug = launch.get("slug") or repo.slug
     subs = submodules.checked_out(source, lane, launch, slug)  # as `lane retire`
     # as `lanework.work`, and all work in a submodule, whose commits a resume carries neither
@@ -273,8 +271,9 @@ def retire(
                     elif not work:
                         says = None
                         refs = [f"refs/keep/{each}" for each in (lane, *launch.get("took", []))]
-                        ended = [f":{ref}" for ref in refs if present and ref in saved]
-                        if ended:  # not for a lost tree, which may have had more
+                        ended = [f":{ref}" for ref in refs if ref in saved]
+                        # Not for a lost tree, which may have had more, nor one its start may not have filled
+                        if ended and present and launch.get("launched", True):
                             with contextlib.suppress(Refused):
                                 url = gitfetch.origin_url(source, slug)
                                 owngit.source_git(source, "push", "--quiet", url, *ended, remote=url)

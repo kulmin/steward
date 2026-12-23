@@ -122,7 +122,7 @@ def start(
                 then += f"`steward lane start --resume {checked.resumed}` again"
             its = "its saved work on GitHub, for" if adopt.saved else "its commits on"
             stopped = f"; lane {checked.resumed} is stopped, {its} branch "
-            step = (stopped, Written(adopt.branch), f" at {adopt.tip}{then}")
+            step = (stopped, Written(adopt.launch["branch"]), f" at {adopt.tip}{then}")
         if left:  # not retired: `lane retire` retires it once what is left is gone
             step += (f"; left for `steward lane retire {lane}`: ", *laneaction.joined(left))
         parts = startchecks.denied(checked.source, error, step)
@@ -147,12 +147,11 @@ def start(
         try:
             locks.enter_context(restart.held_off(root))  # never while a restart runs, from the hand-over on
             if checked.resumed:
-                given, stopped = args.branch or checked.pr, args.agent_stopped
                 with laneretire.hand_over(
-                    root, checked.resumed, checked.repo, checked.url, given, stopped, environ
+                    root, checked.resumed, checked.repo, checked.url, args.agent_stopped, environ
                 ) as adopt:
                     pass  # `adopt` is set before the hand-over's end, which may fail too
-                branch = given or adopt.branch
+                branch = checked.pr or adopt.launch["branch"]
             target = gitfetch.resolve_target(
                 checked.source,
                 checked.repo,
@@ -170,10 +169,12 @@ def start(
             with startchecks.room(root, checked.project, environ, checked.resumed) as full:
                 if full:
                     raise Refusal(full)
+                startchecks.unshared(root, checked.repo.name, target.branch, checked.resumed)
                 try:
-                    checkout = {"branch": target.branch, "checked_out": target.sha}
+                    checkout = {"branch": target.branch, "base": target.base, "checked_out": target.sha}
                     began = clock.millis(clock.now(environ))
-                    checkout |= {"took": adopt.took} if adopt else {}
+                    # Whose saved work the retire of this lane deletes with its own
+                    checkout |= {"took": [checked.resumed, *adopt.launch.get("took", [])]} if adopt else {}
                     lanerecord.write_record(root, lane, launch | checkout | {"began": began})
                 except OSError as error:
                     raise Refusal(
@@ -323,7 +324,7 @@ def start(
             )
         try:
             # Its commits are on this lane's branch now, so `lane retire` may remove its worktree
-            if checked.resumed and lanerecord.record(root, checked.resumed):
+            if checked.resumed:
                 lanerecord.update_record(root, checked.resumed, resumed_by=lane)
             if redispatched:  # for every machine's view of the log alone, which a lane may write
                 lanes.append(root, redispatched.lane, "lane.redispatched", {"as": lane}, environ, by="root")

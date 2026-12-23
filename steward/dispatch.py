@@ -199,12 +199,10 @@ class Target(NamedTuple):
 
 
 class Adopted(NamedTuple):
-    """What a resume takes over of a stopped lane (`laneretire.hand_over`); `took`: that lane and those it
-    took over itself, whose saved work the retire of the new lane deletes with its own."""
+    """What a resume takes over of a stopped lane (`laneretire.hand_over`), by its launch record."""
 
-    branch: str
-    tip: str
-    took: list[str]
+    launch: dict
+    tip: str  # its branch's
     saved: str | None = None  # `Target.saved`, once the lane's worktree is gone
     told: str = ""  # what the brief says of that
 

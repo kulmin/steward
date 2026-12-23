@@ -87,6 +87,16 @@ def room(
         yield full or now.memory(project, environ, besides)[1]
 
 
+def unshared(root: Path, repo: str, branch: str | None, resumed: str | None) -> None:
+    """Refuse a start on `branch`, under the lock of `room`, while a lane of this host's but `resumed`, which
+    it resumes, is on it: git keeps a second one off only while a worktree has it as its HEAD."""
+    for lane, launch in lanerecord.records(root).items():
+        past = launch.get("retired") or launch.get("resumed_by") or lane == resumed
+        if branch and not past and (launch.get("repo"), launch.get("branch")) == (repo, branch):
+            refusal = Marked((f"lane {lane} is on this branch: steer or resume it, or retire it first",))
+            raise Refusal(*refusal.marked("The branch", Written(branch)))
+
+
 def denied(source: Path, error: Exception, step: tuple[str, ...] = ()) -> Marked:
     """The parts of the refusal of a start that failed, `error`, with its caller's `step`, in the one form
     (`Marked`, #320): `error`'s own words, then `step`, then what it holds behind its markers, such as what
@@ -267,8 +277,8 @@ def checked(
     earlier lane for the same work whose agent may still start, or a live one elsewhere on its PR."""
     project = config.load(root)
     check_head(args)
-    if args.branch is not None and args.pr is not None:
-        raise laneaction.UsageError("--branch is for a new branch; a lane with --pr works on the PR's own")
+    if args.branch is not None and (args.pr or args.resume) is not None:
+        raise laneaction.UsageError("--branch is for a new branch, not a PR's or a resumed lane's")
     if args.resume is not None and (args.kind != "author" or (args.pr or args.issue) is None):
         raise laneaction.UsageError(
             "--resume is for an author with --pr, or --issue before there is one: it takes over a lane's work"

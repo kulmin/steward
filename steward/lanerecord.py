@@ -122,7 +122,7 @@ LEGACY = (
 # too, as the project root and the lane id are. A path holds no NUL; an argv item may, as project.toml gave
 # it.
 RECORD = {
-    **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
+    **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "base", "checked_out"), str),
     "took": [str],  # the lanes whose work a resume took over (`dispatch.Adopted`)
     "pr": int,  # the PR a gate gates, which `gate record` trusts from here alone, never from the log
     "began": int,  # this machine's clock at the lane's start, in milliseconds (`lanes.age`), since #779

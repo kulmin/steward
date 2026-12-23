@@ -2,13 +2,14 @@
 
 import os
 import re
+import subprocess
 from pathlib import Path
 
-from helpers import steward
+from helpers import CHECKOUT, steward
 from logfixtures import T0, forge, logged, masked, planted, report
 from rootfixtures import on_host
 
-from steward import blobs, events, filesystem, inbox, lanerecord, lanes
+from steward import blobs, cache, events, filesystem, inbox, inboxack, lanelive, lanelock, lanerecord, lanes
 from steward.log import fitted
 from steward.refusals import Written
 
@@ -87,9 +88,87 @@ def test_the_ack_of_a_lanes_done_retires_it_and_keeps_a_tree_that_holds_work_sto
     assert lab.status(dirty) == "stopped" and (trees[dirty] / "notes.txt").is_file()
 
 
+def named(root):
+    """The lanes `steward now` and doctor name as acknowledged and not retired, one list for each."""
+    now, checks = (steward(command, cwd=root).stdout.splitlines() for command in ("now", "doctor"))
+    assert not [line for line in checks if "lane.retire" in line and inboxack.STEP not in line]
+    return [
+        [re.search(r"lane_\w+", line)[0] for line in said if inboxack.STEP in line] for said in (now, checks)
+    ]
+
+
+def test_an_ack_ended_before_its_retires_is_finished_by_the_next_drain_and_named_until_then(plain):
+    # Ended as a tool's time limit ends it, here while it waits for the first lane's lock: its `inbox.acked`
+    # is logged and nothing retired (#825). While it runs, none of its lanes is named, not one whose turn has
+    # not come either. The next drain says of each what the ack would have, also of one whose retire was ended
+    # between its record and its event, and leaves a tree that holds work alone from then on. It first prints
+    # what is pending, which no lane whose retire has to wait, nor a lock it cannot take, keeps back.
+    lab = plain
+    clean, dirty = (
+        lab.worked("--kind", "author"),
+        lab.worked("--kind", "author", did="echo draft > notes.txt"),
+    )
+    half = lab.worked("--kind", "author")
+    delivery = steward("inbox", "drain", cwd=lab.root).stdout.split()[1]
+    assert named(lab.root) == [[], []]  # not acknowledged yet
+    with lanelock.locked(lab.root, clean):
+        ack = subprocess.Popen(
+            [CHECKOUT / "bin" / "steward", "inbox", "drain", "--ack", delivery], cwd=lab.root
+        )
+        try:
+            lab.wait(lambda: logged(lab.root, "inbox.acked"), "the ack")
+            assert named(lab.root) == [[], []] and ack.poll() is None
+        finally:
+            ack.kill()
+            ack.wait()
+        lanerecord.update_record(lab.root, half, retired=True)
+        assert named(lab.root) == [[clean, dirty, half]] * 2
+        lanerecord.update_record(lab.root, half, parking=True)  # its park retires it, no drain
+        assert named(lab.root) == [[clean, dirty]] * 2
+        lanerecord.update_record(lab.root, half, parking=False)
+        report(lab.root, clean, "lane.escalation", {"body": "stuck"})
+        other = cache.monitors_dir(lab.root) / "other"
+        os.link(other.with_name(inboxack.LOCK), other)  # which steward refuses to lock
+        refused = steward("inbox", "drain", cwd=lab.root)
+        assert refused.returncode == 0 and refused.stderr.startswith("steward inbox drain: "), refused.stderr
+        other.unlink()
+        drain = subprocess.Popen(
+            [CHECKOUT / "bin" / "steward", "inbox", "drain"],
+            cwd=lab.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        told = drain.stdout.readline() + drain.stdout.readline()  # while the first lane's lock is held
+        assert told == refused.stdout and told.endswith(f"  {clean} escalation: stuck\n")
+    out, err = drain.communicate()
+    assert (drain.returncode, out) == (0, f"retired {clean}\nretired {half}\n"), err
+    assert err.startswith(f"steward lane retire: stopped {dirty}, not retired, its worktree kept (")
+    assert [lab.status(lane) for lane in (clean, dirty, half)] == ["retired", "stopped", "retired"]
+    assert named(lab.root) == [[], []]
+    again = steward("inbox", "drain", cwd=lab.root)
+    assert (again.returncode, again.stdout, again.stderr) == (0, told, "")
+
+
+def test_a_running_lane_whose_acknowledged_done_only_the_log_tells_is_left_alone(plain):
+    # Any lane may write the log: only an ack made on this host lets a drain stop a lane and remove its tree.
+    lab = plain
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    done = {"outcome": "succeeded", "body": "ok"}
+    lanes.append(lab.root, lane, "lane.done", done, os.environ, by=lanes.actor(lane))
+    delivery = steward("inbox", "drain", cwd=lab.root).stdout.split()[1]
+    events.append(lab.root, "inbox.acked", actor="root", data={"deliveries": [delivery]}, environ=os.environ)
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert (drained.returncode, drained.stdout, drained.stderr) == (0, "", "")
+    assert lab.status(lane) == "done" and lanelive.lives(lab.root, lane)
+    assert Path(lanerecord.record(lab.root, lane)["worktree"]).is_dir()
+
+
 def test_an_ack_whose_retire_is_refused_still_acknowledges_its_done_and_leaves_the_lane_shown(orca):
     # A retire refused before its stop (here: no Orca CLI) is said, and the ack still stands: the coordinator
-    # never processes that done again, and the lane stays `done` for `steward now` to show.
+    # never processes that done again, and the lane stays `done` for `steward now` to show, until a drain
+    # retires it.
     lab = orca
     lab.set_behaviour("steward lane done --outcome succeeded --body ok; exec sleep 60")
     lane = lab.started("--kind", "author")
@@ -97,8 +176,8 @@ def test_an_ack_whose_retire_is_refused_still_acknowledges_its_done_and_leaves_t
     delivery = steward("inbox", "drain", cwd=lab.root).stdout.split()[1]
     acked = steward("inbox", "drain", "--ack", delivery, cwd=lab.root, env={"ORCA_CLI_COMMAND": "orca-gone"})
     assert acked.returncode == 0 and acked.stderr.startswith("steward lane retire: Orca: "), acked.stderr
-    assert steward("inbox", "drain", cwd=lab.root).stdout == ""
     assert lab.status(lane) == "done"
+    assert steward("inbox", "drain", cwd=lab.root).stdout == f"retired {lane}\n"
 
 
 def test_a_delivery_that_arrives_between_the_drain_and_the_ack_of_another_is_drained_again(project):

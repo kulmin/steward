@@ -1,6 +1,7 @@
 """`steward view`'s pages, fetched from the server `test_view.py` starts: what each one shows, every text
 as text and every time in the project's time zone, the reports search, and when a page reloads."""
 
+import contextlib
 import itertools
 import json
 import os
@@ -14,7 +15,7 @@ from rootfixtures import limit_lanes
 from systemfixtures import set_memory
 from test_view import PAGES, T0, at, fetch, lane, started
 
-from steward import blobs, cache, events, lanerecord, lanes, locks, now, safefiles
+from steward import blobs, cache, events, inboxack, lanerecord, lanes, locks, now, safefiles
 from steward.viewpages import LANE_GROUPS
 
 # The fixture of the viewer's tests
@@ -289,3 +290,30 @@ def test_the_now_page_reloads_for_its_lane_budget_but_not_for_each_change_of_the
     assert [after != before for before, after in itertools.pairwise(looks)] == [True, False, True]
     page = fetch(viewer, "/")[2]
     assert "10000 MiB of memory available" in page and "a floor of 15000 MiB" in page
+
+
+def test_the_now_page_reloads_as_an_ack_ends_that_left_a_lane_unretired(project, serve):
+    # The kernel frees its lock, which no byte of log tells (#825).
+    set_memory(20000)
+    started(project, "lane_a")
+    lane(project, "lane_a", "lane.done", {"outcome": "succeeded", "body": "ok"})
+    lanerecord.state_dir(project).mkdir(parents=True, exist_ok=True)
+    lanerecord.write_record(project, "lane_a", {"backend": "plain", "kind": "author", "acked": True})
+    viewer = serve()
+    lock = cache.monitors_dir(project) / inboxack.LOCK
+    with locks.locked(lock, top=safefiles.local_dir(project), cause="held", shared=True):
+        running = version(viewer, "/")
+        assert inboxack.STEP not in fetch(viewer, "/")[2]
+    assert version(viewer, "/") != running and inboxack.STEP in fetch(viewer, "/")[2]
+
+
+def test_a_poll_of_the_now_page_neither_writes_the_cache_nor_waits_for_a_writer(project, serve):
+    # A viewer runs on through an update of steward, whose newer cache it would clear at each poll (#825).
+    set_memory(20000)
+    viewer = serve()
+    with contextlib.closing(cache.connect(project)) as newer:
+        newer.execute(f"PRAGMA user_version = {cache.SCHEMA_VERSION + 1}")
+        newer.execute("BEGIN IMMEDIATE")
+        assert version(viewer, "/") and fetch(viewer, "/")[0] == 200
+        newer.execute("ROLLBACK")
+        assert newer.execute("PRAGMA user_version").fetchone()[0] == cache.SCHEMA_VERSION + 1

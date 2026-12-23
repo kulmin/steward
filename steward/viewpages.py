@@ -15,7 +15,7 @@ import urllib.parse
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-from steward import cache, cachesearch, clock, config, lanes, log, now, report, shapes, watch
+from steward import cache, cachesearch, clock, config, inboxack, lanes, log, now, report, shapes, watch
 
 if TYPE_CHECKING:  # which imports this module
     from steward.view import Viewer
@@ -24,7 +24,7 @@ LOG_ROWS = 1000  # the Log page shows at most this many of the matching events, 
 LANE_GROUPS = {
     "Live": now.LIVE,
     "Exited": ("exited",),
-    "Settled": ("done", "failed"),
+    "Settled": inboxack.SETTLED,
     "Stopped": ("stopped",),
     "Parked": ("parked",),
     "Retired": ("retired",),
@@ -73,10 +73,10 @@ def render(
     since a blob syncs apart from its event; on the Reports page, the sections waiting for their blob,
     which a refresh indexes without a byte of log (`report.arrived`); on the Now page, the checks
     project.toml declares, of which it lists those failing, and its Lane budget but the memory
-    available, which changes on every look, with whether `lane start` refuses; and, if it
-    shows them, this host's watcher files, a group's runner's for each group project.toml declares, and
-    whether each watcher runs (every watcher tick saves a new beat, so another page would reload on each;
-    one that ended beats no more).
+    available, which changes on every look, with whether `lane start` refuses, and the lanes an ack left
+    unretired; and, if it shows them, this host's watcher files, a group's runner's for each group
+    project.toml declares, and whether each watcher runs (every watcher tick saves a new beat, so another
+    page would reload on each; one that ended beats no more).
     All but the texts are read before the render, so a change during it reloads the page."""
     offsets = connection.execute("SELECT coalesce(sum(offset), 0) FROM files").fetchone()[0]
     root = viewer.root
@@ -86,7 +86,8 @@ def render(
     if path == "/":
         project = config.load(root)
         (*limits, _), refused = now.budget(project, connection, viewer.environ)
-        shown.append([[check.name for check in project.checks], limits, bool(refused)])
+        shown += [[check.name for check in project.checks], limits, bool(refused)]
+        shown.append(inboxack.unretired(root, connection))
     if path in WATCHER_PAGES:
         rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
         shown.append([(name, rows.get(name), watch.running(root, name)) for name in watch.instances(root)])

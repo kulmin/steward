@@ -103,7 +103,7 @@ def retire(
     by_hand: bool = False,
     hosted: bool = False,
 ) -> int:
-    """`lane retire` of `lane`, as its options say; the ack of its done too (`inboxcmd`)."""
+    """`lane retire` of `lane`, as its options say; the ack of its done too (`inboxack`)."""
     lane = lanerecord.resolve(root, lane)
     if farlanes.record(root, lane):
         return farlanes.retire(root, lane, environ, agent_stopped=agent_stopped, by_hand=by_hand)
@@ -117,7 +117,7 @@ def retire(
         print(
             log.inert(f"steward lane retire: stopped {lane}, not retired{kept.held}: {said}"), file=sys.stderr
         )
-        code = 1
+        code = hostedstart.KEPT if hosted else 1
     # On every return, "already retired" too: a lane retired before retire closed them, or a retire cut off
     # after its event, would otherwise keep its expectations open and OVERDUE for good.
     expect.close_lane(root, environ, lane)

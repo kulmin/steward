@@ -557,6 +557,9 @@ takes descriptors.
   missing (§3), and warns about the old file beside the registry once every registered root has its own that
   reads as a host id, saying the owner may remove it; it names a root it cannot read, which keeps the old
   file.
+- **Unfinished acks** (`lane.retire`): the coordinator's `doctor` warns about each lane whose done is
+  acknowledged and which is not retired, with the step, `steward inbox drain` (§3, #825); none while an ack
+  runs.
 - **Agent leftovers** (`lane.tmp`): the coordinator's `doctor` warns about each lane this host retired, or
   stopped once a removal of steward's took its tree (`removing`), with each of its agent's temporary
   directories still there, its sessions' scratchpads too (`lane retire`, #427, #589), naming the one-line cleanup:
@@ -2274,10 +2277,17 @@ and never repeats an unchanged state:
   retire` does, when this host launched it and neither retired it nor parks it (`parking`, whose park
   retires it): so the retire the coordinator made by hand after every done is steward's (#544), and a tree
   that holds work is kept, the lane stopped, with the retire's refusal on stderr; one lane's refusal is said
-  and the drain goes on. Only that ack shows a kept tree, so the coordinator dispatches what follows a done
-  after its ack, and resumes a paused round (`lane start --resume`) rather than replacing it. A long text is
-  a blob, which syncs apart from its event, so a delivery naming a blob not here yet is held back (named on
-  stderr) and printed by a later drain.
+  and the drain goes on. An ack may be ended at any point of this, by a tool's time limit, say, so before it
+  logs `inbox.acked` it marks each of these lanes on this host's record of it (`acked`), and every drain, once
+  it printed what is pending, retires each marked lane still done or failed (#825), by that mark alone, never
+  the log's word (§2); `steward now` and doctor's `lane.retire` name each until then. An ack holds a lock
+  shared (`local/monitors/inbox.ack.lock`) until its last retire, which the kernel frees however it ends, so
+  none of its lanes is named or retired twice meanwhile. A lane whose tree was kept is `stopped`, so no later
+  drain retires it, nor says so when the ack was cut off just before its line: `steward now` does. A retire
+  refused before its stop (Orca did not answer, say) is tried and said again by each drain. The retire's line
+  shows a kept tree, so the coordinator dispatches what follows a done after its ack, and resumes a paused
+  round (`lane start --resume`) rather than replacing it. A long text is a blob, which syncs apart from its
+  event, so a delivery naming a blob not here yet is held back (named on stderr) and printed by a later drain.
 - `steward watch tool` keeps the tool's checkout at its branch's tip on origin (above, Updating), and prints
   `TOOL <checkout> <why>` once per state when it cannot. It needs no lease, as it changes this host alone.
 - `steward watch sync` adds to steward's block of this machine's `~/Projects/.stignore` what a project new
@@ -2758,10 +2768,10 @@ prints a reply's first line as it is; both indent each line after the first.
 `steward doctor` on every wake. Doctor flags a dead watcher, an open owner request, a memory conflict
 copy, a conflict copy of a log day file, whose events no command reads (resume refuses while one is there,
 §6.6, its step 2), and a lease this host does not hold: missing, released or held elsewhere (§6.2).
-`steward now` lists a settled lane not yet retired, a stopped lane whose kept worktree needs a decision, and
-an overdue expectation; it and doctor's `lanes` line show the lane slots in use, the host's memory limit with
-where its floor comes from (§2), the other projects' live lanes and the memory available, doctor warning while
-`lane start` refuses.
+`steward now` lists a settled lane not yet retired, with the step once its done is acknowledged, a stopped
+lane whose kept worktree needs a decision, and an overdue expectation; it and doctor's `lanes` line show the
+lane slots in use, the host's memory limit with where its floor comes from (§2), the other projects' live
+lanes and the memory available, doctor warning while `lane start` refuses.
 
 ## 4. Viewer
 
@@ -3048,7 +3058,8 @@ different layout, over one root synced by its synced parts alone.
     finishes it (a reply's with the `--ask` home then names, as the lane may have asked since), found by the
     record, which keeps the start until it is answered 0 or 5 and each message until 0, also one home's log
     shows on record there: at that 0 home says it was the one sent before. Once retired there, or `--by-hand`,
-    home logs `lane.retired` itself, after all of the lane it has seen, and drops the record; the lane stays
+    home logs `lane.retired` itself, after all of the lane it has seen, and drops the record; a retire there
+    that kept the tree answers 6, which ends the mark of its ack (`acked`, §3). A lane home retired stays
     retired, whatever that machine's clock says. A machine that took the lease over has no such record, so it
     retires the lane, one still `sent` too, `--by-hand`.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the

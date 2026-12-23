@@ -23,6 +23,8 @@ from systemfixtures import write_script
 from steward import keep, lanerecord, lanes, lanewatch
 
 TOKEN = "ghp_" + "a1B2" * 9
+LEAK = f"echo {TOKEN} > s; git add s; git commit -qm s"
+REMOVED = LEAK + "; git rm -q s; git commit -qm t; "
 DESIGN = Path(__file__).parents[1] / "docs" / "design" / "DESIGN.md"
 BEAT = ("steward", "lane", "heartbeat", "--phase", "testing")
 
@@ -197,10 +199,11 @@ NESTED += "for each in 'ignore all' 'path deps'; do git config -f .gitmodules su
         (NESTED, "git -C deps commit -q --allow-empty -m 2", "deps (", None),
         ("true", IGNORE + "echo iban > a.csv", "", "iban"),
         ("true", "git config status.showUntrackedFiles off; echo iban > a", "", "iban"),
+        ("true", "mkdir no; echo no > .gitignore; umask 777; touch no/.gitattributes", "", None),
     ],
     ids=[
         *("secret", "large", "nested", "refused-by-git", "lfs", "secret-name", "submodule-not-shown"),
-        *("ignored", "untracked-not-shown"),
+        *("ignored", "untracked-not-shown", "ignored-unreadable"),
     ],
 )
 def test_what_may_not_leave_is_told_and_the_rest_saved(lab, capsys, commits, does, names, lacks):
@@ -221,6 +224,7 @@ RULE = "echo '*.sec filter=crypt' > "
     "does",
     [
         RULE + ".gitattributes; git add .; git commit -qm rule; git rm -q .gitattributes",
+        RULE + ".gitattributes; git add .; git commit -qm rule; git checkout -q --detach HEAD~1",
         RULE + ".gitattributes; git add .; rm .gitattributes",
         "mkdir in; echo x > in/new; " + RULE + "in/.gitattributes; echo .gitattributes > in/.gitignore",
         RULE + "$(git rev-parse --git-path info/attributes)",
@@ -231,7 +235,7 @@ RULE = "echo '*.sec filter=crypt' > "
         f"mkdir a b; touch a/x b/x; {RULE} b/.gitattributes;"  # one tree to git, which names it `a` alone
         " echo .gitattributes > .gitignore; git add .; git commit -qm new",
     ],
-    ids=["HEAD", "index", "tree", "info", "owner", "attr.tree", "macro", "source", "commits-alone"],
+    ids=["HEAD", "branch", "index", "tree", "info", "owner", "attr.tree", "macro", "source", "commits-alone"],
 )
 def test_nothing_is_saved_where_any_attributes_name_a_filter_but_lfs(lab, capsys, monkeypatch, does):
     lane, tree = author(lab)
@@ -259,8 +263,9 @@ def test_a_save_goes_to_the_repository_github_was_asked_about_whatever_config_sa
     assert git("for-each-ref", "refs/keep", cwd=other) == ""
 
 
-def test_the_commit_that_was_read_is_the_one_that_is_sent(lab, capsys, monkeypatch):
-    lane, tree = author(lab, f"echo {TOKEN} > s; git add s; git commit -qm s")
+def test_the_commits_that_were_read_are_the_ones_that_are_sent(lab, capsys, monkeypatch):
+    graft = "git config advice.graftFileDeprecated false; echo $(git rev-parse HEAD HEAD~2) > "
+    lane, tree = author(lab, REMOVED + graft + "$(git rev-parse --git-path info/grafts)")
     run, amends = keep.gitrun.git, ["sh", "-ec", "echo x > s; git add s; git commit -q --amend -m x"]
 
     def amended(*args, **how):
@@ -277,9 +282,8 @@ def test_the_commit_that_was_read_is_the_one_that_is_sent(lab, capsys, monkeypat
 @pytest.mark.parametrize("where", ["file", "message", "another remote"])
 def test_a_secret_in_an_unpushed_commit_stops_the_save_until_the_lane_amends_it(lab, capsys, where):
     message = f"git commit -q --allow-empty -m {TOKEN}"
-    leak = f"echo {TOKEN} > s; git add s; git commit -qm s"
     up = "; git init -q --bare ../o; git remote add o $PWD/../o; git push -q o HEAD:refs/heads/up"
-    lane, tree = author(lab, {"file": leak, "message": message, "another remote": leak + up}[where])
+    lane, tree = author(lab, {"file": LEAK, "message": message, "another remote": LEAK + up}[where])
     (tree / "new").write_text("x\n")
     commit = git("rev-parse", "--short=7", "HEAD", cwd=tree)
     said = told(lab, lane, capsys)
@@ -295,12 +299,8 @@ def test_a_secret_in_an_unpushed_commit_stops_the_save_until_the_lane_amends_it(
 
 def test_a_name_in_a_commit_or_a_secret_origin_has_stops_no_save(lab, capsys):
     name = "sk-loading-indicator-component.tsx"
-    lane, tree = author(
-        lab,
-        f"echo {TOKEN} > s; git add s; git commit -qm s; git rm -q s; git commit -qm t;"
-        " git update-ref refs/remotes/origin/up HEAD;"
-        f" git checkout -q HEAD~1 -- s; echo x > {name}; git add .; git commit -qm again",
-    )
+    again = f"git checkout -q HEAD~1 -- s; echo x > {name}; git add .; git commit -qm again"
+    lane, tree = author(lab, REMOVED + "git update-ref refs/remotes/origin/up HEAD; " + again)
     (tree / name).write_text("edited\n")
     assert told(lab, lane, capsys) == "" and saved(lab, lane)[name] == "edited"
 
@@ -433,10 +433,8 @@ def test_unpushed_names_no_commit_a_save_holds_and_else_gives_the_reason(lab, ca
 
 
 def test_a_save_in_the_middle_of_a_rebase_holds_the_commits_it_has_not_reached(lab, capsys):
-    lane, tree = author(
-        lab,
-        "for each in 1 2; do git commit -q --allow-empty -m $each; done; git checkout -q --detach HEAD~1",
-    )
+    stops = "for each in 1 2; do git commit -q --allow-empty -m $each; done; git checkout -q --detach HEAD~1"
+    lane, tree = author(lab, stops)
     tip = git("rev-parse", lanerecord.record(lab.root, lane)["branch"], cwd=tree)
     assert told(lab, lane, capsys) == ""
     assert git("merge-base", tip, f"refs/keep/{lane}", cwd=lab.origin) == tip

@@ -66,6 +66,7 @@ def _saved(root: Path, launch: dict, lane: str, scratch: Path, before: str) -> t
         raise Refusal("the temporary directory lies in the lane's tree: set TMPDIR to one outside it")
     index, shared = shutil.copy2(gitdir / "index", scratch), str(gitdir.parent.parent / "objects")
     store = {"GIT_OBJECT_DIRECTORY": str(scratch), "GIT_ALTERNATE_OBJECT_DIRECTORIES": shared}
+    store["GIT_GRAFT_FILE"] = str(scratch / "none")  # a graft would hide commits from the scan, not the push
     settings = {name: value for name, value in os.environ.items() if name.startswith("GIT_CONFIG_")}
     how = {"cwd": tree, "env": settings | store | {"GIT_INDEX_FILE": index}, "errors": "surrogateescape"}
     own = ("-c", "core.splitIndex=false", "-c", "user.name=steward", "-c", "user.email=steward@localhost")
@@ -77,7 +78,7 @@ def _saved(root: Path, launch: dict, lane: str, scratch: Path, before: str) -> t
     tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{launch.get('branch')}", ok=(0, 1)) or head
     known = [*owngit.unpushed(launch, {})[1:], "--not", "--remotes=origin", *filter(None, [before]), "--"]
     ahead = _ahead(git, ["--ignore-missing", head, tip, *known])
-    left = _add(git, tree, head, ahead)
+    left = _add(git, tree, head, tip, ahead)
     taken = git("write-tree", "--missing-ok")
     if not (before or ahead or taken != git("rev-parse", f"{head}^{{tree}}")):
         return None, left
@@ -111,13 +112,13 @@ def _ahead(git: Callable[..., str], revisions: list[str]) -> bool:
     return bool(paths)
 
 
-def _add(git: Callable[..., str], tree: Path, head: str, ahead: bool) -> list[tuple[str, ...]]:
+def _add(git: Callable[..., str], tree: Path, head: str, tip: str, ahead: bool) -> list[tuple[str, ...]]:
     """Bring the scratch index up to the lane's tree, and return each path it lacks, with why."""
     shows = git("config", "--type=bool-or-str", "--default=all", "--get", "status.showUntrackedFiles")
     which, how = ("no", "-u") if shows == "false" else ("all", "-A")
     status = ("status", "--porcelain", "--no-renames", "--ignore-submodules=none", "-z", f"-u{which}")
     paths = [entry[3:].rstrip("/") for entry in git(*status).split("\0")[:-1]]
-    for name, text in _attributes(git, tree, head).items() if paths or ahead else ():
+    for name, text in _attributes(git, tree, head, tip).items() if paths or ahead else ():
         if re.search(r"filter=(?!lfs([ \t\r\n]|$))", text):
             raise Refusal("all, until a push, as a git filter other than Git LFS is named in ", Written(name))
     sizes = {path: os.lstat(tree / path).st_size for path in paths if os.path.lexists(tree / path)}
@@ -143,14 +144,15 @@ def _add(git: Callable[..., str], tree: Path, head: str, ahead: bool) -> list[tu
     return [(Written(path), f" ({reason})") for path, reason in why.items()]
 
 
-def _attributes(git: Callable[..., str], tree: Path, head: str) -> dict[str, str]:
+def _attributes(git: Callable[..., str], tree: Path, *commits: str) -> dict[str, str]:
     """What each file that git may read attributes from says, or its `filter=` lines, by where it is."""
     at = [*git("config", "--get", "attr.tree", ok=(0, 1)).split(), *os.getenv("GIT_ATTR_SOURCE", "").split()]
     look, of = ("grep", "--no-color", "-haFe", "filter="), ("--", ":(icase,glob)**/.gitattributes")
     asked = ("var GIT_ATTR_GLOBAL", "var GIT_ATTR_SYSTEM", "rev-parse --git-path info/attributes")
     files = git("ls-files", "-z", "-c", "-o", *of).split("\0")[:-1] + [git(*each.split()) for each in asked]
-    said = {name: (tree / name).read_text(errors="replace") for name in files if (tree / name).is_file()}
-    kept = {"the index": ["--cached"], "HEAD, `attr.tree` or `GIT_ATTR_SOURCE`": [head, *at]}
+    files = [name for name in files if (tree / name).is_file() and os.access(tree / name, os.R_OK)]
+    said = {name: (tree / name).read_text(errors="replace") for name in files}
+    kept = {"the index": ["--cached"], "HEAD, the branch, `attr.tree` or `GIT_ATTR_SOURCE`": [*commits, *at]}
     return said | {name: git(*look, *kept[name], *of, ok=(0, 1), quiet=True) for name in kept}
 
 

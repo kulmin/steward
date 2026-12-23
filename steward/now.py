@@ -121,6 +121,8 @@ def sections(
             phase = state.phase if state and state.phase else "-"
             if state and state.exited and state.unread() and row["id"] not in lanerecord.launched(root):
                 phase = f"its agent ended with a message unread: {state.exited}"  # none here relaunches it
+            if state and (unread := state.unread()):
+                phase += f"; unread: {', '.join(message['id'] for message in unread)}"
             if row["status"] == "sent":
                 phase = f"no word from {row['host']} in the log here yet"
             live.append(f"{row['id']}  {kind}  {row['status']}  {where(row)}  {age}  {phase}")

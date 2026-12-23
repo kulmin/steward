@@ -147,7 +147,7 @@ def resident(tops: Iterable[str]) -> dict[str, int]:
 
 def cwds() -> dict[int, str]:
     """Each visible process's working directory by its PID: through Linux's /proc, elsewhere through lsof, as
-    macOS has no /proc."""
+    macOS has no /proc: Unlisted when lsof cannot tell."""
     found: dict[int, str] = {}
     if sys.platform.startswith("linux"):
         for name in os.listdir("/proc"):
@@ -155,10 +155,8 @@ def cwds() -> dict[int, str]:
                 with contextlib.suppress(OSError):  # gone since, or another user's
                     found[int(name)] = os.readlink(f"/proc/{name}/cwd")
         return found
-    try:  # from `/`, as lsof lists itself too, with the working directory it inherits
-        listed = subprocess.run(["lsof", "-d", "cwd", "-Fn"], capture_output=True, cwd="/")
-    except OSError as error:
-        raise Unlisted(f"lsof cannot run: {error}") from None
+    # from `/`, as lsof lists itself too, with the working directory it inherits
+    listed = _run(["lsof", "-d", "cwd", "-Fn"], cwd="/")
     if listed.returncode:
         raise Unlisted(
             listed.stderr.decode(errors="replace").strip() or f"lsof exited with status {listed.returncode}"
@@ -262,8 +260,8 @@ class Remains(Exception):
 
 class Unlisted(OSError):
     """steward cannot list a group's processes, or off Linux read a process's start time or command line, as
-    ps is missing or failed: what the system or ps said. An OSError, as a ps that could not run raised before
-    #339, so every caller's handler of one still takes it."""
+    ps or lsof is missing, failed or gave no answer in time: what the system or it said. An OSError, as a ps
+    that could not run raised before #339, so every caller's handler of one still takes it."""
 
 
 def stop_group(
@@ -340,18 +338,24 @@ def _ps(*options: str, **environ: str) -> str:
     """What ps prints with `options`, run with `environ` beside steward's own, decoded with replacements, as a
     `/proc` read is: under a locale that is not UTF-8, its lstart's month names may not be, and a command line
     or ps's own message may be any bytes.
-    Unlisted when ps is missing, cannot run or exits with an error, as its empty output would read as no
-    process at all (#339); only a `-p` query's status 1 with nothing on stderr, no such process, reads as its
-    empty output: procps and BSD ps exit 1 for their errors too, with a message."""
-    try:
-        listed = subprocess.run(
-            ["ps", *options], env={**os.environ, **environ}, capture_output=True, text=True, errors="replace"
-        )
-    except OSError as error:
-        raise Unlisted(str(error)) from None
+    Unlisted when ps is missing, cannot run, gives no answer in time (`_run`) or exits with an error, as its
+    empty output would read as no process at all (#339); only a `-p` query's status 1 with nothing on stderr,
+    no such process, reads as its empty output: procps and BSD ps exit 1 for their errors too, with a
+    message."""
+    listed = _run(["ps", *options], env={**os.environ, **environ}, text=True, errors="replace")
     if listed.returncode and not (listed.returncode == 1 and "-p" in options and not listed.stderr.strip()):
         raise Unlisted(listed.stderr.strip() or f"ps exited with status {listed.returncode}")
     return listed.stdout
+
+
+def _run(argv: list[str], **options) -> subprocess.CompletedProcess:
+    """What ps or lsof answers, or Unlisted when it cannot run or gives no answer within LIST_WAIT seconds."""
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=LIST_WAIT, **options)
+    except OSError as error:
+        raise Unlisted(str(error)) from None
+    except subprocess.TimeoutExpired:
+        raise Unlisted(f"{argv[0]} gave no answer within {LIST_WAIT:g} s") from None
 
 
 def _marked(pgid: int, started: str | None, marker: str) -> bool:
@@ -373,5 +377,6 @@ def _marked(pgid: int, started: str | None, marker: str) -> bool:
 
 
 EXEC_WAIT = 2.0  # seconds steward waits for a process just started to show its own command line
+LIST_WAIT = 10.0  # seconds ps or lsof may take: lsof took 0.12 s for 936 processes on the owner's Mac (#832)
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
 SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish", "tcsh", "csh"})  # by `_shell`'s reading

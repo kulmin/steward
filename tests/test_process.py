@@ -160,6 +160,16 @@ def test_off_linux_a_process_that_ended_reads_as_gone(monkeypatch):
         process.begun(ended.pid)
 
 
+def test_a_ps_or_lsof_that_never_answers_is_a_failed_list_never_a_wait_without_end(monkeypatch, fake_bin):
+    # Such a call held `steward watch lanes`, which then said nothing of any lane (#832).
+    monkeypatch.setattr(process, "LIST_WAIT", 0.2, raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    for tool, ask in (("ps", lambda: process.start_time(os.getpid())), ("lsof", process.cwds)):
+        write_script(fake_bin / tool, "exec sleep 5")
+        with pytest.raises(process.Unlisted, match=f"^{tool} gave no answer within 0.2 s$"):
+            ask()
+
+
 def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_may_run(lab, monkeypatch):
     # Off Linux, spawn asks ps for the started supervisor's start time. A ps that fails then still leaves the
     # new supervisor on record, as one that may run, never DEAD, and a later retire refuses, as it cannot

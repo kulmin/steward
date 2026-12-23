@@ -99,12 +99,18 @@ class Lane:
         self.asks: dict[str, dict] = {}  # ask id → its lane.ask data
         self.messages: dict[str, dict] = {}  # lane.reply / lane.message id → event
         self.read: set[str] = set()
+        self.checked: set[str] = set()  # those here by its last `lane check`, which logs its whole mailbox
         self.seen: set[str] = set()  # Orca message ids some event of the lane already records
         self.deliveries: dict[str, int] = {}  # message id → relaunches that delivered it
 
     def unread(self) -> list[dict]:
         """Replies and messages the agent has not read yet, oldest first."""
         return [event for key, event in self.messages.items() if key not in self.read]
+
+    def through(self, message: object) -> list[str]:
+        """The ids of its replies and messages up to `message`, oldest first, or none when it is not one."""
+        ids = list(self.messages)
+        return ids[: ids.index(message) + 1] if message in ids else []
 
     def deliverable(self) -> list[dict]:
         """The unread ones a relaunch may still deliver: each at most MAX_DELIVERIES times."""
@@ -199,7 +205,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
         elif kind == "lane.ask":
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
-            lane.messages[key] = {"id": key, "kind": kind, "data": data}
+            lane.messages[key] = {"id": key, "kind": kind, "data": data, "ts": row["ts"]}
         # an exit's are a refused relaunch's (`plainrelaunch.relaunch`)
         if kind in ("lane.resumed", "lane.exited"):
             delivered = data.get("delivered") or []  # a list of strs (`eventread.SHAPES`)
@@ -211,6 +217,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.exited = ran = None
         if kind == "lane.read":
             lane.read.update(data.get("ids") or [])
+            if data.get("via") == "check":  # `lane ask` reads its reply alone
+                lane.checked = set(lane.messages)
         if kind in AGENT_KINDS:
             lane.read.update(pending)  # the agent ran again after the relaunch, so it had its stdin
             pending = []

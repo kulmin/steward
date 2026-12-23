@@ -11,7 +11,7 @@ import subprocess
 import orcafixtures
 from faketools import FIXTURES, ORCA_FAKES
 from helpers import steward
-from orcafixtures import data_of, mailbox, raw
+from orcafixtures import data_of, mailbox, orca_send, raw
 from systemfixtures import write_script
 from wording import GITHUB_TOKEN, STEP, WITHHELD
 
@@ -274,3 +274,61 @@ def test_a_report_the_log_refuses_whole_is_logged_cut_and_the_pull_goes_on(lab):
         f"{lane} escalation: short\n",
     ]
     assert lab.status(lane) == "done" and all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
+def test_orcas_notice_of_a_message_unread_in_the_lanes_turn_reaches_nobody_and_any_other_still_does(lab):
+    # Half of one project's lane escalations were Orca's own notice, five minutes after a `lane send`, that a
+    # lane at work had not read it yet, with the advice to stop the worker (#823). Its words and payload as
+    # orca-ide 1.4.310 and 1.4.317 write them (`bounceUnreadWorkerMail`).
+    lab.set_behaviour("steward lane heartbeat --phase working; exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.heartbeat")
+    dispatch = data_of(lab, lane, "lane.dispatched")["dispatch"]
+    by_hand = ["--to", f"dispatch:{dispatch}", "--type", "merge_ready", "--subject", "s", "--body", "by hand"]
+
+    def send():
+        return steward("lane", "send", lane, "--body", "Redirect", cwd=lab.root).stdout.strip()
+
+    sent = send()
+    unlogged = raw("orchestration", "send", *by_hand)["message"]["id"]
+    later = send()
+    send()  # after each notice was written, so none counts it
+    turn = (
+        f"Queued. dispatch:{dispatch}'s terminal is running a program Orca does not type into; delivery "
+        "waits until the agent is back at its prompt."
+    )
+    draft = (
+        f"Queued. dispatch:{dispatch}'s terminal has typed text that is not sent yet; delivery is held until "
+        "it is sent or cleared."
+    )
+
+    def drained(*notices):
+        """The escalations a drain prints once Orca sent `notices`: each its latest, count and reason."""
+        for latest, count, reason in notices:
+            payload = {"dispatchId": dispatch, "kind": "held", "reason": reason, "unreadCount": count}
+            payload = json.dumps({**payload, "latestMessageId": latest})
+            orca_send(lab, lane, "escalation", "--body", latest, "--subject", "s", "--payload", payload)
+        result = steward("inbox", "drain", cwd=lab.root)
+        assert result.returncode == 0, result.stderr
+        return [line for line in result.stdout.splitlines() if "escalation: " in line]
+
+    # In its turn; at its prompt; and in its turn, of a message steward's log does not hold, so cannot time:
+    # the latest, and one before the latest
+    said = drained((sent, 1, turn), (sent, 1, draft), (unlogged, 2, turn), (later, 3, turn))
+    assert said == [f"  {lane} escalation: {latest}" for latest in (sent, unlogged, later)]
+    escalations = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.escalation"]
+    assert [data["latest"] for data in escalations] == [sent, unlogged, later]  # for `lanewatch`
+    env = lab.lane_env(lane)
+    assert steward("lane", "check", env=env).returncode == 0
+    assert drained((later, 3, turn)) == said  # read meanwhile: the delivery not acknowledged, and no more
+    # `lane ask` reads its reply alone, so one sent by hand before it is still in no log; a check logs it
+    ask = steward("lane", "ask", "--question", "Which?", "--wait", "0", env=env).stdout.strip()
+    raw("orchestration", "send", *by_hand)
+    assert steward("lane", "reply", lane, "--body", "This", cwd=lab.root).returncode == 0
+    assert steward("lane", "ask", "--resume", ask, "--wait", "0", env=env).stdout == "This\n"
+    reply = data_of(lab, lane, "lane.reply")["message"]
+    said.append(f"  {lane} escalation: {reply}")
+    assert drained((reply, 1, turn), (reply, 2, turn)) == said
+    assert steward("lane", "check", env=env).returncode == 0
+    assert drained((reply, 2, turn)) == said
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))

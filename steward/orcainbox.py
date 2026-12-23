@@ -33,6 +33,9 @@ INBOX_KINDS = {
     "heartbeat": "lane.heartbeat",
     "escalation": "lane.escalation",
 }
+# Orca's words in its notice of unread messages it holds back only while the agent says it is in a turn
+# (`busy-program` in orca-ide 1.4.310's and 1.4.317's source)
+IN_TURN = "is running a program Orca does not type into"
 # Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's)
 WAITS = 12
 REQUEST = "inbox.request"  # the pull's check of each Run on record (`OrcaInbox._request`)
@@ -203,6 +206,8 @@ class OrcaInbox:
                 return waits.marked("The dispatch", Written(dispatch))
             lane = self._lane_of(message)  # a start that ended since the lookup recorded its dispatch first
         if lane and kind:
+            if self._in_turn(lane, message.payload):
+                return None
             data = self._data(kind, message)
             record = functools.partial(self._record, lane, kind, by=lanes.actor(lane), wait=wait)
             if not _written(record, data):
@@ -210,6 +215,17 @@ class OrcaInbox:
             return None
         self._note(message, lane)
         return None
+
+    def _in_turn(self, lane: str, notice: dict) -> bool:
+        """Whether `notice` is the payload of Orca's notice, five minutes after a send, of messages the lane
+        has not read because its agent is in a turn: nothing is wrong, so it reaches nobody (#823). Orca says
+        it once, so only when the log holds all it counts, as a `lane check` since its latest shows, or as
+        many up to that, itself and the unread ones: `lanewatch` says each that stays unread."""
+        if IN_TURN not in str(notice.get("reason")) or (state := lanes.read(self.root, lane)) is None:
+            return False
+        latest = str(notice.get("latestMessageId"))
+        held = [key for key in state.through(latest) if key == latest or key not in state.read]
+        return latest in state.checked or notice.get("unreadCount") in range(1, len(held) + 1)
 
     def _note(self, message: orcamessages.Message, lane: str | None) -> None:
         """Log `message` as an `inbox.message` unless one already records it, or it is the wake of a
@@ -273,7 +289,9 @@ class OrcaInbox:
         if kind == "lane.heartbeat":
             phase = payload.get("phase")
             return {"phase": phase if isinstance(phase, str) else None, "message": message.id}
-        return {"body": message.body, "message": message.id}
+        # Orca's own notice of unread messages names the latest it covers (`lanewatch._late`)
+        latest = {"latest": payload["latestMessageId"]} if "latestMessageId" in payload else {}
+        return {"body": message.body, "message": message.id, **latest}
 
     def _record(self, lane: str, kind: str, data: dict, by: str, *, wait: float | None = None) -> bool:
         """Write the message's event unless one of the lane's events already records it. Under the lane's

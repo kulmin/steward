@@ -6,6 +6,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 import pytest
 from helpers import CHECKOUT, PS, TIMEOUT, soon, steward
@@ -63,6 +64,9 @@ def test_two_projects_share_one_line_in_the_order_their_runs_asked(project, tmp_
         for name, (at, root) in asked.items()
     }
     soon(lambda: line(project) == [True, True, False, False, False], "two of five runs")
+    named = max(ticket.data["until"] for ticket in heavy.tickets(project, os.environ)[2:])
+    soon(lambda: time.monotonic() > named, "end of the time the waiting ones named")
+    assert all(ticket.counts for ticket in heavy.tickets(project, os.environ))
 
     # `steward now` shows the line of the whole host in either project
     shown = steward("now", cwd=other).stdout.partition("Heavy runs\n")[2].partition("Exited before done\n")[0]
@@ -113,6 +117,9 @@ def test_a_killed_run_frees_its_place_and_what_it_left_is_ended_before_the_next_
     initialised(tmp_path / "old" / "other", made)
     (tmp_path / "old").rename(tmp_path / "new")
     (tmp_path / "old").symlink_to("new")
+    local = tmp_path / "new" / "other" / "local"  # which its owner keeps on another disk
+    local.rename(tmp_path / "disk")
+    local.symlink_to(tmp_path / "disk")
     limits(project, places=1)
     # An argument that is not UTF-8, as a file's name may be, keeps no ticket from being read
     script = "sleep 60 & echo $! $$; wait"
@@ -192,6 +199,26 @@ def test_a_run_slow_to_confirm_its_claim_does_not_run_beside_the_one_that_went_m
     set_memory(60000)
     (tmp_path / "ends").touch()
     assert (other.wait(TIMEOUT), slow.wait(TIMEOUT)) == (0, 0)
+
+
+def test_two_runs_whose_claims_ran_out_while_they_looked_again_do_not_go_side_by_side(
+    project, tmp_path, start
+):
+    limits(project, places=1)
+    counts, runs = (tmp_path / "meminfo").read_text(), {}
+    for memory in (tmp_path / "a", tmp_path / "b"):  # each look takes until the test writes, as above
+        os.mkfifo(memory)
+        alone = ("sh", "-c", 'mkdir "$0" && sleep 1 && rmdir "$0"', tmp_path / "alone")
+        runs[memory] = start(*alone, STEWARD_MEMINFO=str(memory))
+        memory.write_text(counts)
+        soon(lambda: "began" in heavy.tickets(project, os.environ)[-1].data, "claim")
+        soon(lambda: not heavy.tickets(project, os.environ)[-1].counts, "end of the claim")
+    for memory in runs:
+        with open(memory, "w") as second:
+            memory.unlink()
+            memory.write_text(counts)  # for its later looks, which take no time
+            second.write(counts)
+    assert [run.wait(TIMEOUT) for run in runs.values()] == [0, 0]
 
 
 def test_past_the_time_limit_the_exit_code_is_no_failed_tests_and_the_text_says_so(project, start):

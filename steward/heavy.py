@@ -64,11 +64,8 @@ class Ticket(NamedTuple):
     root: Path
     path: Path
     held: bool  # by its run; else that run was killed
+    counts: bool  # when it was read, as its run may have put its time off since
     data: dict
-
-    @property
-    def counts(self) -> bool:
-        return self.data.get("until", 0) > time.monotonic()
 
 
 def directory(root: Path) -> Path:
@@ -118,8 +115,10 @@ def _queued(root: Path, project: config.Config, argv: list[str], environ: dict[s
         new.rename(path)
         ticket.callback(_clear, root, path, None, None)
         said = False
-        while (why := _waits(root, project, environ, path.name)) or "began" not in data:
-            if not why:  # its claim, which a second look confirms: two runs may have looked at once
+        while (why := _waits(root, project, environ, path.name)) or not (
+            "began" in data and data["until"] > time.monotonic()
+        ):
+            if not why:  # its claim, which a second look confirms while others count it: two may look at once
                 write(STILL, began=clock.iso(clock.now(environ)))
                 continue
             data.pop("began", None)
@@ -128,7 +127,7 @@ def _queued(root: Path, project: config.Config, argv: list[str], environ: dict[s
                 said = True
                 _say(f"waits: {why}")
             time.sleep(LOOK)
-        environ[MARK] = str(path)
+        environ[MARK] = os.path.realpath(path)  # as `_clear` looks for it
         old = [signal.signal(number, signal.SIG_IGN) for number in STOPS]  # which would stop the time limit
         with children.group(argv, env=environ, preexec_fn=lambda: [*map(signal.signal, STOPS, old)]) as child:
             with contextlib.suppress(OSError):  # a full disk, or a ps that does not answer: the run goes on
@@ -186,7 +185,8 @@ def tickets(own: Path, environ: Mapping[str, str]) -> list[Ticket]:
         with contextlib.suppress(OSError, Refused):
             for path in directory(root).glob("*.json"):
                 held = locks.held(path, top=top, cause=cause)  # before the read: a run that ends removes it
-                found.append(Ticket(root, path, held, shapes.stored(path, RECORD, top=top) or {}))
+                data = shapes.stored(path, RECORD, top=top) or {}
+                found.append(Ticket(root, path, held, (data.get("until") or 0) > time.monotonic(), data))
     return sorted(found, key=lambda ticket: ticket.path.name)
 
 

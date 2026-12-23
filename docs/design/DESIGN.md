@@ -444,8 +444,8 @@ through unchanged; steward's own go to stderr, none for a run that neither waits
   looks. Ctrl-Z stops a waiter as it does any program. A run that works sets it to its time limit, so a
   stopped one keeps its place no longer, though its command may then work on beside the next.
 - **Without a lock,** a run that finds its turn come writes its claim into its ticket and looks a second time;
-  it withdraws if another claimed the place too. One stopped after that look, in the instant before its
-  command starts, may make one run too many.
+  it withdraws if another claimed the place too, and claims anew if its claim ran out before that look ended.
+  One stopped after that look, in the instant before its command starts, may make one run too many.
 - **Places and the time limit** are `[heavy]`'s in project.toml: `places`, else one for every 6 CPUs, at least
   1, worked out on each host as the floor is; and `time_limit`, else 1 hour, at most 20 days, counted from the
   command's start, so a run that hangs holds its place no longer. Where two projects set other `places`, each

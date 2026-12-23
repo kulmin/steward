@@ -159,6 +159,7 @@ ONE_PER_COMMAND = [
     ["expect", "list"],
     ["owner", "resolve", "x"],
     ["now"],
+    ["heavy", "--", "x"],
     ["pin", "x"],
     ["unpin", "x"],
     ["pr", "ready", "7"],

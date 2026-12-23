@@ -80,6 +80,10 @@ Each rule carries its reason and, where there is one, the owner's words.
   a mutation batch locally: the host runs other lanes, and CI runs everything. The project's rules name the
   runner and its limits. "why dont you just run the actual tests for the area you touch and let our test
   runners handle the rest."
+- **Heavy commands take turns.** Run a build, a render or a test run that takes over a minute as `steward
+  heavy -- <command>`, a background call with the longest time limit your tool takes: it waits for one of the
+  host's places, which all projects share, and a wait that is cut off starts again at the end of the line. The
+  output and exit code are the command's, but for 124, its time limit, and 125, not run: neither is a result.
 - **Run scripts from a file.** Write a probe or other script to a file outside your worktree and run that
   file (`sh <file>`), never inline as `sh -c '<script>'`, `bash -c '<script>'` or `eval`, and tell every
   subagent you start the same. Claude Code stops on a shell script it cannot check, such as one that runs

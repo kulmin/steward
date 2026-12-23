@@ -42,6 +42,8 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         (CHECK + 'timeout = "5s"\n', "checks[0].timeout"),
         ("[lanes]\nmax = 0", "lanes.max"),
         ('[lanes]\nmin_available_mb = "15G"', "lanes.min_available_mb"),
+        ("[heavy]\nplaces = 0", "heavy.places"),
+        ('[heavy]\ntime_limit = "soon"', "heavy.time_limit"),
         # A lane branch's prefix: lowercase words ending in /, never none (#738)
         ('[lanes]\nbranch_prefix = "fix"', "lanes.branch_prefix"),
         ('[lanes]\nbranch_prefix = ""', "lanes.branch_prefix"),
@@ -75,6 +77,8 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         "check-timeout-type",
         "lanes-max-zero",
         "lanes-floor-type",
+        "heavy-places-zero",
+        "heavy-time-limit",
         "lanes-branch-prefix-no-slash",
         "lanes-branch-prefix-empty",
         "lanes-branch-prefix-too-long",

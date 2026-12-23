@@ -57,9 +57,8 @@ from steward.refusals import Marked, Refusal, Refused, Written
 @contextlib.contextmanager
 def host_lock(environ: Mapping[str, str], so: str) -> Iterator[None]:
     """Hold the one lock of this host's lane starts (`room`) and heavy runs (`heavy`), or refuse, `so` what
-    the caller then leaves undone. It is on the registry's directory itself, which makes nothing more outside
-    a root (decision 24). Past `lanelock.LOCK_WAIT` it names the process that holds it, where that can be
-    told: it may be paused or stuck."""
+    the caller leaves undone: past `lanelock.LOCK_WAIT` by naming the process that holds it, maybe stuck,
+    where that can be told. It is on the registry's directory: nothing more outside a root (decision 24)."""
     lock = "the lock of this host's lane starts and heavy runs"
     home = registry_path(environ).parent
     try:

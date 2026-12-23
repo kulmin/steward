@@ -438,26 +438,27 @@ through unchanged; steward's own go to stderr, none for a run that neither waits
   once fewer run than there are places and an eighth of the host's memory is available: the floor's default
   above, never a project's, which would hold back the others. Stderr says why, at once and each minute.
 - **Places and the time limit** are `[heavy]`'s in project.toml: `places`, else one for every 6 CPUs, at least
-  1, worked out on each host as the floor is; and `time_limit`, else 1 hour, counted from the command's start,
-  so a run that hangs holds its place no longer. Where two projects set other `places`, each run obeys its own
-  project's, still in the one order. Past its limit the command is ended and the exit code is 124; where
-  steward did not run it, 125, for wrong arguments and a refusal too: neither is one a failed test gives.
-- **Its end.** The command runs in a process group of its own, which ends whole with the command, and with
-  steward on SIGTERM, SIGHUP and Ctrl-C; Ctrl-Z stops neither. A steward killed with SIGKILL frees its place
-  at once, as the command does not inherit the ticket's lock. What it left running the next run ends before it
-  goes, only while it is still the process the ticket names (`process.stop_group`).
+  1, worked out on each host as the floor is; and `time_limit`, else 1 hour, at most 20 days, counted from the
+  command's start, so a run that hangs holds its place no longer. Where two projects set other `places`, each
+  run obeys its own project's, still in the one order. Past its limit the command is ended and the exit code
+  is 124; where steward did not run it, 125, for wrong arguments and a refusal too: no failed test's codes.
+- **Its end.** The command runs in a process group of its own, which steward ends whole at the time limit and
+  on SIGTERM, SIGHUP and Ctrl-C; what a command that ends by itself leaves running works on, as from a shell,
+  beside the next run and without a place. Steward, and so each ps and vm_stat it starts, ignores a terminal's
+  stop signals (Ctrl-Z, `stty tostop`). Killed with SIGKILL it frees its place at once, and the next run first
+  ends what it left, only while that is still what the ticket names (`process.stop_group`).
 - A `steward heavy` within another's command runs in place, in that one's group, while that one's ticket
   (`STEWARD_HEAVY`) is held; else it asks for a place as any other.
 - `steward now` shows the line of the whole host: what runs, who waits, since when, and that the first waits
   for memory. The viewer's Now page shows it as of its last load: the line reloads none.
-- **Not covered.** A lane that does not use the command is not held back. A command's child in a session of
-  its own, or a container, outlives its end. The command has no controlling terminal, so what asks on
+- **Not covered.** A lane that does not use the command is not held back. A container, or a child in a session
+  of its own, outlives the time limit and a kill too. The command has no controlling terminal, so what asks on
   `/dev/tty` fails. What a killed run left is not ended, only said, where its leader is gone and nothing names
   the rest as its (macOS), or where the run was killed as its command started, before the ticket held that
   one's start time (before it held the pid, a moment earlier, unsaid); nor, unsaid, where a Codex lane's
-  sandbox, with process numbers of its own, holds the killed run or the next one. A lane that writes a false ticket can
-  have the process it names ended (Known limits). A handoff does not look at the line: it checks the lanes
-  (§6.6), and root's run ends by its limit.
+  sandbox, with process numbers of its own, holds the killed run or the next one. A lane that writes a false
+  ticket can have the process it names ended (Known limits). A handoff checks the lanes (§6.6) and not the
+  line; root's run ends by its limit.
 
 A lane may write `state/`, and a Claude lane any directory of the owner's, `local/` too, so steward reaches
 each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each

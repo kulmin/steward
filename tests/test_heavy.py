@@ -8,9 +8,9 @@ import subprocess
 import sys
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, soon, steward
+from helpers import CHECKOUT, PS, TIMEOUT, soon, steward
 from rootfixtures import initialised
-from systemfixtures import set_memory
+from systemfixtures import set_memory, write_script
 
 from steward import config, events, heavy, process
 
@@ -34,6 +34,7 @@ def start(project):
     for each in started:
         if each.poll() is None:
             each.terminate()
+            each.send_signal(signal.SIGCONT)  # one that a stop signal did stop ends too
         each.communicate()
 
 
@@ -100,17 +101,35 @@ def test_a_run_waits_while_the_host_has_less_memory_available_than_the_one_floor
     assert (run.communicate()[0], run.returncode) == ("ran\n", 0)
 
 
-def test_a_killed_run_frees_its_place_and_what_it_left_is_ended_before_the_next_runs(project, start):
+MARKED = pytest.mark.skipif(sys.platform != "linux", reason="nothing tells a group without its leader there")
+
+
+@pytest.mark.parametrize("leads", [True, pytest.param(False, marks=MARKED)], ids=["leads", "leader gone"])
+def test_a_killed_run_frees_its_place_and_what_it_left_is_ended_before_the_next_runs(
+    project, tmp_path, made, start, leads
+):
+    # The registry names the killed run's root by a link, left where its parent folder was before it moved
+    (tmp_path / "old").mkdir()
+    initialised(tmp_path / "old" / "other", made)
+    (tmp_path / "old").rename(tmp_path / "new")
+    (tmp_path / "old").symlink_to("new")
     limits(project, places=1)
     # An argument that is not UTF-8, as a file's name may be, keeps no ticket from being read
-    killed = start("sh", "-c", "echo $$; exec sleep 300", "\udcff")
-    left = int(killed.stdout.readline())
+    script = "sleep 60 & echo $! $$; wait"
+    killed = start("sh", "-c", script, "\udcff", root=tmp_path / "new" / "other")
+    left, leader = map(int, killed.stdout.readline().split())
     soon(lambda: line(project) == [True], "command on record")
     killed.kill()
     killed.wait()
+    if not leads:
+        os.kill(leader, signal.SIGKILL)
+        soon(lambda: process.start_time(leader) is None, "end of the leader")
     assert line(project) == [] and process.start_time(left)
-    after = start("ps", "-o", "stat=", "-p", left)
-    assert after.communicate()[0].strip()[:1] in ("", "Z")  # what the next command itself found of it
+    # Ctrl-Z while the next run's ps works, which is in the terminal's process group too, stops neither
+    write_script(tmp_path / "ps", f'kill -TSTP 0\nexec {PS} "$@"')
+    after = start(PS, "-o", "stat=", "-p", left, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    found, said = after.communicate()
+    assert found.strip()[:1] in ("", "Z") and not said  # what the next command itself found of it
 
 
 def test_a_process_that_has_a_killed_runs_number_since_is_never_signalled(project):
@@ -134,30 +153,35 @@ def test_a_signal_that_ends_steward_ends_the_commands_whole_group(start, number,
 
 
 @pytest.mark.parametrize(("end", "code"), [("exit 7", 7), ("kill -TERM $$", 143)])
-def test_the_command_keeps_its_streams_and_its_exit_code_and_leaves_nothing_in_its_group(project, end, code):
-    script = f"sleep 300 & echo $! >&2; cat; {end}"
+def test_the_command_keeps_its_streams_and_its_exit_code_and_what_it_left_works_on(project, end, code):
+    limits(project, time_limit=f"{10**400}d")  # as one writes for no limit, past what any system's wait takes
+    script = f"(sleep 0.5; echo later) & cat; {end}"
     ran = steward("heavy", "--", "sh", "-c", script, cwd=project, stdin="a\nb")
-    assert (ran.returncode, ran.stdout) == (code, "a\nb")
-    assert process.start_time(int(ran.stderr)) is None
+    assert (ran.returncode, ran.stdout, ran.stderr) == (code, "a\nblater\n", "")
 
 
 def test_past_the_time_limit_the_exit_code_is_no_failed_tests_and_the_text_says_so(project, start):
     limits(project, places=1, time_limit="2s")
     late = start("sleep", "300")
-    waiter = start(sys.executable, "-c", "import signal; print(int(signal.getsignal(signal.SIGTSTP)))")
-    for run in (late, waiter):  # Ctrl-Z stops neither, nor does the command inherit that
-        run.send_signal(signal.SIGTSTP)
+    stops = [signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU]
+    script = "import signal, sys; print(*(int(signal.getsignal(int(number))) for number in sys.argv[1:]))"
+    waiter = start(sys.executable, "-c", script, *map(int, stops))
+    for run in (late, waiter):  # a terminal's stop signals stop neither, and the command inherits none
+        for number in stops:
+            run.send_signal(number)
     said = "steward heavy: ended the command, still running after its time limit of 2s"
     assert late.communicate(timeout=TIMEOUT)[1].startswith(said) and late.returncode == 124
-    assert waiter.communicate(timeout=TIMEOUT)[0] == f"{int(signal.getsignal(signal.SIGTSTP))}\n"
+    usual = [str(int(signal.getsignal(number))) for number in stops]
+    assert waiter.communicate(timeout=TIMEOUT)[0].split() == usual
 
 
 def test_a_heavy_run_within_another_takes_no_second_place_and_ends_with_it(project, start):
     limits(project, places=1, time_limit="2s")
     script = 'echo $$ "$STEWARD_HEAVY"; exec sleep 300'
-    ran = steward("heavy", "--", CHECKOUT / "bin" / "steward", "heavy", "--", "sh", "-c", script, cwd=project)
-    inner, outer = ran.stdout.split()
-    assert ran.returncode == 124 and process.start_time(int(inner)) is None
+    ran = start(CHECKOUT / "bin" / "steward", "heavy", "--", "sh", "-c", script)
+    inner, outer = ran.stdout.readline().split()
+    ran.stderr.close()  # nobody reads what steward says: the exit code stays
+    assert ran.wait(timeout=TIMEOUT) == 124 and process.start_time(int(inner)) is None
     start("sleep", "300", STEWARD_HEAVY=outer)  # as from a daemon the ended run left: it asks for a place
     assert len(line(project)) == 1
 

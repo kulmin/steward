@@ -146,8 +146,7 @@ COMMANDS: list[Command] = [
     Command("unpin", "remove a pin", "now", WRITE, configure="configure_unpin", run="run_unpin"),
     Command(  # LANE: its ticket is the caller's own, a lane's or root's
         "heavy",
-        "run a heavy command (a build, a test suite, a render) once it has one of this host's places, which"
-        " all projects share",
+        "run a build, test suite or render once it has one of this host's places, which all projects share",
         "heavy",
         LANE,
     ),

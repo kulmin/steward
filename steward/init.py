@@ -247,9 +247,8 @@ codex = {config.DEFAULT_ASK_WAIT["codex"]}
 # min_available_mb = 15000
 # branch_prefix = "steward/"
 
-# `steward heavy -- <command>`: `places`, how many heavy commands (builds, test suites, renders) run at once
-# on one host, those of every project counted (unset: one for every 6 of the host's CPUs, at least 1), and how
-# long one may run once it has its place.
+# `steward heavy -- <command>`: how many builds, test suites and renders, of all projects, run at once on one
+# host (unset: one for every 6 of its CPUs, at least 1), and how long one may run once it has its place.
 [heavy]
 # places = 2
 time_limit = "{config.DEFAULT_HEAVY_TIME_LIMIT}"

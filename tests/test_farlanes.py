@@ -17,7 +17,19 @@ from logfixtures import report
 from prfixtures import review
 from systemfixtures import set_memory, write_script
 
-from steward import cli, dispatch, farlanes, inboxack, lanelock, lanerecord, lanes, refusals
+from steward import (
+    cache,
+    cli,
+    dispatch,
+    farlanes,
+    inboxack,
+    lanelock,
+    lanerecord,
+    lanes,
+    locks,
+    refusals,
+    safefiles,
+)
 
 lab = plainfixtures.lab
 
@@ -337,20 +349,35 @@ def test_a_lane_another_command_holds_keeps_back_neither_the_ack_nor_a_question(
 
 
 def test_a_lane_whose_machine_kept_its_tree_is_retired_by_no_later_drain(lab, far):
-    # Before that machine's log says so here too, home knows it from the ack's answer (#825)
+    # Before that machine's log says so here too, home knows it from the answer (#825), and so do a drain and
+    # an ack that had the lane on their list by then and still wait for the one before it (#834)
+    lab.set_behaviour("steward lane done --outcome succeeded --body Done.\n")
+    busy = start(lab, brief="One.\n").stdout.strip()
+    waits(lab, far, busy)
     lab.set_behaviour("echo draft > notes.txt; steward lane done --outcome succeeded --body Done.\n")
     lane = start(lab).stdout.strip()
     waits(lab, far, lane)
     sync(far, lab.root)
     done = steward("inbox", "drain", cwd=lab.root).stdout.split()[1]
-    acked = steward("inbox", "drain", "--ack", done, cwd=lab.root)
-    assert f"stopped {lane}, not retired, its worktree kept (" in acked.stderr and lab.status(lane) == "done"
+    for each in (busy, lane):  # as an ack that was cut off leaves them
+        farlanes.rewrite(lab.root, each, {"acked": True})
+    command = [CHECKOUT / "bin" / "steward", "inbox", "drain"]
+    pipes = {"cwd": lab.root, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+    lock, top = cache.monitors_dir(lab.root) / inboxack.LOCK, safefiles.local_dir(lab.root)
+    with lanelock.locked(lab.root, busy):
+        drain = subprocess.Popen(command, **pipes)
+        lab.wait(lambda: locks.held(lock, top=top, cause="", exclusive=True), "the drain's list")
+        ack = subprocess.Popen([*command, "--ack", done], **pipes)
+        lab.wait(lambda: any(event["kind"] == "inbox.acked" for event in lab.events()), "the ack")
+        kept = retire(lab, lane)
+    assert kept.returncode == 1 and lab.status(lane) == "done"
+    assert f"stopped {lane}, not retired, its worktree kept (" in kept.stderr
+    assert not any(lane in waiting.communicate()[1] for waiting in (drain, ack))
+    assert kinds(far, lane).count("lane.stopped") == 1
     before = connections(lab)
     again = steward("inbox", "drain", cwd=lab.root)
     assert (again.stdout, again.stderr, connections(lab)) == ("", "", before)
     assert inboxack.STEP not in steward("now", cwd=lab.root).stdout
-    assert retire(lab, lane).returncode == 1  # the coordinator's own, which still connects, answers as here
-    assert len(connections(lab)) == len(before) + 1
 
 
 def test_a_lane_retired_unstarted_or_by_hand_stays_so_whatever_that_machines_clock_says(lab, far):

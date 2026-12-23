@@ -1,8 +1,9 @@
-"""`steward watch lanes`: STALL, PROMPT, UNSENT, DEAD, UNDELIVERED, UNPUSHED and LOW. Each lane's check
+"""`steward watch lanes`: STALL, LONG, PROMPT, UNSENT, DEAD, UNDELIVERED, UNPUSHED and LOW. Each lane's check
 first relaunches a plain lane nothing runs (`plainrelaunch`)."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from steward import (
     lanerecord,
     lanes,
     log,
+    orca,
     owngit,
     plainrelaunch,
     process,
@@ -31,7 +33,8 @@ from steward import (
 from steward.lanes import Lane
 from steward.refusals import Refused, Written
 
-STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
+STALL = 25 * 60  # seconds a starting or running lane may show no sign of life or work
+LONG = 90 * 60  # seconds a lane may work without a word, or wait for one run of its own, unsaid
 UNSENT = 60  # seconds after its dispatch from which the watcher looks for an Orca lane's unsent brief
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 LOW = "lanes.low"  # whether `watch lanes` said LOW and no lane may start since (`_memory`); no `.json` either
@@ -41,6 +44,9 @@ _UNSHOWN: set[str] = set()  # and those whose terminal Orca last could not show,
 _UNREAD: set[str] = set()  # and those whose prompt's draft Orca last could not read, which it said once
 # The unstamped wait of each lane `watch lanes` said PROMPT for: its sign of life, its key
 _UNSTAMPED: dict[str, tuple[str, str]] = renewal.KEPT.setdefault("unstamped", {})
+# Each lane's last sign of life, by its event's id, and of life or work, so a tick that cannot read its work
+# changes nothing
+_SEEN: dict[str, tuple[str, float]] = renewal.KEPT.setdefault("seen", {})
 
 
 @lanerecord.once()  # the coordinator check of each Orca call reads the launch records once a tick (#490)
@@ -176,9 +182,8 @@ def _check_lane(
             # A plain lane left a reply or message to deliver is relaunched on the next tick, not DEAD first.
             if judged and not plainrelaunch.due(record, current) and "lane.dead" not in since:
                 write("lane.dead", log.fitted(f"{what} (", Written(current.exited or current.status), ")"))
-            elif not gone and live and quiet >= STALL and "lane.stall" not in since:
-                stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
-                write("lane.stall", log.fitted(stalled, Written(current.phase or "-"), ")"))
+            elif not gone and live:
+                _silent(backend, current, rows, rows[life]["id"], quiet, now, write)
             # UNDELIVERED once per unread message past MAX_DELIVERIES while nothing runs the agent: no
             # relaunch delivers it any more, refused or unread, so the coordinator is told what to do (#488),
             # and why: the last launch's exit, or that nothing runs it, for one that recorded none.
@@ -260,6 +265,37 @@ def _check_lane(
         _UNCHECKED.discard(state.id)
 
 
+def _silent(backend, state: Lane, rows: list, last: str, quiet: float, now: float, write) -> None:
+    """STALL of a lane that runs, once STALL seconds passed since it was last seen at work: its last sign of
+    life (the event `last`, `quiet` seconds ago), its agent's last step, or now while that waits for a
+    background run of its own (#824). LONG for one seen at work since, once LONG seconds passed since that
+    sign of life, or since that wait began. Neither holds back the next: a STALL is said again once the lane
+    was seen at work after it, a LONG for each wait and each sign of life."""
+    work = None
+    # Orca's refusal, or files that cannot be read, tell nothing
+    with contextlib.suppress(OSError, ValueError, RecursionError, Refused, orca.OrcaError):
+        work = backend.work(state.id)
+    waits = work is not None and work.waits is not None
+    kept, seen = _SEEN.get(state.id, (last, 0.0))
+    seen = max(now - quiet, seen if kept == last else 0.0, now if waits else work.at if work else 0.0)
+    _SEEN[state.id] = last, seen
+    silent = f"no heartbeat or phase change for {clock.span(quiet)}"
+    if now - seen >= STALL:
+        stalls = [row["ts"] for row in rows if row["kind"] == "lane.stall"][-1:]
+        if not stalls or datetime.datetime.fromisoformat(stalls[0]).timestamp() < seen:
+            write("lane.stall", log.fitted(f"{silent} (phase ", Written(state.phase or "-"), ")"))
+        return
+    if waits:
+        of, long = work.at, now - work.at
+        text = f"its agent has waited {clock.span(long)} for its background run: ", Written(work.waits)
+    else:
+        of, long = last, quiet
+        text = (f"{silent}; its last step {clock.span(now - seen)} ago",)
+    said = [lanes.event_data(row).get("of") for row in rows if row["kind"] == "lane.long"]
+    if long >= LONG and of not in said:
+        write("lane.long", log.fitted(*text), of=of)
+
+
 def _late(now: float, lane: Lane, rows: list, told: set[str]) -> dict[str, float]:
     """The replies and messages an Orca lane's agent has not read for STALL seconds (#823), in a turn or not,
     with how long each waits: the inbox drops Orca's notice of one unread in a turn (`orcainbox`), and Orca
@@ -319,10 +355,11 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: s
 
 
 watch.WATCHERS["lanes"] = watch.Watcher(
-    "STALL, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED lanes, and LOW memory on the host; relaunches a "
-    "plain lane with an unread reply that nothing runs",
+    "STALL, LONG, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED lanes, and LOW memory on the host; "
+    "relaunches a plain lane with an unread reply that nothing runs",
     {
         "lane.stall": "STALL",
+        "lane.long": "LONG",
         "lane.prompt": "PROMPT",
         "lane.unsent": "UNSENT",
         "lane.dead": "DEAD",

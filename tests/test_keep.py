@@ -1,60 +1,27 @@
-"""What a lane has not pushed, saved to `refs/keep/<lane>` (`keep`): what is saved and taken back, what never
-leaves the machine, when the ref comes and goes, and that the lane notices nothing. `origin` is the lab's bare
-repository, and GitHub's word on it a fake `gh`'s."""
+"""What a lane has not pushed, saved to `refs/keep/<lane>` (`keep`): that it is taken back whole, when the ref
+comes and goes, and that the lane notices nothing (what it leaves out: `test_keep_leaves`)."""
 
 import contextlib
-import datetime
 import errno
 import os
 import re
+import shutil
 import stat
 import subprocess
 import threading
 from pathlib import Path
 
+import keepfixtures
 import pytest
 from helpers import steward
+from keepfixtures import TOKEN, author, called, look, ref, said, saving
 from lanefixtures import git
-from logfixtures import LATER, T0, logged
 from systemfixtures import write_script
 
-from steward import gitrun, keep, lanerecord, lanewatch
+from steward import gitrun, keep, lanerecord
 
-TOKEN = "ghp_" + "a1B2" * 9
-
-
-@pytest.fixture
-def lab(plain, monkeypatch):
-    """A lab whose repository GitHub calls private, with no look made before."""
-    monkeypatch.setattr(keep, "UNSAVED", {})
-    monkeypatch.setattr(keep, "_LOOKED", {})
-    for name in ("STEWARD_CLOCK", "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
-        monkeypatch.setenv(name, T0)  # an hour before the first look
-    called(plain, "echo private")
-    return plain
-
-
-def called(lab, does):
-    write_script(lab.bin / "gh", f'[ "$*" = "api repos/kulmin/app --jq .visibility" ] || exit 9\n{does}')
-
-
-def author(lab, did="true"):
-    lane = lab.worked("--kind", "author", did=did)
-    return lane, Path(lanerecord.record(lab.root, lane)["worktree"])
-
-
-def look(lab, minutes=0):
-    """What a tick of `watch lanes` does `minutes` on."""
-    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]) + datetime.timedelta(minutes=minutes)
-    lanewatch._tick_lanes(lab.root, {**os.environ, "STEWARD_CLOCK": now.isoformat()})
-
-
-def ref(lab, lane):
-    return git("for-each-ref", "--format=%(objectname)", f"refs/keep/{lane}", cwd=lab.origin)
-
-
-def said(lab):
-    return [event["data"]["text"] for event in logged(lab.root, "lane.unpushed")]
+lab = keepfixtures.lab
+DESIGN = Path(__file__).parents[1] / "docs" / "design" / "DESIGN.md"
 
 
 def files(top):
@@ -82,20 +49,20 @@ def work(tree):
 
 
 def taken_back(lab, lane, name="back"):
-    """The tree a new clone has after the two commands `keep` documents."""
+    """The tree a new clone has after the two commands DESIGN gives."""
     back = lab.tmp / name
     git("clone", "--quiet", f"file://{lab.origin}", str(back), cwd=lab.tmp)
-    one, two = re.findall(r"(?m)^    (git .+)$", keep.__doc__)
-    script = f"{one}\n{two}".replace("<lane>", lane).replace("<branch>", "taken/back")
+    commands = re.search(r"(?m)^ +git fetch origin refs/keep/.+\n +git .+$", DESIGN.read_text())
+    script = commands[0].replace("<lane>", lane).replace("<branch>", "taken/back")
     subprocess.run(["sh", "-ec", script], cwd=back, check=True, capture_output=True)
     return back
 
 
-def test_what_a_lane_has_not_pushed_is_taken_back_whole_and_the_lane_sees_nothing_change(lab):
+def test_what_a_lane_has_not_pushed_is_taken_back_whole_and_the_lane_sees_nothing_change(lab, monkeypatch):
     lane, tree = author(
         lab,
-        "printf 'one\\r\\n' > crlf; echo x > gone; echo x > swapped; printf '*.txt text eol=crlf\\n"
-        "*.big filter=lfs\\n' > .gitattributes; git add . && git commit --quiet -m local",
+        "printf 'one\\r\\n' > crlf; echo x > gone; echo x > swapped; echo '*.txt text eol=crlf' >"
+        " .gitattributes; mkdir moved; echo x > moved/a; git add . && git commit --quiet -m local",
     )
     (tree / "README").write_text("stashed\n")
     git("stash", "push", "--quiet", cwd=tree)
@@ -108,12 +75,12 @@ def test_what_a_lane_has_not_pushed_is_taken_back_whole_and_the_lane_sees_nothin
     (tree / "staged").write_text("staged\n")
     git("add", "staged", cwd=tree)
     (tree / "dir with space").mkdir()
-    (tree / "dir with space" / "new\nline.big").write_bytes(b"\0\xff no pointer\r\n")
+    (tree / "dir with space" / "new\nline").write_bytes(b"\0\xff\r\n")
+    (tree / "moved").rename(tree / "real")
+    (tree / "moved").symlink_to("real")  # through which git holds nothing
     (tree / "run").write_text("#!/bin/sh\n")
     (tree / "run").chmod(0o755)
     (tree / "link").symlink_to("nowhere/at all")
-    # A filter of the owner's, which no save runs: it would save something else than the file
-    git("config", "--global", "filter.lfs.clean", "echo pointer", cwd=tree)
 
     before = files(tree), files(lab.source)
     look(lab)
@@ -124,11 +91,13 @@ def test_what_a_lane_has_not_pushed_is_taken_back_whole_and_the_lane_sees_nothin
     assert work(back) == work(tree)
     assert git("rev-parse", "HEAD", cwd=back) == git("rev-parse", "HEAD", cwd=tree)
     status = git("status", "--porcelain", "--untracked-files=all", cwd=back).splitlines()
-    assert {line[-6:] for line in status} >= {"README", "D gone", "staged"[-6:]}
+    assert {line[-6:] for line in status} >= {"README", "D gone", "staged"}
 
-    first = ref(lab, lane)
+    first, scanned = ref(lab, lane), []
+    monkeypatch.setattr(keep, "_bad", lambda *_: scanned.append(1) or {})
     look(lab, 10)
-    assert ref(lab, lane) == first  # the same work is the same commit, so nothing is pushed again
+    # The same work is the same commit, so it is neither pushed nor scanned again
+    assert ref(lab, lane) == first and scanned == [] and keep.UNSAVED == {}
 
 
 def test_a_lane_that_commits_stages_rebases_and_collects_garbage_meanwhile_notices_nothing(lab):
@@ -168,49 +137,6 @@ def test_a_lane_that_commits_stages_rebases_and_collects_garbage_meanwhile_notic
     assert (taken_back(lab, lane) / "work").read_text() == (tree / "work").read_text()
 
 
-def test_no_secret_large_or_ignored_file_leaves_the_machine_and_each_but_the_ignored_is_named_once(lab):
-    lane, tree = author(lab, "echo '*.log' > .gitignore; git add .gitignore; git commit --quiet -m ignore")
-    (tree / ".env").write_text(f"KEY={TOKEN}\n")
-    (tree / "README").write_text(f"app\n{TOKEN}\n")
-    git("add", "README", cwd=tree)  # staged too, so the lane's index holds it
-    (tree / "huge").write_bytes(b"\0" * (keep.MOST + 1))
-    (tree / "debug.log").write_text(TOKEN)
-    os.mkfifo(tree / "fifo")
-    git("init", "--quiet", "nested", cwd=tree)
-    (tree / "nested" / "file").write_text("x")
-    (tree / "fine").write_text("fine\n")
-    for turn in range(3):
-        look(lab, 10 * turn)
-        (tree / "fine").write_text(f"fine {turn}\n")
-
-    (text,) = said(lab)
-    assert text.startswith("not saved with the rest: ")
-    for each in ("huge (over 5 MB)", ".env (with a secret-shaped string, GitHub token)", "nested/ (a git "):
-        assert each in text
-    assert "README (with a secret" in text and "debug.log" not in text and TOKEN not in text
-    held = git("ls-tree", "-r", "--name-only", f"refs/keep/{lane}", cwd=lab.origin).splitlines()
-    assert "fine" in held and not {".env", "huge", "debug.log", "nested/file"} & set(held)
-    everything = ["git", "cat-file", "--batch-all-objects", "--batch"]
-    assert TOKEN.encode() not in subprocess.check_output(everything, cwd=lab.origin)
-
-
-@pytest.mark.parametrize("where", ["file", "message", "name"])
-def test_a_secret_in_a_commit_between_keeps_all_of_the_lanes_work_here_and_unpushed_says_why(lab, where):
-    does = {
-        "file": f"echo {TOKEN} > s; git add s; git commit --quiet -m s; git rm --quiet s; git commit -qm t",
-        "message": f"git commit --quiet --allow-empty -m {TOKEN}; git commit --quiet --allow-empty -m t",
-        "name": f"touch {TOKEN}; git add .; git commit -qm s; git rm --quiet {TOKEN}; git commit -qm t",
-    }[where]
-    lane, tree = author(lab, does)
-    (tree / "new").write_text("x\n")
-    for turn in range(5):
-        look(lab, 10 * turn)
-    assert ref(lab, lane) == ""
-    (text,) = said(lab)
-    assert text.startswith("2 commits not pushed, the oldest for ") or text.startswith("uncommitted work")
-    assert "secret-shaped string, GitHub token, so none of it can be" in text and TOKEN not in text
-
-
 @pytest.mark.parametrize("says", ["echo public", "echo internal", "exit 1", "switched off"])
 def test_a_repository_not_private_or_switched_off_is_never_pushed_to_and_loses_what_was_saved(lab, says):
     lane, tree = author(lab)
@@ -218,9 +144,7 @@ def test_a_repository_not_private_or_switched_off_is_never_pushed_to_and_loses_w
     look(lab)
     assert ref(lab, lane)
     if says == "switched off":
-        lab.configure(extra="")
-        config = lab.root / "project.toml"
-        config.write_text(config.read_text().replace("[lanes]\n", "[lanes]\nsave_work = false\n"))
+        saving(lab, "false")
     else:
         called(lab, says)
     (tree / "new").write_text("y\n")
@@ -230,7 +154,7 @@ def test_a_repository_not_private_or_switched_off_is_never_pushed_to_and_loses_w
     assert (gone != "") == (says == "exit 1")
     look(lab, 20)
     assert ref(lab, lane) == gone
-    assert "private" in keep.UNSAVED[lane][0] or says in ("exit 1", "switched off")
+    assert says in ("exit 1", "switched off") or "private" in keep.UNSAVED[lane][0]
 
 
 def test_one_lane_is_looked_at_a_tick_and_github_is_written_to_at_most_once_a_minute(lab):
@@ -256,10 +180,8 @@ def test_a_ref_another_wrote_is_never_overwritten(lab):
     assert "is not what steward put there" in keep.UNSAVED[lane][0]
 
 
-@pytest.mark.parametrize("ends", ["pushed", "retired", "stopped"])
-def test_the_ref_goes_once_github_holds_the_work_or_the_lane_is_retired_and_a_stopped_lane_keeps_it(
-    lab, ends
-):
+@pytest.mark.parametrize("ends", ["pushed", "retired", "stopped", "lost", "left out"])
+def test_the_ref_goes_once_github_holds_the_work_or_the_lane_is_retired_and_stays_while_it_may_not(lab, ends):
     lane, tree = author(lab, "echo x > work; git add work; git commit --quiet -m work")
     (tree / "work").write_text("more\n")
     look(lab)
@@ -268,16 +190,55 @@ def test_the_ref_goes_once_github_holds_the_work_or_the_lane_is_retired_and_a_st
     if ends == "stopped":  # a retire keeps the tree, as it holds work
         refused = steward("lane", "retire", lane, cwd=lab.root)
         assert refused.returncode == 1 and lab.status(lane) == "stopped"
+    elif ends == "lost":  # with the ref the only copy
+        git("push", "--quiet", f"file://{lab.origin}", "HEAD:refs/heads/up", cwd=tree)
+        shutil.rmtree(tree)
+        assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     else:
         git("commit", "--quiet", "-am", "more", cwd=tree)
         branch = lanerecord.record(lab.root, lane)["branch"]
         git("push", "--quiet", f"file://{lab.origin}", f"HEAD:refs/heads/{branch}", cwd=tree)
         if ends == "retired":
             assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+        elif ends == "left out":
+            (tree / "work").write_text(TOKEN)
+    for minutes in (10, 20):
+        look(lab, minutes)
+        assert ref(lab, lane) == ("" if ends in ("pushed", "retired") else kept)
+    lost = f"what its worktree held when it was lost (refs/keep/{lane} on GitHub keeps the last save)"
+    assert [lost in text for text in said(lab)] == {"lost": [True], "left out": [False]}.get(ends, [])
+
+
+@pytest.mark.parametrize("work", ["committed", "uncommitted"])
+def test_unpushed_never_names_work_the_ref_holds_while_github_does_not_answer(lab, work):
+    lane, tree = author(lab, "echo x > work; git add work; git commit --quiet -m work")
+    if work == "uncommitted":
+        (tree / "new").write_text("x\n")
+    look(lab)
+    called(lab, "exit 1")
+    for turn in range(1, 6):
+        look(lab, 10 * turn)
+    assert said(lab) == [] and ref(lab, lane)
+    (tree / "more").write_text("since\n")
+    for turn in range(6, 10):
+        look(lab, 10 * turn)
+    (text,) = said(lab)
+    assert text.startswith("uncommitted work not saved for 30m: gh api ")
+
+
+def test_a_push_cut_off_after_github_took_it_is_known_as_stewards(lab, monkeypatch):
+    lane, tree = author(lab)
+    (tree / "new").write_text("x\n")
+    hook = lab.origin / "hooks" / "post-receive"
+    with monkeypatch.context() as slow:
+        write_script(hook, "exec sleep 60")
+        slow.setattr(gitrun, "GIT_WAIT", 1)
+        look(lab)
+    hook.unlink()
+    first = ref(lab, lane)
+    (tree / "new").write_text("y\n")
     look(lab, 10)
-    assert ref(lab, lane) == (kept if ends == "stopped" else "")
-    look(lab, 20)
-    assert ref(lab, lane) == (kept if ends == "stopped" else "")
+    assert first and ref(lab, lane) not in ("", first) and keep.UNSAVED == {}
 
 
 @pytest.mark.parametrize("fails", ["hangs", "is refused", "no network", "full disk"])
@@ -326,17 +287,3 @@ def test_a_save_in_the_middle_of_a_rebase_still_holds_the_commits_it_has_not_rea
     assert stopped.returncode == 0 and git("rev-parse", "HEAD", cwd=tree) != tip
     look(lab)
     assert git("merge-base", tip, f"refs/keep/{lane}", cwd=lab.origin) == tip
-
-
-def test_work_inside_a_submodule_is_named(lab):
-    sub = lab.tmp / "sub.git"
-    git("clone", "--quiet", "--bare", str(lab.seed), str(sub), cwd=lab.tmp)
-    _, tree = author(
-        lab, f"git -c protocol.file.allow=always submodule --quiet add file://{sub} deps && git commit -qm s"
-    )
-    look(lab)
-    assert said(lab) == []
-    (tree / "deps" / "README").write_text("changed\n")
-    look(lab, 10)
-    look(lab, 20)
-    assert said(lab) == ["not saved with the rest: deps (work inside a submodule)"]

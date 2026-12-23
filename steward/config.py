@@ -385,7 +385,7 @@ def load(root: Path) -> Config:
         due=due_seconds,
         lanes_max=bounds.get("max"),
         min_available_mb=bounds.get("min_available_mb"),
-        save_work=limits.get("save_work", bool, True),
+        save_work=limits.get("save_work", bool, False),
         branch_prefix=branch_prefix,
         agent_prefix=agent_prefix,
         secret_backend=secrets.choice("backend", SECRET_BACKENDS, DEFAULT_SECRET_BACKEND),

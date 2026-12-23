@@ -55,7 +55,7 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
     # First, as the calls to Orca below may take minutes
     untold.told("memory", lambda: _memory(root, environ), None, untold.UNTOLD)
     now = clock.now(environ)
-    keep.tick(root, environ, now.timestamp())
+    saves = untold.told("saving", lambda: keep.tick(root, environ, now.timestamp()), False, untold.UNTOLD)
     connection = cache.refresh(root)
     try:
         ids = [row["id"] for row in connection.execute("SELECT id FROM lanes WHERE status != 'retired'")]
@@ -77,7 +77,8 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             name = record["backend"] if record else state.started.get("backend") or "plain"
             if name not in backends:
                 backends[name] = laneaction.BACKENDS[name](root, environ)
-            _check_lane(root, environ, now.timestamp(), backends[name], state, rows, pushed)
+            unsaved = keep.UNSAVED.get(lane) if saves else ("", None)
+            _check_lane(root, environ, now.timestamp(), backends[name], state, rows, pushed, unsaved)
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
@@ -124,7 +125,7 @@ def _largest(host: lanelive.OnHost) -> str:
 
 
 def _check_lane(
-    root, environ, now: float, backend, state: Lane, rows: list, pushed: set[tuple[str, str]]
+    root, environ, now: float, backend, state: Lane, rows: list, pushed: set[tuple[str, str]], unsaved=None
 ) -> None:
     def write(kind: str, text: str, **data) -> None:
         lanes.append(root, state.id, kind, {"text": text, **data}, environ, by="monitor:lanes")
@@ -254,12 +255,11 @@ def _check_lane(
                     "lane.unsent",
                     log.fitted(stayed, *did, " terminal ", terminal, retire, "It held: ", draft),
                 )
-    if record is not None:
+    if record is not None and unsaved:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
         try:
-            if unsaved := keep.UNSAVED.get(state.id):
-                _unpushed(root, now, record, rows, write, pushed, *unsaved)
+            _unpushed(root, now, record, rows, write, pushed, *unsaved)
         except Refused:
             if state.id in _UNCHECKED:
                 return
@@ -324,48 +324,39 @@ def _life(rows: list) -> tuple[int, set[str]]:
 
 
 def _unpushed(
-    root: Path,
-    now: float,
-    record: dict,
-    rows: list,
-    write,
-    pushed: set[tuple[str, str]],
-    why: str,
-    since: float | None,
+    root: Path, now: float, record: dict, rows: list, write, pushed: set[tuple[str, str]], why="", since=None
 ) -> None:
-    """UNPUSHED of a lane whose work steward does not save, with `why` (`keep.UNSAVED`): once per oldest
-    commit no remote has (`owngit.unpushed`), nor a head of an open PR of its repo in a fresh snapshot of
-    `watch github`'s mirror (`pushed`), once that is past UNPUSHED; and once for uncommitted work steward
-    would have saved, UNPUSHED past `since`, its first try. A lane that pushed by URL leaves its
-    remote-tracking ref behind (#407). Read from those refs and the mirror, never asking origin: a lane that
-    forges a ref, or points its `commondir` at refs of its own (`lane_git`), hides only this alert, never work
-    from a retire, which asks origin, refuses a `commondir` that leads elsewhere and counts a ref planted in
-    the git directory."""
+    """UNPUSHED once per head: the lane's commits no remote has (`owngit.unpushed`), nor a head of an open
+    PR of its repo in a fresh snapshot of `watch github`'s mirror (`pushed`), nor its ref (`keep`), the oldest
+    past UNPUSHED; with `why` it is not saved (`keep.UNSAVED`), once per oldest, or for uncommitted work held
+    back `since` then. A lane that pushed by URL leaves its remote-tracking ref behind (#407). Read from those
+    refs and the mirror, never asking origin: a lane that forges a ref, or points its `commondir` at refs of
+    its own (`lane_git`), hides only this alert, never work from a retire, which asks origin, refuses a
+    `commondir` that leads elsewhere and counts a ref planted in the git directory."""
     worktree = Path(record["worktree"])
     if not worktree.is_dir():
         return
-    said = [row for row in rows if row["kind"] == "lane.unpushed"]
     # ended with `--`, so a top-level entry named HEAD (`head` where names fold) is never ambiguous (#369)
     revisions = [*owngit.unpushed(record), "--not", "--remotes", "--"]
     # The mirrored heads go on stdin, each one revision; one this clone does not hold is left out
     # (`--ignore-missing`), never fetched (`lane_git`), so its commits count as not pushed.
-    heads = "\n".join(f"^{head}" for repo, head in pushed if repo == record["repo"])
-    listed = owngit.lane_git(
+    heads = [head for repo, head in pushed if repo == record["repo"]] + (record.get("saved") or [])
+    listing = owngit.lane_git(
         root / "src" / record["repo"],
         record,
-        *("log", "--reverse", "--format=%H %ct", "--ignore-missing", "--stdin", *revisions),
-        stdin=heads,
+        *("log", "--format=%H %ct", "--ignore-missing", "--stdin", *revisions),
+        stdin="\n".join(f"^{head}" for head in heads),
     )
-    commits = [line.split() for line in listed.splitlines()]
-    first, began = min(commits, key=lambda commit: int(commit[1]), default=(None, now))
-    waited = now - int(began)
-    if waited >= UNPUSHED and first not in {lanes.event_data(row).get("of") for row in said}:
-        text = f"{len(commits)} commits not pushed, the oldest for {clock.span(waited)}: "
-        write("lane.unpushed", log.fitted(text, Written(why)), of=first)
-    elif since and now - since >= UNPUSHED:
-        if not any(datetime.datetime.fromisoformat(row["ts"]).timestamp() >= since for row in said):
-            text = f"uncommitted work not saved for {clock.span(now - since)}: "
-            write("lane.unpushed", log.fitted(text, Written(why)))
+    commits = [line.split() for line in listing.splitlines()]
+    oldest, began = min(commits, key=lambda commit: int(commit[1]), default=("", now))
+    head, waited = oldest if why or not commits else commits[0][0], now - int(began)
+    text = f"{len(commits)} commits not pushed, the oldest"
+    if since and waited < UNPUSHED:
+        head, waited, text = str(since), now - since, "uncommitted work not saved"
+    flagged = {lanes.event_data(row).get("head") for row in rows if row["kind"] == "lane.unpushed"}
+    if waited >= UNPUSHED and head not in flagged:
+        text = log.fitted(f"{text} for {clock.span(waited)}", Written(why and f": {why}"))
+        write("lane.unpushed", text, head=head)
 
 
 watch.WATCHERS["lanes"] = watch.Watcher(

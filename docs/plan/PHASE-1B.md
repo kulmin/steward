@@ -208,11 +208,10 @@ A project's own health checks run as a steward watcher, each throttled to its ow
 
 ## Open questions
 
-- **Heavy slots and dev-stack locks (for the owner, when `heavy` lands; not phase 1b).** DESIGN §2 had put
-  them under `~/.local/state/steward/`, because they bound the host's RAM across projects: FreightClaims
-  and steward lanes share this host. The owner's root rule allows nothing of steward outside a root, and
-  per-root slots would not bound the host. The owner decides between the two. The PHASE-1 "Later" note on
-  Codex writable roots for heavy slots waits for the same answer.
+- **Dev-stack locks (for the owner, when they land; not phase 1b).** DESIGN §2 had put them under
+  `~/.local/state/steward/`, because they bound the host's RAM across projects. The owner's root rule allows
+  nothing of steward outside a root. `steward heavy` (#826) keeps to it: each project holds its own runs'
+  tickets, and a run reads those of every project on the host.
 
 ## Later
 

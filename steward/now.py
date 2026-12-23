@@ -153,7 +153,7 @@ def sections(
             root, {row["id"] for row in connection.execute("SELECT id FROM lanes")}
         ).items()
     ]
-    from steward import githubwatch  # which imports gate, which imports this module
+    from steward import githubwatch, heavy  # which imports gate, which imports this module; heavy does too
 
     watchers = []
     # Every one, as doctor names them: one that never ran here has no file (#174).
@@ -166,6 +166,7 @@ def sections(
         "Lease": leaselog.view(connection, zone),
         "Live lanes": live,
         "Lane budget": budget(config.load(root), connection, environ)[0],
+        "Heavy runs": heavy.view(root, environ, zone),
         "Exited before done": exited,
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,

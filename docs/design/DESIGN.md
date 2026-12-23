@@ -397,8 +397,9 @@ the same.
 lane's log and MCP config (`local/worktrees/`), the lane locks and launch records (`local/lanes/`), the
 watcher state (`local/monitors/`), the cache (`local/cache/`), the lock on what steward creates in Orca
 (`local/orca.lock`) and the host id (`local/host-id`, §3). Every path derives from the root alone: `XDG_*` never moves one, and steward sets none
-for its lanes. Where host-wide items (heavy slots, dev-stack locks) live is open, for the owner when `heavy`
-lands: the owner's rule allows nothing of steward outside a root (decision 24; PHASE-1B, Open questions).
+for its lanes. A heavy run's ticket lies there too (`local/heavy/`), in the project it runs for, though its
+line is the whole host's (Heavy runs, below). Where dev-stack locks live is open, for the owner when they
+land: the owner's rule allows nothing of steward outside a root (decision 24; PHASE-1B, Open questions).
 Everything that changes over time is an event (§3).
 
 **The host's memory limit** (#595). The lanes of every project on a host share its memory, so each `lane
@@ -427,6 +428,34 @@ shows, so one whose coordinator ended before it retired the lane keeps nothing f
   `local/monitors/lanes.low` keeps for a watcher armed again meanwhile: steward ends none.
   Each project's watcher says it to its own coordinator. A container a lane started is no process of its, so
   it is not counted as the lane's.
+
+**Heavy runs** (#826). `steward heavy -- <command>` runs a build, a test suite or a render once it has one of
+the host's places, so the lanes of all projects take turns with what fills a machine. The command's stdin,
+stdout, stderr and exit code pass through unchanged; steward's own words go to stderr alone, none for a run
+that need not wait and ends within its time.
+- **The line.** A run writes a ticket into its own project's `local/heavy/` and holds the ticket's lock for as
+  long as it lives. The line is the tickets of every project on the host, in the order their runs asked, read
+  under the lock lane starts take (`startchecks.host_lock`), so nothing of it lies outside a root. Each second
+  the first that waits goes, once fewer run than there are places and the memory available is no less than the
+  floor above. It says on stderr what it waits for, at once and then each minute.
+- **Places and the time limit** are `[heavy]`'s in project.toml: `places`, else one for every 6 CPUs, at least
+  1, worked out on each host as the floor is; and `time_limit`, else 1 hour, counted from the command's start,
+  so a run that hangs holds its place no longer. Where two projects set other `places`, each run obeys its own
+  project's, still in the one order. Past its limit the command is ended and the exit code is 124; where
+  steward could not run it at all, 125: neither is one a failed test gives.
+- **Its end.** The command runs in a process group of its own, which ends with steward on SIGTERM, SIGHUP and
+  Ctrl-C. A steward killed with SIGKILL frees its place at once, as the command does not inherit the ticket's
+  lock. What it left running is ended by the next run that looks at the line, before that one goes, and only
+  while it is still the process the ticket names, by its number and start time (`process.stop_group`).
+- A `steward heavy` within another's command runs on that one's place (`STEWARD_HEAVY`).
+- `steward now` shows the line of the whole host: what runs, who waits, and since when. The viewer's Now page
+  shows it too, as it was when the page last loaded: a change of the line alone reloads no page.
+- **Not covered.** A lane that does not use the command is not held back; the lane contract alone asks for it.
+  A command's child in a session of its own, or a container, outlives its end. What a killed run left is not
+  ended, only said, where its leader is gone and nothing names the rest as its (macOS); nor where a Codex
+  lane's sandbox, which has process numbers of its own, holds the killed run or the next one. A lane that
+  writes a false ticket can have the process it names ended (Known limits: lanes run as the owner). A handoff
+  does not look at the line: a lane's run is the lane's, which it checks (§6.6), and root's ends by its limit.
 
 A lane may write `state/`, and a Claude lane any directory of the owner's, `local/` too, so steward reaches
 each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each
@@ -1306,7 +1335,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
   Codex's writable roots are, as the legacy sandbox's were, `/tmp`, the agent's `TMPDIR`, the worktree,
-  `<project>/state`, `<project>/local/cache`, the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
+  `<project>/state`, `<project>/local/cache`, `<project>/local/heavy` (its heavy runs' tickets, §2), the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
   the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
@@ -2024,7 +2053,7 @@ scripts move to the project skill and plugins.
 | the hand-typed `steward-merge` merge block | `steward pr merge <N> --record <file>` (#542): `pr ready`'s checks and the merge record's (an issue link, net lines, no attribution, no issue the merge closes (those GitHub links to the PR, and those a closing keyword in the record or the title links) that one of them only refs, each issue by repo and number, no control or format character in the record or the title, no secret), then `gh pr merge --squash --match-head-commit` at the head they read, the title and number the subject as one argument, refused when the base branch or its SHA, the head, the title, the body or the linked issues changed since |
 | `pr-check-watch` | `steward pr wait <N> --head <sha> [--timeout <d>]` (below): reads the github watcher's events and the `prs` mirror, never GitHub, instead of polling privately every 15 s |
 | `gate_ledger.py`, `ledger/` | `steward gate record\|dispose\|show` |
-| `heavy` | `steward heavy -- <cmd>` |
+| `heavy` | `steward heavy -- <cmd>` (above, Heavy runs) |
 | `locks/dev-stack*` mkdir protocol | `steward lock take\|drop dev-stack` (flock + holder event) |
 | `sweep_orphan_processes.sh` | `steward sweep processes` (dry run by default; exact PIDs only) |
 | STATE.md head and log | `steward now`, `note`, `pin`, `decide`, `ask-owner`, `case` |
@@ -2710,6 +2739,7 @@ search USING fts5(kind, ref, text)   -- each text written and each query asked i
   done with its exit code and error, stopped lanes (agent stopped, worktree kept because it was dirty
   or unpushed) with the refusal reason, and starts left unfinished before `lane.started`, with their
   worktree;
+- the heavy runs of the whole host (§2), what runs and who waits, and since when;
 - open PRs grouped by release, each with its next action (gate needed, CI red, threads open, merge
   candidate);
 - release progress (receipts PASS vs pending);
@@ -4069,8 +4099,8 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    lanes are on record; an Orca that does not answer refuses. `lane retire` stops both, so this check finds
    what a retire with `--agent-stopped` left. A parked lane's supervisor or terminal is checked as every
    lane's, and its worktree, which its park removed once it was clean and pushed, refuses, named, while it
-   is there again. `heavy` adds its slots and locks with the dev stacks, containers and browser pages it
-   starts (the cleanup rules), each then stopped or refused here the same way.
+   is there again. Dev stacks, containers and browser pages, once steward starts them (the cleanup rules), are
+   each then stopped or refused here the same way.
 5. **Vault.** No Syncthing conflict copy of the agent vault `agents.kdbx` (`syncrules.CONFLICT`) exists
    (§6.5, one writer); the owner merges one at their own terminal.
 6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
@@ -5033,7 +5063,7 @@ owner's ruling of 2026-10-19.
     Codex plugin marketplace or plugin, and links skills only into `~/.agents/skills`, outside that home.
     Codex itself keeps its own runtime files in its home (session rollouts, its state and log databases,
     `skills/.system`), as in any run the owner starts, the lanes and gates steward launches there included.
-    Where heavy slots and dev-stack locks live is open (§2).
+    Heavy runs keep to the roots too; where dev-stack locks live is open (§2).
 
 Side findings for the owner (no action taken):
 - `~/.codex/config.toml` stores a Dokploy API key in plain text, and every Codex lane inherits that

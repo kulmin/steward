@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from steward import config, log, secretclient, secretowner, secretrequest, totpcode
+from steward.commands import AfterDashes
 from steward.config import ConfigError
 from steward.events import EventError
 from steward.project import ProjectError, resolve, working_dir
@@ -144,18 +145,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
 
 
-class _Command(argparse.Action):
-    """The command after the `--` that ends steward's options, as given: argparse drops the first `--` of a
-    plain positional's values, so without the leading one `git log -- p` would run as `git log p`."""
-
+class _Command(AfterDashes):
     def __call__(self, parser, namespace, values, option_string=None):
-        if values[:1] != ["--"] or len(values) < 2:
-            parser.error("the command must follow --, which ends steward's options")
-        if not values[1]:  # which no PATH and no file could exec
-            parser.error("the command's name is empty")
+        super().__call__(parser, namespace, values, option_string)
         if not (namespace.env or namespace.file):  # every option comes before the `--`
             parser.error("the following arguments are required: --env or --file")
-        setattr(namespace, self.dest, values[1:])
 
 
 def _entry(text: str) -> str:

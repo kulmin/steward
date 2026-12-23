@@ -239,7 +239,7 @@ def inbox_drained(root: Path) -> None:
 def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
     """Nothing steward records of a lane but those `parking` still runs on this host: a plain lane's
     supervisor, an Orca lane's terminal, which one `terminal list` shows, however many lanes are on record, a
-    parked one's too; and no parked lane's worktree is there (DESIGN §6.6 names what `heavy` adds)."""
+    parked one's too; and no parked lane's worktree is there (DESIGN §6.6)."""
     records = {lane: launch for lane, launch in lanerecord.records(root).items() if lane not in parking}
     for lane, launch in records.items():
         if launch["backend"] == "plain" and plainspawn.running(launch):

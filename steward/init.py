@@ -247,6 +247,13 @@ codex = {config.DEFAULT_ASK_WAIT["codex"]}
 # min_available_mb = 15000
 # branch_prefix = "steward/"
 
+# `steward heavy -- <command>`: `places`, how many heavy commands (builds, test suites, renders) run at once
+# on one host, those of every project counted (unset: one for every 6 of the host's CPUs, at least 1), and how
+# long one may run once it has its place.
+[heavy]
+# places = 2
+time_limit = "{config.DEFAULT_HEAVY_TIME_LIMIT}"
+
 # The vault group agents may read through `steward secret`, for example "agents/<project>/"; empty: none.
 # backend: keepassxc (keepassxc-cli, on every OS, read by the agent `steward secret unlock` starts) or
 # secret-service (secret-tool, KeePassXC serving it). secret_tool, keepassxc_cli: the tool's absolute path,

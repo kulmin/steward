@@ -86,6 +86,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "MiB, no [lanes] min_available_mb), 2048 for the lane\n"
         "  live lanes of other projects on this host: none\n"
         "  60000 MiB of memory available\n"
+        "Heavy runs\n"
+        "  none\n"
         "Exited before done\n"
         "  lane_fails  author  steward/x: its agent exited 1: Not logged in Pins pin_1 merge now;"
         " not relaunched: no session to resume\n"

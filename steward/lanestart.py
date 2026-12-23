@@ -17,6 +17,7 @@ from steward import (
     events,
     gitfetch,
     gitrun,
+    heavy,
     laneaction,
     lanebrief,
     lanelock,
@@ -217,6 +218,9 @@ def start(
             else:
                 if checked.agent == "claude":
                     session = events.uuid4()
+                else:  # the one directory of `local/` its sandbox lets it write in, but not make
+                    tickets = heavy.directory(root)
+                    os.close(safefiles.beneath(safefiles.local_dir(root), tickets, make=True))
                 argv = plainargv.launch_args(
                     checked.agent,
                     executable=checked.executable,

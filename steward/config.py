@@ -39,6 +39,7 @@ DEFAULT_CODEX_EFFORT = "medium"
 DEFAULT_CHECKS_SETTLE = 60
 DEFAULT_CHECK_INTERVAL = 60  # seconds from one start of a project's own check to its next
 DEFAULT_CHECK_TIMEOUT = 30  # seconds one run of it may take
+DEFAULT_HEAVY_TIME_LIMIT = "1h"
 
 # A repo or rule name becomes a path component (`src/<name>`, `rules/<name>.md`), so it can never climb out.
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -125,6 +126,8 @@ class Config(NamedTuple):
     # The host's available memory in MiB lane starts leave free ([lanes] min_available_mb); None: a share of
     # the host's (`now.floor`)
     min_available_mb: int | None
+    heavy_places: int | None  # the heavy runs at once per host ([heavy] places); None: by its CPUs (`heavy`)
+    heavy_time_limit: int  # seconds one may run ([heavy] time_limit)
     branch_prefix: str  # what a new lane branch starts with ([lanes] branch_prefix, `lane_branch`)
     # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
     agent_prefix: str
@@ -189,6 +192,12 @@ class _Table:
         if not all(isinstance(item, str) for item in value):
             raise self.error(key, "must be a list of strings")
         return tuple(value)
+
+    def duration(self, key: str, default: str) -> int:
+        try:
+            return parse_duration(self.get(key, str, default))
+        except ValueError as error:
+            raise self.error(key, str(error)) from None
 
     def table(self, key: str) -> _Table:
         self.seen.add(key)
@@ -346,18 +355,14 @@ def load(root: Path) -> Config:
             named.append(("rules/", rules, kind, name))
     _unfolded(named)
     due = top.per_lane_kind("due")
-    due_seconds = {}
-    for kind in LANE_KINDS:
-        try:
-            due_seconds[kind] = parse_duration(due.get(kind, str, DEFAULT_DUE[kind]))
-        except ValueError as error:
-            raise due.error(kind, str(error)) from None
-    limits = top.table("lanes")
-    tables.append(limits)
-    bounds = {key: limits.get(key, int, 0) for key in ("max", "min_available_mb") if key in limits.data}
-    for key, value in bounds.items():
-        if value < 1:
-            raise limits.error(key, f"must be 1 or more, not {value}")
+    due_seconds = {kind: due.duration(kind, DEFAULT_DUE[kind]) for kind in LANE_KINDS}
+    limits, heavy = top.table("lanes"), top.table("heavy")
+    tables += [limits, heavy]
+    bounds = {}
+    for table, key in ((limits, "max"), (limits, "min_available_mb"), (heavy, "places")):
+        if key in table.data and table.get(key, int, 0) < 1:
+            raise table.error(key, f"must be 1 or more, not {table.data[key]}")
+        bounds[key] = table.data.get(key)
     branch_prefix = limits.get("branch_prefix", str, DEFAULT_BRANCH_PREFIX)
     if not BRANCH_PREFIX.fullmatch(branch_prefix) or len(branch_prefix) + _LANE_ID_LENGTH > LANE_BRANCH_MOST:
         raise limits.error(
@@ -382,8 +387,10 @@ def load(root: Path) -> Config:
         allowed_tools={kind: tools.strings(kind, DEFAULT_ALLOWED_TOOLS[kind]) for kind in LANE_KINDS},
         rules={kind: rules.strings(kind) for kind in LANE_KINDS},
         due=due_seconds,
-        lanes_max=bounds.get("max"),
-        min_available_mb=bounds.get("min_available_mb"),
+        lanes_max=bounds["max"],
+        min_available_mb=bounds["min_available_mb"],
+        heavy_places=bounds["places"],
+        heavy_time_limit=heavy.duration("time_limit", DEFAULT_HEAVY_TIME_LIMIT),
         branch_prefix=branch_prefix,
         agent_prefix=agent_prefix,
         secret_backend=secrets.choice("backend", SECRET_BACKENDS, DEFAULT_SECRET_BACKEND),

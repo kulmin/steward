@@ -18,7 +18,7 @@ from lanefixtures import GIT_ENV, HAS_TMUX, git
 from plainfixtures import codex_profile, worktree_of
 from rootfixtures import codex_root_env
 
-from steward import codexhome, config, lanerecord, lanetree, plainargv, plaintmux, refusals
+from steward import codexhome, config, heavy, lanerecord, lanetree, plainargv, plaintmux, refusals
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -271,8 +271,8 @@ def test_a_codex_lane_s_profile_names_every_path_toml_can_hold_and_refuses_one_i
     # started, where the legacy `--add-dir` took the path (#449). A path that is not UTF-8 no TOML string
     # names, so the start refuses it, naming the path.
     profile = codex_profile(codex_launch(project, [project / "git"]))
-    paths = (project / "state", project / "git", plaintmux.server(project).parent)
-    assert [profile[str(path)] for path in paths] == ["write", "write", "deny"]
+    paths = (project / "state", heavy.directory(project), project / "git", plaintmux.server(project).parent)
+    assert [profile[str(path)] for path in paths] == ["write", "write", "write", "deny"]
     undecodable = Path(os.fsdecode(b"/tmp/\xff/git"))
     with pytest.raises(refusals.Refused, match=f"cannot grant or deny {undecodable}: it is not UTF-8"):
         codex_launch(project, [undecodable])

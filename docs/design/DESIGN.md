@@ -466,8 +466,9 @@ through unchanged; steward's own go to stderr, none for a run that neither waits
   it last in each look, the second one after its claim too, so only one that has passed that look already, in
   the instant before its command starts, still goes. A run that waits keeps its turn and says the pause once,
   with the command that ends it. In a project that is not registered on the host a pause is refused, with what
-  to do, as no other project would see it; one whose project is moved or removed from the registry later ends
-  unsaid for every other project.
+  to do, as no other project would see it; one whose project is moved or removed from the registry later is
+  unseen by every other project, a `resume` there included, until that project is registered again, and then
+  holds again.
 - A `steward heavy` within another's command runs in place, a pause or not, in that one's group, while that
   one's ticket (`STEWARD_HEAVY`) is held; else it asks for a place as any other.
 - `steward now` shows the line of the whole host: a pause and since when, also while nothing waits; what runs,

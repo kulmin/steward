@@ -50,6 +50,8 @@ class AfterDashes(argparse.Action):
 
             namespace.action, name = values[0], f"{parser.prog} {values[0]}"
             only = type(parser)(prog=name, description=self.help, parents=[global_options()])
+            # Its own words would repeat what it was given, which may be a secret, and exit 2
+            only.error = lambda _: parser.error(f"{values[0]} takes no argument but --project <dir>")
             return only.parse_args(values[1:], namespace)
         if values[:1] != ["--"] or len(values) < 2:
             parser.error("the command must follow --, which ends steward's options")

@@ -40,10 +40,11 @@ from steward import (
     process,
     repositories,
     safefiles,
+    samefile,
     shapes,
 )
 from steward.commands import AfterDashes
-from steward.project import ProjectError, resolve, working_dir
+from steward.project import ProjectError, registered, resolve, working_dir
 from steward.refusals import Refused, Written, parts
 
 PLACE_CPUS = 6  # the CPUs a host has for each place, while a project sets no `[heavy] places`
@@ -105,6 +106,9 @@ def _switch(root: Path, project: config.Config, action: str, environ: dict[str, 
     if action == "resume":
         for path in pauses():
             repositories.written(path, stat.S_IFREG, lambda path=path: path.unlink(missing_ok=True))
+    elif not any(samefile.same(root, known) for known in registered(environ)):
+        step = "run `steward init` there first, or pause in another project"
+        raise Refused(f"{root} is not registered on this host, so no other would see its pause: {step}")
     elif not pauses():
         path, began = directory(root) / PAUSE, json.dumps({"began": clock.iso(clock.now(environ))})
         make = functools.partial(safefiles.replace, path, began, top=safefiles.local_dir(root))
@@ -191,8 +195,7 @@ def _waits(root: Path, project: config.Config, environ: Mapping[str, str], name:
     line = [ticket for ticket in line if ticket.held and ticket.counts]
     running = sum("began" in ticket.data for ticket in line)
     ahead = sum("began" not in ticket.data and ticket.path.name < name for ticket in line)
-    most = places(project)
-    zone = zoneinfo.ZoneInfo(project.timezone)
+    most, zone = places(project), zoneinfo.ZoneInfo(project.timezone)
     for paused in _pauses(root, environ, zone).values():  # looked for last, as all the rest may be slow
         return paused
     if ahead or running >= most:

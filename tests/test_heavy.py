@@ -13,7 +13,7 @@ from helpers import CHECKOUT, PS, TIMEOUT, soon, steward
 from rootfixtures import initialised
 from systemfixtures import set_memory
 
-from steward import config, events, heavy, process
+from steward import config, events, heavy, lanerecord, process
 
 
 @pytest.fixture
@@ -293,14 +293,19 @@ def test_a_pause_is_said_and_ended_in_any_project_however_often_and_whatever_a_h
 
 
 @pytest.mark.parametrize(
-    ("where", "lane", "says"),
-    [("..", "", "run it in a project's folder"), (".", "lane_1", "only its coordinator runs it")],
-    ids=["outside every project", "a lane"],
+    ("where", "env", "says"),
+    [
+        ("..", {}, "run it in a project's folder"),
+        (".", {"STEWARD_LANE": "lane_1"}, "only its coordinator runs it"),
+        (".", {"XDG_CONFIG_HOME": "/none"}, "is not registered on this host"),  # where the registry lies
+    ],
+    ids=["outside every project", "a lane", "a project not registered"],
 )
-def test_who_may_not_pause_is_told_so_and_pauses_nothing(project, where, lane, says):
-    refused = steward("heavy", "pause", cwd=project / where, env={"STEWARD_LANE": lane})
+def test_who_may_not_pause_is_told_so_and_pauses_nothing(project, where, env, says):
+    lanerecord.write_record(project, "lane_1", {"backend": "plain", "kind": "author"})
+    refused = steward("heavy", "pause", cwd=project / where, env=env)
     assert refused.returncode == 125 and says in refused.stderr
-    assert steward("heavy", "--", "true", cwd=project).returncode == 0
+    assert steward("heavy", "--", "true", cwd=project, env=env).returncode == 0  # which a lane may run
 
 
 def test_past_the_time_limit_the_exit_code_is_no_failed_tests_and_the_text_says_so(project, start):
@@ -330,11 +335,18 @@ def test_a_heavy_run_within_another_takes_no_second_place_and_ends_with_it(proje
 
 @pytest.mark.parametrize(
     ("wrong", "where"),
-    [(["true"], "."), (["--no", "--", "true"], "."), (["--", "none-such"], "."), (["--", "true"], "local")],
-    ids=["no dashes", "unknown option", "no such command", "refused under local"],
+    [
+        (["true"], "."),
+        (["--no", "--", "true"], "."),
+        (["--", "none-such"], "."),
+        (["--", "true"], "local"),
+        (["resume", "hunter2pw"], "."),
+    ],
+    ids=["no dashes", "unknown option", "no such command", "refused under local", "more than an action"],
 )
 def test_what_steward_could_not_run_exits_as_no_failed_test_does(project, wrong, where):
-    assert steward("heavy", *wrong, cwd=project / where).returncode == 125
+    ran = steward("heavy", *wrong, cwd=project / where)
+    assert ran.returncode == 125 and "hunter2pw" not in ran.stderr  # which may be a secret
 
 
 @pytest.mark.parametrize(("cpus", "most"), [(4, 1), (16, 2), (18, 3)])

@@ -1705,8 +1705,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `unreadCount`, `latestMessageId`; orca-ide 1.4.310 and 1.4.317). For a lane in a turn that is no news: the
   lane reads the message at its next `lane check` or when its turn ends. So the pull logs no event for the
   notice whose reason Orca gives only while the agent itself says it works ("is running a program Orca does
-  not type into") once the lane read its latest message, or while the log holds as many unread ones up to
-  that as it counts; any other reason (a draft, a dialog, an agent not at work) and any other wording reach the
+  not type into") once a `lane check` since its latest message put the lane's whole mailbox in the log, or
+  while the log holds as many up to that, itself and the unread ones, as it counts (a `lane ask` reads its
+  reply alone); any other reason (a draft, a dialog, an agent not at work) and any other wording reach the
   coordinator as the lane's escalation, whose `latest` is that message. One that stays unread is then
   `watch lanes`' to say (`UNDELIVERED`, below), and `steward now` names each live lane's unread ones (#823).
   Whichever side reads a message no event records yet (one sent with

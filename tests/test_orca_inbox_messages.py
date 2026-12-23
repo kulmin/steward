@@ -318,6 +318,17 @@ def test_orcas_notice_of_a_message_unread_in_the_lanes_turn_reaches_nobody_and_a
     assert said == [f"  {lane} escalation: {latest}" for latest in (sent, unlogged, later)]
     escalations = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.escalation"]
     assert [data["latest"] for data in escalations] == [sent, unlogged, later]  # for `lanewatch`
-    lanes.append(lab.root, lane, "lane.read", {"ids": [later]}, os.environ, by=lanes.actor(lane))
+    env = lab.lane_env(lane)
+    assert steward("lane", "check", env=env).returncode == 0
     assert drained((later, 3, turn)) == said  # read meanwhile: the delivery not acknowledged, and no more
+    # `lane ask` reads its reply alone, so one sent by hand before it is still in no log; a check logs it
+    ask = steward("lane", "ask", "--question", "Which?", "--wait", "0", env=env).stdout.strip()
+    raw("orchestration", "send", *by_hand)
+    assert steward("lane", "reply", lane, "--body", "This", cwd=lab.root).returncode == 0
+    assert steward("lane", "ask", "--resume", ask, "--wait", "0", env=env).stdout == "This\n"
+    reply = data_of(lab, lane, "lane.reply")["message"]
+    said.append(f"  {lane} escalation: {reply}")
+    assert drained((reply, 1, turn), (reply, 2, turn)) == said
+    assert steward("lane", "check", env=env).returncode == 0
+    assert drained((reply, 2, turn)) == said
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))

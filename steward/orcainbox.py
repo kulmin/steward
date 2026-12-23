@@ -219,13 +219,13 @@ class OrcaInbox:
     def _in_turn(self, lane: str, notice: dict) -> bool:
         """Whether `notice` is the payload of Orca's notice, five minutes after a send, of messages the lane
         has not read because its agent is in a turn: nothing is wrong, so it reaches nobody (#823). Orca says
-        it once, so only when the lane read them since, or the log holds all it counts, up to its latest:
-        `lanewatch` says each that stays unread."""
+        it once, so only when the log holds all it counts, as a `lane check` since its latest shows, or as
+        many up to that, itself and the unread ones: `lanewatch` says each that stays unread."""
         if IN_TURN not in str(notice.get("reason")) or (state := lanes.read(self.root, lane)) is None:
             return False
         latest = str(notice.get("latestMessageId"))
-        unread = [key for key in state.through(latest) if key not in state.read]
-        return latest in state.read or notice.get("unreadCount") in range(1, len(unread) + 1)
+        held = [key for key in state.through(latest) if key == latest or key not in state.read]
+        return latest in state.checked or notice.get("unreadCount") in range(1, len(held) + 1)
 
     def _note(self, message: orcamessages.Message, lane: str | None) -> None:
         """Log `message` as an `inbox.message` unless one already records it, or it is the wake of a

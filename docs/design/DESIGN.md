@@ -453,9 +453,11 @@ through unchanged; steward's own go to stderr, none for a run that neither waits
 - **Not covered.** A lane that does not use the command is not held back. A command's child in a session of
   its own, or a container, outlives its end. The command has no controlling terminal, so what asks on
   `/dev/tty` fails. What a killed run left is not ended, only said, where its leader is gone and nothing names
-  the rest as its (macOS); nor, unsaid, where a Codex lane's sandbox, with process numbers of its own, holds
-  the killed run or the next one. A lane that writes a false ticket can have the process it names ended (Known
-  limits). A handoff does not look at the line: it checks the lanes (§6.6), and root's run ends by its limit.
+  the rest as its (macOS), or where the run was killed as its command started, before the ticket held that
+  one's start time (before it held the pid, a moment earlier, unsaid); nor, unsaid, where a Codex lane's
+  sandbox, with process numbers of its own, holds the killed run or the next one. A lane that writes a false ticket can
+  have the process it names ended (Known limits). A handoff does not look at the line: it checks the lanes
+  (§6.6), and root's run ends by its limit.
 
 A lane may write `state/`, and a Claude lane any directory of the owner's, `local/` too, so steward reaches
 each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each

@@ -123,7 +123,8 @@ def _queued(root: Path, project: config.Config, argv: list[str], environ: dict[s
                 _say(f"waits, so far {clock.span(said - began)}: {why}")
             time.sleep(LOOK)
         with children.group(argv, env={**environ, MARK: str(path)}) as child:
-            write(pid=child.pid, started=process.start_time(child.pid))
+            write(pid=child.pid)  # at once: its start takes ps on a Mac, and a run killed meanwhile names it
+            write(started=process.start_time(child.pid))
             # The command is not reaped here, so `group` kills what it left in its group too, however it ends
             ended = process.ends(child.pid)(project.heavy_time_limit)
     if not ended:

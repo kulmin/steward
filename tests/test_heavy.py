@@ -38,8 +38,8 @@ def start(project):
 
 
 def line(root):
-    """The runs in the host's line, in its order, each whether its command runs."""
-    return ["pid" in ticket.data for ticket in heavy.tickets(root, os.environ) if ticket.held]
+    """The runs in the host's line, in its order, each whether its command is on record."""
+    return ["started" in ticket.data for ticket in heavy.tickets(root, os.environ) if ticket.held]
 
 
 def limits(root, **values):
@@ -76,7 +76,7 @@ def test_two_projects_share_one_line_in_the_order_their_runs_asked(project, tmp_
         (tmp_path / ends).touch()
         ran += begins
         soon(lambda ran=ran: log.read_text().split() == list(ran), f"run of {begins} once {ends} ended")
-        assert sum(line(project)) == 2
+        soon(lambda: sum(line(project)) == 2, "two runs on record")
     for name in "ce":
         (tmp_path / name).touch()
     said = {name: (run.communicate()[1], run.returncode) for name, run in runs.items()}

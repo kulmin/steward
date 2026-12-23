@@ -44,6 +44,9 @@ def retire(root: Path, environ: dict[str, str], acks: list[str], besides: Collec
         for lane in due:
             if not acks and lanes.status(root, lane) not in SETTLED:
                 continue  # an ack that ended since the look retired it, or kept its tree
+            # The log here may not say so yet of one on another machine, but home's record does (#834)
+            if not (lanerecord.record(root, lane) or farlanes.record(root, lane) or {}).get("acked"):
+                continue
             try:
                 lanerun.retire(root, lane, environ)
             except (*log.ERRORS, ValueError) as error:

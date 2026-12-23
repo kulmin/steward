@@ -215,22 +215,22 @@ def below(pid: int, apart: Callable[[int], bool] = lambda pid: False) -> list[in
     return found[1:]
 
 
-def ends(pid: int) -> Callable[[], bool]:
-    """A test of whether process `pid`, as it is now, has ended, a kill -9 too: through a pidfd on Linux, a
-    kqueue elsewhere, held from now on, so a later process under its reused PID never passes for it, and
-    read with no /proc read or ps, so a watcher may ask ten times a second (#540)."""
+def ends(pid: int) -> Callable[..., bool]:
+    """A test of whether process `pid`, as it is now, has ended, a kill -9 too, or does within the seconds
+    given: through a pidfd on Linux, a kqueue elsewhere, held from now on, so a later process under its reused
+    PID never passes for it, with no /proc read or ps, so a watcher may ask ten times a second (#540)."""
     try:
         if sys.platform.startswith("linux"):
             descriptor = os.pidfd_open(pid)
-            return lambda: bool(select.select([descriptor], [], [], 0)[0])
+            return lambda wait=0: bool(select.select([descriptor], [], [], wait)[0])
         queue = select.kqueue()
         queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 0)
     except ProcessLookupError:
-        return lambda: True
+        return lambda wait=0: True
     seen: list[object] = []  # the kqueue reports the exit once
 
-    def ended() -> bool:
-        seen.extend(() if seen else queue.control(None, 1, 0))
+    def ended(wait: float = 0) -> bool:
+        seen.extend(() if seen else queue.control(None, 1, wait))
         return bool(seen)
 
     return ended

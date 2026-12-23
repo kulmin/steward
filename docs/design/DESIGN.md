@@ -429,33 +429,33 @@ shows, so one whose coordinator ended before it retired the lane keeps nothing f
   Each project's watcher says it to its own coordinator. A container a lane started is no process of its, so
   it is not counted as the lane's.
 
-**Heavy runs** (#826). `steward heavy -- <command>` runs a build, a test suite or a render once it has one of
-the host's places, so the lanes of all projects take turns with what fills a machine. The command's stdin,
-stdout, stderr and exit code pass through unchanged; steward's own words go to stderr alone, none for a run
-that need not wait and ends within its time.
-- **The line.** A run writes a ticket into its own project's `local/heavy/` and holds the ticket's lock for as
-  long as it lives. The line is the tickets of every project on the host, in the order their runs asked, read
-  under the lock lane starts take (`startchecks.host_lock`), so nothing of it lies outside a root. Each second
-  the first that waits goes, once fewer run than there are places and the memory available is no less than the
-  floor above. It says on stderr what it waits for, at once and then each minute.
+**Heavy runs** (#826). `steward heavy -- <command>` runs a build, test suite or render once it has one of the
+host's places, so all projects' lanes take turns. The command's stdin, stdout, stderr and exit code pass
+through unchanged; steward's own go to stderr, none for a run that neither waits nor is late.
+- **The line.** A run writes a ticket into its own project's `local/heavy/` and holds its lock while it lives.
+  The line is every project's tickets on the host, in the order their runs asked, read under the lock of lane
+  starts (`startchecks.host_lock`), so nothing lies outside a root. Each second the first that waits goes,
+  once fewer run than there are places and an eighth of the host's memory is available: the floor's default
+  above, never a project's, which would hold back the others. Stderr says why, at once and each minute.
 - **Places and the time limit** are `[heavy]`'s in project.toml: `places`, else one for every 6 CPUs, at least
   1, worked out on each host as the floor is; and `time_limit`, else 1 hour, counted from the command's start,
   so a run that hangs holds its place no longer. Where two projects set other `places`, each run obeys its own
   project's, still in the one order. Past its limit the command is ended and the exit code is 124; where
-  steward could not run it at all, 125: neither is one a failed test gives.
-- **Its end.** The command runs in a process group of its own, which ends with steward on SIGTERM, SIGHUP and
-  Ctrl-C. A steward killed with SIGKILL frees its place at once, as the command does not inherit the ticket's
-  lock. What it left running is ended by the next run that looks at the line, before that one goes, and only
-  while it is still the process the ticket names, by its number and start time (`process.stop_group`).
-- A `steward heavy` within another's command runs on that one's place (`STEWARD_HEAVY`).
-- `steward now` shows the line of the whole host: what runs, who waits, and since when. The viewer's Now page
-  shows it too, as it was when the page last loaded: a change of the line alone reloads no page.
-- **Not covered.** A lane that does not use the command is not held back; the lane contract alone asks for it.
-  A command's child in a session of its own, or a container, outlives its end. What a killed run left is not
-  ended, only said, where its leader is gone and nothing names the rest as its (macOS); nor where a Codex
-  lane's sandbox, which has process numbers of its own, holds the killed run or the next one. A lane that
-  writes a false ticket can have the process it names ended (Known limits: lanes run as the owner). A handoff
-  does not look at the line: a lane's run is the lane's, which it checks (§6.6), and root's ends by its limit.
+  steward did not run it, 125, for wrong arguments and a refusal too: neither is one a failed test gives.
+- **Its end.** The command runs in a process group of its own, which ends whole with the command, and with
+  steward on SIGTERM, SIGHUP and Ctrl-C; Ctrl-Z stops neither. A steward killed with SIGKILL frees its place
+  at once, as the command does not inherit the ticket's lock. What it left running the next run ends before it
+  goes, only while it is still the process the ticket names (`process.stop_group`).
+- A `steward heavy` within another's command runs in place, in that one's group, while that one's ticket
+  (`STEWARD_HEAVY`) is held; else it asks for a place as any other.
+- `steward now` shows the line of the whole host: what runs, who waits, since when, and that the first waits
+  for memory. The viewer's Now page shows it as of its last load: the line reloads none.
+- **Not covered.** A lane that does not use the command is not held back. A command's child in a session of
+  its own, or a container, outlives its end. The command has no controlling terminal, so what asks on
+  `/dev/tty` fails. What a killed run left is not ended, only said, where its leader is gone and nothing names
+  the rest as its (macOS); nor, unsaid, where a Codex lane's sandbox, with process numbers of its own, holds
+  the killed run or the next one. A lane that writes a false ticket can have the process it names ended (Known
+  limits). A handoff does not look at the line: it checks the lanes (§6.6), and root's run ends by its limit.
 
 A lane may write `state/`, and a Claude lane any directory of the owner's, `local/` too, so steward reaches
 each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each
@@ -2781,7 +2781,7 @@ prints a reply's first line as it is; both indent each line after the first.
 | `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations (as does the stop of `lane start --resume`) | `owner request` / `owner resolve`: what only the owner can give (§2) |
 | github watcher → new head, CI change, merged or closed, issue and milestone transitions; a merge auto-creates a PENDING receipt in the PR's release | `case`: customer and support case updates |
 | `gate record` (by the gate lane) and detection of a gate comment at the head | `pin` / `unpin`: current priorities |
-| expectations met or overdue; every watcher ALERT; `pr ready` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |
+| expectations met or overdue; every watcher ALERT; `pr ready` results; lock take/drop | `release tagged`, if the watcher has not yet seen the tag |
 | `lease`, `handoff` and `resume` steps; every `secret` access (by name) | |
 
 "Regularly" holds by construction. The watchers run continuously, and the coordinator loop runs the cheap

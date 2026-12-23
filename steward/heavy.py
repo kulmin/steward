@@ -16,11 +16,10 @@ import operator
 import os
 import re
 import signal
-import subprocess
 import sys
 import time
 import zoneinfo
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -47,10 +46,9 @@ from steward.refusals import Refused, Written, parts
 PLACE_CPUS = 6  # the CPUs a host has for each place, while a project sets no `[heavy] places`
 LOOK = 1.0  # seconds between a waiting run's looks at the line
 SAY = 60.0  # seconds between the lines that say what it waits for
-# Exit codes no failed test gives, as timeout(1) has them: the time limit ended the command; steward could not
-# run it
+# Exit codes no failed test gives, timeout(1)'s: the time limit ended the command; steward did not run it
 LATE, UNABLE = 124, 125
-# In the command's environment, its ticket's id: a `steward heavy` within it runs on its place, as it would
+# In the command's environment, its ticket's path: a `steward heavy` within it runs on its place, as it would
 # wait for itself on a host with one; and it tells a killed run's processes (`process.stop_group`)
 MARK = "STEWARD_HEAVY"
 TICKET = re.compile(rf"([{events.CROCKFORD}]{{26}})\.json")
@@ -72,13 +70,17 @@ def directory(root: Path) -> Path:
 
 def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("argv", nargs=argparse.REMAINDER, action=AfterDashes, metavar="-- <command>")
+    parser.set_defaults(unable=UNABLE)  # the command line's own refusals too (`cli`)
 
 
 def run(args: argparse.Namespace) -> int:
+    # Ctrl-Z stops neither the line nor the time limit; a handler, as the command would inherit SIG_IGN
+    children.catch(lambda number, frame: None, signal.SIGTSTP)
     environ = dict(os.environ)
     try:
-        if environ.get(MARK):
-            return _command(args.argv, environ, None, lambda child: None)
+        outer, cause = environ.get(MARK), "steward cannot read the lock of the heavy run this one is in"
+        if outer and locks.held(Path(outer), top=Path(outer).parent, cause=cause):
+            children.become(args.argv, environ)  # in that run's process group, which ends with it
         root = resolve(args.project, environ, working_dir()).root
         return _queued(root, config.load(root), args.argv, environ)
     except (*log.ERRORS, ValueError) as error:
@@ -89,7 +91,8 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _queued(root: Path, project: config.Config, argv: list[str], environ: dict[str, str]) -> int:
-    """Take a ticket, wait for its turn, then run the command within the project's time limit."""
+    """Take a ticket, wait for its turn, then run the command in a process group of its own, on steward's own
+    stdin, stdout and stderr, within the project's time limit. Its exit code, or LATE."""
     so = "it does not run the command"
     data = {
         "lane": environment.role(environ, working_dir(), root, lanerecord.records(root))[1],
@@ -119,40 +122,22 @@ def _queued(root: Path, project: config.Config, argv: list[str], environ: dict[s
                 said = time.monotonic()
                 _say(f"waits, so far {clock.span(said - began)}: {why}")
             time.sleep(LOOK)
-        if said is not None:
-            _say(f"runs the command now, after {clock.span(time.monotonic() - began)}")
-        return _command(
-            argv,
-            {**environ, MARK: ident},
-            project.heavy_time_limit,
-            lambda child: write(pid=child.pid, started=process.start_time(child.pid)),
-        )
-
-
-def _command(
-    argv: list[str], environ: dict[str, str], limit: int | None, started: Callable[[subprocess.Popen], None]
-) -> int:
-    """Run the command in a process group of its own, which ends with steward (`children.group`), on steward's
-    own stdin, stdout and stderr. Its exit code, a signal's as a shell gives it; LATE past `limit` seconds."""
-    with children.group(argv, env=environ) as child:
-        started(child)
-        try:
-            code = child.wait(limit)
-        except subprocess.TimeoutExpired:
-            code = None
-    if code is None:
+        with children.group(argv, env={**environ, MARK: str(path)}) as child:
+            write(pid=child.pid, started=process.start_time(child.pid))
+            # The command is not reaped here, so `group` kills what it left in its group too, however it ends
+            ended = process.ends(child.pid)(project.heavy_time_limit)
+    if not ended:
         _say(
-            f"ended the command, as it still ran after its time limit of {clock.span(limit)} "
-            f"([heavy] time_limit in project.toml): exit {LATE}, no result of the command's"
+            f"ended the command, still running after its time limit of {clock.span(project.heavy_time_limit)}"
+            f" ([heavy] time_limit in project.toml): exit {LATE}, no result of the command's"
         )
         return LATE
-    return code if code >= 0 else 128 - code
+    return child.returncode if child.returncode >= 0 else 128 - child.returncode  # a signal's as a shell's
 
 
 def _waits(root: Path, project: config.Config, environ: Mapping[str, str], ident: str) -> str | None:
     """Why the run of the ticket `ident` waits, or None: a run that asked before it waits too, as many run as
-    its own project gives the host places, or the host has less memory available than the floor lane starts
-    leave free (`now.floor`). What a killed run left is ended first."""
+    its own project gives the host places, or memory is low (`_low`). What a killed run left ends first."""
     line = []
     for ticket in tickets(root, environ):
         if ticket.held:
@@ -164,11 +149,16 @@ def _waits(root: Path, project: config.Config, environ: Mapping[str, str], ident
     most = places(project)
     if ahead or running >= most:
         return f"{running} of {most} places for heavy runs on this host in use, {ahead} ahead in the line"
+    return _low(environ)
+
+
+def _low(environ: Mapping[str, str]) -> str | None:
+    """Why the host's memory holds the line back, if it does. The floor is the default of lane starts, never a
+    project's own (`now.floor`): the first that waits would hold back every other project's runs by it."""
     available, total = now.host_memory(environ)
-    least, source = now.floor(project, total)
-    if available < least:
-        return f"the host has {available} MiB of memory available, below the floor of {least} MiB ({source})"
-    return None
+    least = total // now.FLOOR_PART
+    said = f"the host has {available} MiB of memory available, below the floor of {least} MiB for heavy runs"
+    return said if available < least else None
 
 
 def places(project: config.Config) -> int:
@@ -199,7 +189,7 @@ def _clear(ticket: Ticket) -> None:
     as that run's is signalled (`process.stop_group`), never one that has its number since."""
     if pid := ticket.data.get("pid"):
         try:
-            process.stop_group(pid, ticket.data.get("started"), marker=f"{MARK}={ticket.id}")
+            process.stop_group(pid, ticket.data.get("started"), marker=f"{MARK}={ticket.path}")
         except (OSError, ValueError, process.Unidentified, process.Remains):
             _say(
                 f"cannot end what a killed heavy run of {ticket.root} left in process group {pid}, or tell "
@@ -210,16 +200,19 @@ def _clear(ticket: Ticket) -> None:
 
 
 def view(root: Path, environ: Mapping[str, str], zone: zoneinfo.ZoneInfo) -> list[str]:
-    """`steward now`'s heavy runs of the whole host: what runs and who waits, and since when."""
+    """`steward now`'s heavy runs of the whole host: what runs, who waits, since when, if for memory."""
     try:
         line = [ticket for ticket in tickets(root, environ) if ticket.held]
-    except ProjectError as error:
+        first = next((ticket for ticket in line if "began" not in ticket.data), None)
+        low = _low(environ) if first else None
+    except (ProjectError, Refused) as error:
         return [log.recordable("the heavy runs on this host cannot be told: ", *parts(error))]
     shown = []
     for ticket in line:
         data = ticket.data
         state = "runs" if "began" in data else "waits"
         since = log.local(data.get("began") or data.get("asked"), zone)
+        since += f": {low}" if low and ticket is first else ""
         lane, command = (Written(data.get(key) or "-") for key in ("lane", "command"))
         shown.append(log.recordable(f"{state}  since {since}  {ticket.root}  ", lane, ": ", command))
     return shown

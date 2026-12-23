@@ -31,12 +31,11 @@ import errno
 import json
 import os
 import re
-import signal
 import sys
 from pathlib import Path
 from typing import NoReturn
 
-from steward import config, log, secretclient, secretowner, secretrequest, totpcode
+from steward import children, config, log, secretclient, secretowner, secretrequest, totpcode
 from steward.commands import AfterDashes
 from steward.config import ConfigError
 from steward.events import EventError
@@ -224,10 +223,8 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
     env = dict(environ)
     for (name, _), value in zip(bindings, values, strict=True):
         env[name] = value
-    for number in (signal.SIGPIPE, signal.SIGXFSZ):  # which CPython ignores, and an exec keeps ignored
-        signal.signal(number, signal.SIG_DFL)
     try:
-        os.execvpe(args.argv[0], args.argv, env)
+        children.become(args.argv, env)
     except (OSError, ValueError) as error:  # never its text: an OSError's names the PATH entry it tried
         failed = "refused: the command's arguments or environment could not be passed to it"  # a NUL, say
         if isinstance(error, OSError):

@@ -5,9 +5,10 @@ import os
 import re
 import signal
 import subprocess
+import sys
 
 import pytest
-from helpers import CHECKOUT, soon, steward
+from helpers import CHECKOUT, TIMEOUT, soon, steward
 from rootfixtures import initialised
 from systemfixtures import set_memory
 
@@ -19,11 +20,13 @@ def start(project):
     """Starts `steward heavy` as a process of its own, and returns once it is in the line, or has ended."""
     started = []
 
-    def start(*command, root=project):
+    def start(*command, root=project, **environ):
         before = len(line(root))
         argv = [CHECKOUT / "bin" / "steward", "heavy", "--", *map(str, command)]
         pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
-        started.append(subprocess.Popen(argv, cwd=root, **pipes))
+        # A group of its own, as a shell gives a job: Ctrl-Z stops none whose session has no shell above it
+        options = {"cwd": root, "env": {**os.environ, **environ}, "process_group": 0}
+        started.append(subprocess.Popen(argv, **options, **pipes))
         soon(lambda: len(line(root)) > before or started[-1].poll() is not None, "ticket of its own")
         return started[-1]
 
@@ -51,22 +54,25 @@ def test_two_projects_share_one_line_in_the_order_their_runs_asked(project, tmp_
         limits(root, places=2)
     log = tmp_path / "log"
     script = f'echo "$0" >> "{log}"; until [ -e "{tmp_path}/$0" ]; do sleep 0.05; done'
+    # The later one of c, d and e starts, the earlier it asked: by when each looks at the line, c would go
+    # before d
+    asked = {"a": (1, project), "b": (2, other), "c": (5, other), "d": (4, project), "e": (3, other)}
     runs = {
-        name: start("sh", "-c", script, name, root=root)
-        for name, root in {"a": project, "b": other, "c": other, "d": project, "e": other}.items()
+        name: start("sh", "-c", script, name, root=root, STEWARD_CLOCK=f"2026-10-01T10:00:0{at}Z")
+        for name, (at, root) in asked.items()
     }
     soon(lambda: line(project) == [True, True, False, False, False], "two of five runs")
 
     # `steward now` shows the line of the whole host in either project
     shown = steward("now", cwd=other).stdout.partition("Heavy runs\n")[2].partition("Exited before done\n")[0]
     at = r"since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
-    expected = [("runs", project, "a"), ("runs", other, "b"), ("waits", other, "c")]
-    expected += [("waits", project, "d"), ("waits", other, "e")]
+    expected = [("runs", project, "a"), ("runs", other, "b"), ("waits", other, "e")]
+    expected += [("waits", project, "d"), ("waits", other, "c")]
     for (state, root, name), said in zip(expected, shown.splitlines(), strict=True):
         assert re.fullmatch(rf"  {state}  {at}  {re.escape(str(root))}  -: sh -c .* {name}", said), said
 
     ran = "ab"
-    for ends, begins in (("b", "c"), ("a", "d"), ("d", "e")):
+    for ends, begins in (("b", "e"), ("a", "d"), ("d", "c")):
         (tmp_path / ends).touch()
         ran += begins
         soon(lambda ran=ran: log.read_text().split() == list(ran), f"run of {begins} once {ends} ended")
@@ -80,12 +86,16 @@ def test_two_projects_share_one_line_in_the_order_their_runs_asked(project, tmp_
     assert not list(heavy.directory(project).iterdir()) and not list(heavy.directory(other).iterdir())
 
 
-def test_a_run_waits_while_the_host_has_less_memory_available_than_the_floor(start):
+def test_a_run_waits_while_the_host_has_less_memory_available_than_the_one_floor_of_all(project, start):
+    # Its own project's higher floor for lane starts, which would hold back every other project's, is not it
+    toml = project / "project.toml"
+    toml.write_text(re.sub(r"(?m)^# (min_available_mb = ).*", r"\g<1>60000", toml.read_text()))
+    assert config.load(project).min_available_mb == 60000
     set_memory(8191)
     run = start("echo", "ran")
-    said = "waits, so far 0s: the host has 8191 MiB of memory available, below the floor of 8192 MiB"
-    assert run.stderr.readline().startswith(f"steward heavy: {said}")
-    assert run.poll() is None
+    low = "the host has 8191 MiB of memory available, below the floor of 8192 MiB for heavy runs"
+    assert run.stderr.readline() == f"steward heavy: waits, so far 0s: {low}\n"
+    assert run.poll() is None and f": {low}  {project}  -: echo ran\n" in steward("now", cwd=project).stdout
     set_memory(8192)
     assert (run.communicate()[0], run.returncode) == ("ran\n", 0)
 
@@ -123,23 +133,42 @@ def test_a_signal_that_ends_steward_ends_the_commands_whole_group(start, number,
     soon(lambda: process.start_time(child) is None, "end of the command's own child")
 
 
-def test_the_command_keeps_its_streams_and_its_exit_code(project):
-    ran = steward("heavy", "--", "sh", "-c", "cat; echo no >&2; exit 7", cwd=project, stdin="a\nb")
-    assert (ran.returncode, ran.stdout, ran.stderr) == (7, "a\nb", "no\n")
+@pytest.mark.parametrize(("end", "code"), [("exit 7", 7), ("kill -TERM $$", 143)])
+def test_the_command_keeps_its_streams_and_its_exit_code_and_leaves_nothing_in_its_group(project, end, code):
+    script = f"sleep 300 & echo $! >&2; cat; {end}"
+    ran = steward("heavy", "--", "sh", "-c", script, cwd=project, stdin="a\nb")
+    assert (ran.returncode, ran.stdout) == (code, "a\nb")
+    assert process.start_time(int(ran.stderr)) is None
 
 
-def test_past_the_time_limit_the_exit_code_is_no_failed_tests_and_the_text_says_so(project):
-    limits(project, time_limit="1s")
-    ran = steward("heavy", "--", "sleep", "300", cwd=project)
-    assert (ran.returncode, ran.stdout) == (124, "")
-    said = "ended the command, as it still ran after its time limit of 1s"
-    assert ran.stderr.startswith(f"steward heavy: {said}")
+def test_past_the_time_limit_the_exit_code_is_no_failed_tests_and_the_text_says_so(project, start):
+    limits(project, places=1, time_limit="2s")
+    late = start("sleep", "300")
+    waiter = start(sys.executable, "-c", "import signal; print(int(signal.getsignal(signal.SIGTSTP)))")
+    for run in (late, waiter):  # Ctrl-Z stops neither, nor does the command inherit that
+        run.send_signal(signal.SIGTSTP)
+    said = "steward heavy: ended the command, still running after its time limit of 2s"
+    assert late.communicate(timeout=TIMEOUT)[1].startswith(said) and late.returncode == 124
+    assert waiter.communicate(timeout=TIMEOUT)[0] == f"{int(signal.getsignal(signal.SIGTSTP))}\n"
 
 
-def test_a_heavy_run_within_another_takes_no_second_place(project):
-    limits(project, places=1)
-    inner = [CHECKOUT / "bin" / "steward", "heavy", "--", "echo", "ran"]
-    assert steward("heavy", "--", *inner, cwd=project).stdout == "ran\n"
+def test_a_heavy_run_within_another_takes_no_second_place_and_ends_with_it(project, start):
+    limits(project, places=1, time_limit="2s")
+    script = 'echo $$ "$STEWARD_HEAVY"; exec sleep 300'
+    ran = steward("heavy", "--", CHECKOUT / "bin" / "steward", "heavy", "--", "sh", "-c", script, cwd=project)
+    inner, outer = ran.stdout.split()
+    assert ran.returncode == 124 and process.start_time(int(inner)) is None
+    start("sleep", "300", STEWARD_HEAVY=outer)  # as from a daemon the ended run left: it asks for a place
+    assert len(line(project)) == 1
+
+
+@pytest.mark.parametrize(
+    ("wrong", "where"),
+    [(["true"], "."), (["--no", "--", "true"], "."), (["--", "none-such"], "."), (["--", "true"], "local")],
+    ids=["no dashes", "unknown option", "no such command", "refused under local"],
+)
+def test_what_steward_could_not_run_exits_as_no_failed_test_does(project, wrong, where):
+    assert steward("heavy", *wrong, cwd=project / where).returncode == 125
 
 
 @pytest.mark.parametrize(("cpus", "most"), [(4, 1), (16, 2), (18, 3)])

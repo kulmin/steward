@@ -206,6 +206,9 @@ Every wake runs the same steps, in one turn:
   now` (Lane budget) and doctor's `lanes` line show the limit, where it comes from, the other projects' live
   lanes and the memory available. The limit keeps 2 GiB for a lane: where the project's lanes commit more
   (builds, dev stacks), have the project set a higher floor.
+- **When the owner needs the machine,** run `steward heavy pause`, which starts no further build, test suite or
+  render of any project on this host while those that run go on, and `steward heavy resume` once the owner is
+  done, as nothing else ends the pause.
 - **Token economy.** Work from `steward now` and the drained entries; do not reread logs or
   transcripts a command already summarises.
 - **Pins.** Keep the current priorities in `steward pin <text>` and drop them with `steward unpin <id>`, so

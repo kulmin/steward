@@ -214,7 +214,8 @@ def test_every_command_and_action_declares_who_runs_it():
             assert command.access.keys() == subparsers[0].choices.keys(), command.name
             assert set(command.access.values()) <= {READ, WRITE, LANE}, command.name
         else:
-            assert command.access in (READ, WRITE, LANE), command.name
+            access = {None: command.access} if isinstance(command.access, str) else command.access
+            assert None in access and set(access.values()) <= {READ, WRITE, LANE}, command.name
 
 
 @pytest.mark.parametrize(

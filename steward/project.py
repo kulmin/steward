@@ -135,7 +135,7 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
     if slug is None:
         raise ProjectError(
             f"no project: no --project or STEWARD_PROJECT, no project.toml at or above {cwd}, "
-            "and no GitHub origin remote here"
+            "and no GitHub origin remote here; run it in a project's folder, or name one by --project"
         )
     roots: list[Path] = []
     for root in registered(environ):  # each root once, whatever names an earlier steward recorded it by

@@ -457,10 +457,23 @@ through unchanged; steward's own go to stderr, none for a run that neither waits
   (Ctrl-Z, `stty tostop`), which would stop the time limit and not the command. Killed with SIGKILL it frees
   its place at once, and the next run first ends what it left, only while that is still what the ticket names
   (`process.stop_group`).
-- A `steward heavy` within another's command runs in place, in that one's group, while that one's ticket
-  (`STEWARD_HEAVY`) is held; else it asks for a place as any other.
-- `steward now` shows the line of the whole host: what runs, who waits, who has stopped, since when, and that
-  the first waits for memory. The viewer's Now page shows it as of its last load: the line reloads none.
+- **A pause.** `steward heavy pause` holds back every run on the host that has not started its command, of any
+  project, until `steward heavy resume`; what runs goes on. It is by hand only, by the owner or a coordinator
+  (a lane is refused), in the folder of any project of the host, and no time ends it. Each prints one line:
+  what is so now, and how many runs still work; a second pause keeps the first one's time. The pause is a file,
+  `paused`, in the `local/cache/heavy/` of the project it was made in, and a resume removes it in whichever
+  project it is. It counts by being there, so one that a hand broke still shows and still ends. A run looks for
+  it last in each look, the second one after its claim too, so only one that has passed that look already, in
+  the instant before its command starts, still goes. A run that waits keeps its turn and says the pause once,
+  with the command that ends it. In a project that is not registered on the host a pause is refused, with what
+  to do, as no other project would see it; one whose project is moved or removed from the registry later is
+  unseen by every other project, a `resume` there included, until that project is registered again, and then
+  holds again.
+- A `steward heavy` within another's command runs in place, a pause or not, in that one's group, while that
+  one's ticket (`STEWARD_HEAVY`) is held; else it asks for a place as any other.
+- `steward now` shows the line of the whole host: a pause and since when, also while nothing waits; what runs,
+  who waits, who has stopped, since when, and that the first waits for memory. The viewer's Now page shows it
+  as of its last load: the line reloads none.
 - **Not covered.** A lane that does not use the command is not held back. A container, or a child in a session
   of its own, outlives the time limit and a kill too. The command has no controlling terminal, so what asks on
   `/dev/tty` fails. What a killed run left is not ended, only said, where its leader is gone and nothing names
@@ -469,8 +482,8 @@ through unchanged; steward's own go to stderr, none for a run that neither waits
   sandbox, with process numbers of its own, holds the killed run or the next one. A lane that writes a false
   ticket can have the process it names ended (Known limits). A registered root on a disk that does not answer
   stops every run's look. A stopped run whose command has ended keeps its place until its time limit. A hand
-  that deletes `local/cache` while runs work drops their tickets, and so their places. A handoff checks the
-  lanes (§6.6) and not the line; root's run ends by its limit.
+  that deletes `local/cache` while runs work drops their tickets, and so their places, and a pause made there.
+  A handoff checks the lanes (§6.6) and not the line; root's run ends by its limit.
 
 A lane may write `state/`, and a Claude lane any directory of the owner's, `local/` too, so steward reaches
 each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each
@@ -2081,7 +2094,7 @@ scripts move to the project skill and plugins.
 | the hand-typed `steward-merge` merge block | `steward pr merge <N> --record <file>` (#542): `pr ready`'s checks and the merge record's (an issue link, net lines, no attribution, no issue the merge closes (those GitHub links to the PR, and those a closing keyword in the record or the title links) that one of them only refs, each issue by repo and number, no control or format character in the record or the title, no secret), then `gh pr merge --squash --match-head-commit` at the head they read, the title and number the subject as one argument, refused when the base branch or its SHA, the head, the title, the body or the linked issues changed since |
 | `pr-check-watch` | `steward pr wait <N> --head <sha> [--timeout <d>]` (below): reads the github watcher's events and the `prs` mirror, never GitHub, instead of polling privately every 15 s |
 | `gate_ledger.py`, `ledger/` | `steward gate record\|dispose\|show` |
-| `heavy` | `steward heavy -- <cmd>` (above, Heavy runs) |
+| `heavy` | `steward heavy -- <cmd>`, `steward heavy pause\|resume` (above, Heavy runs) |
 | `locks/dev-stack*` mkdir protocol | `steward lock take\|drop dev-stack` (flock + holder event) |
 | `sweep_orphan_processes.sh` | `steward sweep processes` (dry run by default; exact PIDs only) |
 | STATE.md head and log | `steward now`, `note`, `pin`, `decide`, `ask-owner`, `case` |
@@ -2840,7 +2853,8 @@ search USING fts5(kind, ref, text)   -- each text written and each query asked i
   done with its exit code and error, stopped lanes (agent stopped, worktree kept because it was dirty
   or unpushed) with the refusal reason, and starts left unfinished before `lane.started`, with their
   worktree;
-- the heavy runs of the whole host (§2), what runs, who waits and who has stopped, and since when;
+- the heavy runs of the whole host (§2): whether they are paused, what runs, who waits and who has stopped,
+  and since when;
 - open PRs grouped by release, each with its next action (gate needed, CI red, threads open, merge
   candidate);
 - release progress (receipts PASS vs pending);

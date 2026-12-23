@@ -5,7 +5,7 @@ A run keeps a ticket in its own project's `local/cache/heavy/`, whose lock it ho
 that was killed, by a kill -9 too, frees its place at once. The line is the tickets of every project on the
 host, by when each run asked. A ticket counts only until the time it names, which a waiting run puts off at
 each look: one that stands still, whatever the cause, is passed over until it looks again. No run ever waits
-for a lock, so none can hold up the rest.
+for a lock, so none can hold up the rest. While the host is paused, none starts (`_pauses`).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import functools
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -37,11 +38,13 @@ from steward import (
     log,
     now,
     process,
+    repositories,
     safefiles,
+    samefile,
     shapes,
 )
 from steward.commands import AfterDashes
-from steward.project import ProjectError, resolve, working_dir
+from steward.project import ProjectError, registered, resolve, working_dir
 from steward.refusals import Refused, Written, parts
 
 PLACE_CPUS = 6  # the CPUs a host has for each place, while a project sets no `[heavy] places`
@@ -53,6 +56,8 @@ LATE, UNABLE = 124, 125
 # In the command's environment, its ticket's path, by which a `steward heavy` within it runs on its place, and
 # `_clear` tells what a killed run left
 MARK = "STEWARD_HEAVY"
+PAUSE = "paused"  # beside the tickets, the file that holds back every run that has not started (`_pauses`)
+PAUSED = "heavy runs on this host are paused"
 STOPS = (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU)  # by which a terminal stops a whole process group
 # What a ticket holds: `until`, on the host's monotonic clock, which stands still while a laptop sleeps;
 # `began` once the run has its place, then its command's process and that one's start
@@ -73,23 +78,56 @@ def directory(root: Path) -> Path:
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("argv", nargs=argparse.REMAINDER, action=AfterDashes, metavar="-- <command>")
-    parser.set_defaults(unable=UNABLE)  # the command line's own refusals too (`cli`)
+    told = "pause: no run of any project on this host starts until resume, what runs goes on; or a command"
+    form = {"const": ("pause", "resume"), "metavar": "pause | resume | -- <command>", "help": told}
+    parser.add_argument("argv", nargs=argparse.REMAINDER, action=AfterDashes, **form)
+    parser.set_defaults(unable=UNABLE, action=None)  # `unable`: the command line's own refusals too (`cli`)
 
 
 def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
         outer, cause = environ.get(MARK), "steward cannot read the lock of the heavy run this one is in"
-        if outer and locks.held(Path(outer), top=Path(outer).parent, cause=cause):
+        if outer and not args.action and locks.held(Path(outer), top=Path(outer).parent, cause=cause):
             children.become(args.argv, environ)  # in that run's process group, which ends with it
         root = resolve(args.project, environ, working_dir()).root
-        return _queued(root, config.load(root), args.argv, environ)
+        does, what = (_switch, args.action) if args.action else (_queued, args.argv)
+        return does(root, config.load(root), what, environ)
     except Exception as error:  # whatever it is: uncaught it exits 1, a failed test's code
         _say(*parts(error))
         return UNABLE
     except KeyboardInterrupt:  # `children.leave` has ended the command
         return 128 + signal.SIGINT
+
+
+def _switch(root: Path, project: config.Config, action: str, environ: dict[str, str]) -> int:
+    """Pause this host's heavy runs or resume them, and say what is so then, whatever was so before."""
+    pauses = functools.partial(_pauses, root, environ, zoneinfo.ZoneInfo(project.timezone))
+    if action == "resume":
+        for path in pauses():
+            repositories.written(path, stat.S_IFREG, lambda path=path: path.unlink(missing_ok=True))
+    elif not any(samefile.same(root, known) for known in registered(environ)):
+        step = "run `steward init` there first, or pause in another project"
+        raise Refused(f"{root} is not registered on this host, so no other would see its pause: {step}")
+    elif not pauses():
+        path, began = directory(root) / PAUSE, json.dumps({"began": clock.iso(clock.now(environ))})
+        make = functools.partial(safefiles.replace, path, began, top=safefiles.local_dir(root))
+        repositories.written(path, stat.S_IFREG, make)
+    state = [*pauses().values(), "heavy runs on this host are not paused"][0]
+    work = sum("pid" in ticket.data for ticket in tickets(root, environ) if ticket.held)
+    print(log.inert(log.recordable(f"{state}; {work} still running")))
+    return 0
+
+
+def _pauses(own: Path, environ: Mapping[str, str], zone: zoneinfo.ZoneInfo) -> dict[Path, str]:
+    """What pauses this host's heavy runs, in words, by its file, which lies in the project `pause` ran in:
+    one, or more after two at once. Being there is what counts, so one a hand broke is said and resumed."""
+    said = {}
+    for path in (directory(root) / PAUSE for root in lanelive.host_roots(own, environ)):
+        if os.path.lexists(path):
+            began = (shapes.stored(path, RECORD, top=path.parent) or {}).get("began") or "an unknown time"
+            said[path] = f"{PAUSED} since {log.local(began, zone)}: `steward heavy resume` ends it"
+    return said
 
 
 def _queued(root: Path, project: config.Config, argv: list[str], environ: dict[str, str]) -> int:
@@ -114,7 +152,7 @@ def _queued(root: Path, project: config.Config, argv: list[str], environ: dict[s
         write(STILL)
         new.rename(path)
         ticket.callback(_clear, root, path, None, None)
-        said = False
+        said = None
         while (why := _waits(root, project, environ, path.name)) or not (
             "began" in data and data["until"] > time.monotonic()
         ):
@@ -123,8 +161,9 @@ def _queued(root: Path, project: config.Config, argv: list[str], environ: dict[s
                 continue
             data.pop("began", None)
             write(STILL)
-            if not said:
-                said = True
+            kind = why if why.startswith(PAUSED) else "its turn"  # whose numbers change at each look
+            if kind != said:
+                said = kind
                 _say(f"waits: {why}")
             time.sleep(LOOK)
         environ[MARK] = os.path.realpath(path)  # as `_clear` looks for it
@@ -146,8 +185,8 @@ def _queued(root: Path, project: config.Config, argv: list[str], environ: dict[s
 
 
 def _waits(root: Path, project: config.Config, environ: Mapping[str, str], name: str) -> str | None:
-    """Why the run of the ticket named `name` waits, or None: one that asked before it waits too, as many run
-    as its own project gives the host places, or memory is low (`_low`). What a killed run left ends first."""
+    """Why the run of the ticket named `name` waits, or None: a pause, one that asked before it and waits
+    too, as many at work as its own project gives places, or low memory. What a killed run left ends first."""
     low = _low(environ)  # before the line is read, as it may be slow: others may go meanwhile
     line = [ticket for ticket in tickets(root, environ) if ticket.path.name != name]
     for ticket in line:
@@ -156,7 +195,9 @@ def _waits(root: Path, project: config.Config, environ: Mapping[str, str], name:
     line = [ticket for ticket in line if ticket.held and ticket.counts]
     running = sum("began" in ticket.data for ticket in line)
     ahead = sum("began" not in ticket.data and ticket.path.name < name for ticket in line)
-    most = places(project)
+    most, zone = places(project), zoneinfo.ZoneInfo(project.timezone)
+    for paused in _pauses(root, environ, zone).values():  # looked for last, as all the rest may be slow
+        return paused
     if ahead or running >= most:
         return f"{running} of {most} places for heavy runs on this host in use, {ahead} ahead in the line"
     return low
@@ -207,14 +248,14 @@ def _clear(root: Path, path: Path, pid: int | None, started: str | None) -> None
 
 
 def view(root: Path, environ: Mapping[str, str], zone: zoneinfo.ZoneInfo) -> list[str]:
-    """`steward now`'s heavy runs of the whole host: what runs, who waits, since when, if for memory."""
+    """`steward now`'s heavy runs of the whole host: if paused, what runs, who waits, since when, why."""
     try:
+        shown = [log.recordable(paused) for paused in _pauses(root, environ, zone).values()]
         line = [ticket for ticket in tickets(root, environ) if ticket.held]
         first = next((ticket for ticket in line if "began" not in ticket.data and ticket.counts), None)
         low = _low(environ) if first else None
     except (ProjectError, Refused) as error:
         return [log.recordable("the heavy runs on this host cannot be told: ", *parts(error))]
-    shown = []
     for ticket in line:
         data = ticket.data
         state = ("runs" if "began" in data else "waits") if ticket.counts else "stopped"

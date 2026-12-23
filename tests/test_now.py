@@ -19,6 +19,10 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         lanerecord.write_record(project, f"lane_{lane}", {"backend": "plain", "kind": "author"})
     report(project, "lane_live", "lane.started", {"lane": "lane_live", **started, "pr": 12})
     report(project, "lane_live", "lane.heartbeat", {"phase": "testing"}, clock="2026-10-16T11:00:00Z")
+    for message in ("msg_read", "msg_1", "msg_2"):  # two its agent has not read yet (#823)
+        data = {"text": "Redirect", "message": message}
+        lanes.append(project, "lane_live", "lane.message", data, {**os.environ, **at}, by="root")
+    report(project, "lane_live", "lane.read", {"ids": ["msg_read"]}, clock=at["STEWARD_CLOCK"])
     report(project, "lane_asks", "lane.started", {"lane": "lane_asks", **started})
     report(project, "lane_asks", "lane.ask", {"question": "Merge\nnow?", "options": []})
     # A lane with an open ask is asked, however its agent exited: failed while it waits, or ended its turn
@@ -78,7 +82,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "Live lanes\n"
         "  lane_naive  author  starting  steward/x  -  -\n"
         "  lane_asks  author  asked  steward/x  2h00m  -\n"  # started together: by id
-        "  lane_live  author  running  PR #12  2h00m  testing\n"
+        "  lane_live  author  running  PR #12  2h00m  testing; unread: msg_1, msg_2\n"
         "  lane_waits  author  asked  steward/x  2h00m  testing\n"
         "Lane budget\n"
         "  3 lane slots in use on this host, no [lanes] max\n"  # lane_naive is another host's (#788)

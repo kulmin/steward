@@ -123,6 +123,7 @@ LEGACY = (
 # it.
 RECORD = {
     **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
+    "took": [str],  # the lanes whose work a resume took over (`dispatch.Adopted`)
     "pr": int,  # the PR a gate gates, which `gate record` trusts from here alone, never from the log
     "began": int,  # this machine's clock at the lane's start, in milliseconds (`lanes.age`), since #779
     "worktree": {str, Path},

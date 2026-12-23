@@ -269,9 +269,9 @@ def checked(
     check_head(args)
     if args.branch is not None and args.pr is not None:
         raise laneaction.UsageError("--branch is for a new branch; a lane with --pr works on the PR's own")
-    if args.resume is not None and (args.kind != "author" or args.pr is None):
+    if args.resume is not None and (args.kind != "author" or (args.pr or args.issue) is None):
         raise laneaction.UsageError(
-            "--resume is for an author with --pr: it takes over a lane's commits on the PR's branch"
+            "--resume is for an author with --pr, or --issue before there is one: it takes over a lane's work"
         )
     if args.agent_stopped and args.resume is None:
         raise laneaction.UsageError(

@@ -20,6 +20,7 @@ from steward import (
     filesystem,
     gitfetch,
     inbox,
+    keep,
     laneaction,
     lanelock,
     lanerecord,
@@ -43,34 +44,51 @@ from steward.refusals import Marked, Refusal, Refused, Written
 
 @contextlib.contextmanager
 def hand_over(
-    root: Path, lane: str, repo: config.Repo, url: str, agent_stopped: bool, environ: Mapping[str, str]
-) -> Iterator[tuple[str, str]]:
+    root: Path,
+    lane: str,
+    repo: config.Repo,
+    url: str,
+    given: str | None,
+    agent_stopped: bool,
+    environ: Mapping[str, str],
+) -> Iterator[dispatch.Adopted]:
     """Free the branch of the stopped author lane `lane` for the lane that resumes it (`lane start --resume`):
     its agent is stopped, as `lane retire` stops it, and so is the lane (`lane.stopped`), so neither `lane
     send`, a relaunch nor `watch lanes` runs or judges it again beside the lane that resumes it; its worktree,
     clean and at its branch's tip, is detached there, its check (`changes.changed`) fetching what a partial
-    clone lacks of HEAD's trees from origin at `url` (`origin_url`, #144). Yields that branch and tip, this
-    host's launch record's, never a local branch's that no lane of steward's held, once it is detached and
-    before it records the stop: a start refused from there on names them, and a second `--resume` goes on from
-    there."""
+    clone lacks of HEAD's trees from origin at `url` (`origin_url`, #144). Where that worktree is gone, or the
+    lane retired, what it saved on GitHub is taken instead (`keep.taken`); of a lane with no launch record
+    here, only once it is retired by hand, on the branch `given` to the start. Yields that branch and tip,
+    this host's launch record's, never a local branch's that no lane of steward's held, once it is detached
+    and before it records the stop: a start refused from there on names them, and a second `--resume` goes on
+    from there."""
+    source = root / "src" / repo.name
+    if lanerecord.record(root, lane) is None and given and lanes.status(root, lane) == "retired":
+        yield keep.taken(root, source, url, [lane], given, own=False)
+        return
     backend = laneaction.owner_backend(root, lane, environ)
     with lanelock.locked(root, lane):  # as `lane retire`, so neither acts on a tree the other changes
         launch = lanerecord.owned(root, lane)
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
-        if launch.get("retired") or launch.get("resumed_by"):
-            raise Refused(f"lane {lane} is {'retired' if launch.get('retired') else 'resumed'} already")
+        if launch.get("resumed_by"):
+            raise Refused(f"lane {lane} is resumed already")
         if launch["kind"] != "author" or launch["repo"] != repo.name:
             raise Refused(
                 f"lane {lane} is a {launch['kind']} lane of {launch['repo']}, not an author of {repo.name}"
             )
+        took = [lane, *launch.get("took", [])]
+        if launch.get("retired"):
+            yield keep.taken(root, source, url, took, launch["branch"], own=True)
+            return
         # Its start launches under this lock, so a start that has not launched yet never launches after this.
         if not launch.get("launched", True):
             raise Refused(f"lane {lane}'s start has launched no agent, so it has no commits to take over")
         if worktree is None or not launch.get("gitdir"):
             raise Refused(f"lane {lane} has no worktree whose commits a lane could take over")
-        if not (gitdir := Path(launch["gitdir"])).is_dir():
-            gone = f"lane {lane}'s git directory {gitdir} is gone or is not a directory"
-            raise Refused(f"{gone}, so it has no commits a lane could take over")
+        gone = not os.path.lexists(worktree)
+        if not (gitdir := Path(launch["gitdir"])).is_dir() and not gone:
+            lost = f"lane {lane}'s git directory {gitdir} is gone or is not a directory"
+            raise Refused(f"{lost}, so it has no commits a lane could take over")
         kept = _stop(backend, lane, launch, agent_stopped)
         reason: tuple[str, ...] = ("stopped for `lane start --resume`",)
         try:
@@ -80,48 +98,59 @@ def hand_over(
             # and its reflog line there (#183), nor on what of the shared store its agent made unreadable as
             # it stopped, which the walk before the stop missed (#104): refused here, before
             # `submodules.checked_out` reads the tree, so the refusal names its remedy.
-            branch, source = launch["branch"], root / "src" / repo.name
+            branch = launch["branch"]
             if cause := linkcheck.followed(launch) or bitcheck.unreadable_store(source):
                 raise Refusal(
                     f"lane {lane}'s worktree {worktree}: ", *laneremove.cleared(cause, ", then resume it")
                 )
-            # Gone, or not a directory, as its agent may leave it as it stops: the checkout below would run
-            # in the git directory as its tree (#314).
-            if not worktree.is_dir():
-                raise Refusal(f"lane {lane} has no worktree whose commits a lane could take over")
-            slug = launch.get("slug") or repo.slug
-            subs = submodules.checked_out(source, lane, launch, slug)  # as `lane retire`
-            # as `lanework.work`, and all work in a submodule, whose commits a resume carries neither
-            changed, said = changes.changed(source, launch, url, subs), []
-            for sub in subs:
-                held, quoted = lanework.submodule_work(source, launch, sub)
-                changed += held
-                said += quoted
-            if changed:
-                refusal = Marked(
-                    (f"lane {lane}'s worktree has ", *laneaction.joined([*changed, *said], ", "))
-                )
-                raise Refusal(*refusal.then(", which a resume would not carry"))
-            head = Written(owngit.lane_git(source, launch, "rev-parse", "HEAD"))
-            ref = ("refs/heads/", Written(branch))
-            tip = Written(owngit.source_git(source, "rev-parse", "--verify", "--quiet", ref))
-            if head != tip:
-                refusal = Marked((f"lane {lane}'s worktree is not at the tip of its branch",))
-                marked = refusal.marked("Its HEAD", head).marked("The tip", tip)
-                raise Refusal(*marked.marked("The branch", Written(branch)))
-            # It reads HEAD's trees with no transport: `changes.changed` fetched them all just before, under
-            # the lock with the agent stopped, so a partial clone lacks none (#144).
-            owngit.lane_git(source, launch, "checkout", "--quiet", "--detach")
+            if gone:
+                adopted = keep.taken(root, source, url, took, branch, own=True)
+                if lanetree.counts_as_worktrees(gitdir):  # git holds the branch by its HEAD, or a rebase
+                    owngit.lane_git(source, launch, "rebase", "--quit", ok=(0, 1, 128))  # else none runs
+                    owngit.lane_git(source, launch, "update-ref", "--no-deref", "HEAD", "HEAD")
+            else:
+                adopted = dispatch.Adopted(branch, _detached(source, lane, launch, repo, url), took)
         except Refused as error:
             refused = refusals.parts(error)
             reason += (", which refused: ", *refused)
             raise Refused(recordable(*refused)) from None
         else:
-            reason += (": its worktree is detached at ", tip, f", and its branch {branch} handed over")
-            yield branch, tip
+            how = "gone, its saved work taken" if gone else "detached"
+            reason += (f": its worktree is {how} at ", adopted.tip, f", and its branch {branch} handed over")
+            yield adopted
         finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
             lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             expect.close_lane(root, environ, lane)
+
+
+def _detached(source: Path, lane: str, launch: dict, repo: config.Repo, url: str) -> str:
+    """The tip of the stopped lane's branch, which its worktree, clean and at that tip, is detached at."""
+    worktree = Path(launch["worktree"])
+    # Gone, or not a directory, as its agent may leave it as it stops: the checkout below would run in the git
+    # directory as its tree (#314).
+    if not worktree.is_dir():
+        raise Refusal(f"lane {lane} has no worktree whose commits a lane could take over")
+    slug = launch.get("slug") or repo.slug
+    subs = submodules.checked_out(source, lane, launch, slug)  # as `lane retire`
+    # as `lanework.work`, and all work in a submodule, whose commits a resume carries neither
+    changed, said = changes.changed(source, launch, url, subs), []
+    for sub in subs:
+        held, quoted = lanework.submodule_work(source, launch, sub)
+        changed += held
+        said += quoted
+    if changed:
+        refusal = Marked((f"lane {lane}'s worktree has ", *laneaction.joined([*changed, *said], ", ")))
+        raise Refusal(*refusal.then(", which a resume would not carry"))
+    head, branch = Written(owngit.lane_git(source, launch, "rev-parse", "HEAD")), Written(launch["branch"])
+    tip = Written(owngit.source_git(source, "rev-parse", "--verify", "--quiet", ("refs/heads/", branch)))
+    if head != tip:
+        refusal = Marked((f"lane {lane}'s worktree is not at the tip of its branch",))
+        marked = refusal.marked("Its HEAD", head).marked("The tip", tip)
+        raise Refusal(*marked.marked("The branch", branch))
+    # It reads HEAD's trees with no transport: `changes.changed` fetched them all just before, under the lock
+    # with the agent stopped, so a partial clone lacks none (#144).
+    owngit.lane_git(source, launch, "checkout", "--quiet", "--detach")
+    return tip
 
 
 class Kept(Refusal):
@@ -243,10 +272,12 @@ def retire(
                         says = " lost its git link, though no removal of steward's took it; "
                     elif not work:
                         says = None
-                        if present and (ref := f"refs/keep/{lane}") in saved:  # a lost tree may have had more
+                        refs = [f"refs/keep/{each}" for each in (lane, *launch.get("took", []))]
+                        ended = [f":{ref}" for ref in refs if present and ref in saved]
+                        if ended:  # not for a lost tree, which may have had more
                             with contextlib.suppress(Refused):
                                 url = gitfetch.origin_url(source, slug)
-                                owngit.source_git(source, "push", "--quiet", url, f":{ref}", remote=url)
+                                owngit.source_git(source, "push", "--quiet", url, *ended, remote=url)
                     elif not present:
                         says = ", its directory gone, holds work; "
                     elif index:

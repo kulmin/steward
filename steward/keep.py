@@ -1,5 +1,6 @@
 """What a lane has that GitHub lacks, saved by the lane as it reports (`lanerun._report`) to refs/keep/<lane>
-(#827), by its own git, on a scratch store and a copy of its index, as old, so git reads only what changed."""
+(#827), by its own git, on a scratch store and a copy of its index, as old, so git reads only what changed;
+and what a resume takes from there once the lane's worktree is gone (`taken`)."""
 
 from __future__ import annotations
 
@@ -14,8 +15,21 @@ from collections.abc import Callable, Iterator
 from io import BytesIO
 from pathlib import Path
 
-from steward import clock, config, gitfetch, github, gitrun, lanerecord, lanes, locks, log, owngit, scrub
-from steward.refusals import Refusal, Written, parts
+from steward import (
+    clock,
+    config,
+    dispatch,
+    gitfetch,
+    github,
+    gitrun,
+    lanerecord,
+    lanes,
+    locks,
+    log,
+    owngit,
+    scrub,
+)
+from steward.refusals import Refusal, Refused, Written, parts
 
 EVERY = 10 * 60  # seconds from one save, or try, to the next heartbeat's
 LONGEST, WAIT = 90, 20  # seconds a save may take, and a heartbeat waits for one: an agent's tool gives 120
@@ -57,6 +71,37 @@ def save(root: Path, environ: dict[str, str], lane: str, kind: str) -> None:
         text = text or log.recordable(*parts(error))
     if text:
         print(log.inert(f"steward lane: not saved on GitHub: {text}"), file=sys.stderr)
+
+
+def taken(root: Path, source: Path, url: str, took: list[str], branch: str, own: bool) -> dispatch.Adopted:
+    """What a resume takes over of `took[0]`, whose worktree is gone: the last save of the first of `took`
+    that has one, as a lane that died before its first save left only what it took. `own`: whether `branch`
+    was that lane's on this host, so the commits there that the save lacks were made since: taken too."""
+    listed = owngit.source_git(source, "ls-remote", url, "refs/keep/*", remote=url).split("\n")
+    there = {line.partition("\trefs/keep/")[2] for line in listed}
+    lane = next((each for each in took if each in there), None)
+    if lane is None:
+        raise Refused(f"lane {took[0]} has no worktree here and no saved work on GitHub to take over")
+    saved = gitfetch.fetch(source, url, (f"refs/keep/{lane}",))
+    head, *rest = owngit.source_git(source, "rev-parse", f"{saved}^@").split()
+    tip, ref = rest[0] if rest else head, ("refs/heads/", Written(branch))
+    local = own and owngit.source_git(source, "rev-parse", "--verify", "--quiet", ref, check=False)
+    if local and not gitfetch.contains(source, tip, local):
+        tip = local
+    when = owngit.source_git(source, "show", "--no-patch", "--format=%cI", saved, "--")
+    told = f"the worktree of lane {took[0]} is gone. This one holds what lane {lane} last saved on GitHub, "
+    told += f"at {when}: its commits and, as uncommitted changes, none of them staged, the rest"
+    if head != tip:
+        told += (
+            f". Its HEAD was not at its branch's tip, as in the middle of a rebase or before a later commit: "
+            f"yours is detached at {head}, as it was, and the branch is at {tip}. Git no longer knows of a "
+            "rebase (no `--continue`) or a conflict, which only the markers in a file show: finish it "
+            "yourself, by putting the branch's commits that HEAD lacks onto HEAD, or drop HEAD's and go back "
+            "to the branch"
+        )
+    if text := last(lanes.history(root, lane), "text"):
+        told += f". Its last save said: {log.shown(log.recordable(Written(text)))}"
+    return dispatch.Adopted(branch, tip, took, saved, told)
 
 
 def _saved(root: Path, launch: dict, lane: str, scratch: Path, before: str) -> tuple[str | None, list]:
@@ -150,7 +195,7 @@ def _attributes(git: Callable[..., str], tree: Path, *commits: str) -> dict[str,
     look, of = ("grep", "--no-color", "-haFe", "filter="), ("--", ":(icase,glob)**/.gitattributes")
     asked = ("var GIT_ATTR_GLOBAL", "var GIT_ATTR_SYSTEM", "rev-parse --git-path info/attributes")
     files = git("ls-files", "-z", "-c", "-o", *of).split("\0")[:-1] + [git(*each.split()) for each in asked]
-    files = [name for name in files if (tree / name).is_file() and os.access(tree / name, os.R_OK)]
+    files = [name for name in files if os.path.isfile(tree / name) and os.access(tree / name, os.R_OK)]
     said = {name: (tree / name).read_text(errors="replace") for name in files}
     kept = {"the index": ["--cached"], "HEAD, the branch, `attr.tree` or `GIT_ATTR_SOURCE`": [*commits, *at]}
     return said | {name: git(*look, *kept[name], *of, ok=(0, 1), quiet=True) for name in kept}

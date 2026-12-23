@@ -62,18 +62,19 @@ def resolve_target(
     head: str | None,
     base: str | None,
     branch: str,
-    adopt: tuple[str, str] | None = None,
+    adopt: dispatch.Adopted | None = None,
     at: str | None = None,
 ) -> dispatch.Target:
     """Fetch what the lane needs from origin, at `url` (`origin_url`), and decide its checkout, refusing what
     would be wrong: a gate's PR head that is not `head`, and a PR branch or `branch` that another worktree
     holds or that holds commits the remote branch lacks. An investigate lane with `pr` starts as a gate, at
     whatever head origin has; any other lane with `pr` works on `branch`, the PR's (`pr_branch`).
-    `adopt`: the branch and tip a stopped lane left (`lane start --resume`), which a fix round takes over as
-    they are, once the PR's branch is that branch and the tip holds all of `origin`'s. `at`: the commit a
-    parked lane's `branch`, or a parked PR reader's PR, is at on origin (`lane redispatch`), with or without
-    `pr`, refused unless the fetched tip, the one checked out, is exactly it; one without `pr` keeps the
-    `base` it started from. Nothing in the source checkout's branches changes here."""
+    `adopt`: the branch and tip a stopped lane left (`lane start --resume`), which the new lane takes over as
+    they are, once `branch` is that branch and the tip holds all of `origin`'s, which without `pr` may have
+    none yet. `at`: the commit a parked lane's `branch`, or a parked PR reader's PR, is at on origin (`lane
+    redispatch`), with or without `pr`, refused unless the fetched tip, the one checked out, is exactly it;
+    one without `pr` keeps the `base` it started from. Nothing in the source checkout's branches changes
+    here."""
     if pr is not None and kind in PR_READERS:
         # Into no ref: steward keeps none of its own among origin's branches, where one at
         # refs/remotes/origin/pr/<N> leaves no room for a branch pr/<N>/x (#771). The lane's worktree holds
@@ -89,9 +90,10 @@ def resolve_target(
         if kind == "gate" and sha != head:
             raise Refusal(f"PR #{pr}'s head is ", Written(sha), ", not --head ", Written(head))
         return dispatch.Target(sha, None, None, "detached", url)
-    if pr is not None or at is not None:
+    if pr is not None or at is not None or adopt is not None:
         name = Written(branch)
-        remote = fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
+        refs = (("refs/heads/", name), ("refs/remotes/origin/", name))
+        remote = fetch(source, url, *refs, absent=adopt is not None and pr is None)
         if at is not None and remote != at:
             moved = Marked((f"origin's branch {MOVED}",)).marked("The branch", name)
             moved = moved.marked("Its head", Written(remote))
@@ -101,15 +103,17 @@ def resolve_target(
             return dispatch.Target(
                 remote, branch, kept, "pr-branch", url, _local(source, branch, branch, remote)
             )
-        stopped, tip = adopt
-        if stopped != branch:
-            refusal = Marked((f"PR #{pr}'s branch is not the branch of the lane it resumes",))
-            refusal = refusal.marked("The PR's branch", name)
-            raise Refusal(*refusal.marked("The lane's branch", Written(stopped)))
-        if not contains(source, tip, remote):
-            refusal = Marked((f"origin's branch of PR #{pr} has commits that the resumed lane's tip lacks",))
+        what, tip = f"PR #{pr}'s branch" if pr else "--branch", adopt.tip
+        if adopt.branch != branch:
+            refusal = Marked((f"{what} is not the branch of the lane it resumes",))
+            refusal = refusal.marked("The PR's branch" if pr else "The branch", name)
+            raise Refusal(*refusal.marked("The lane's branch", Written(adopt.branch)))
+        if remote and not contains(source, tip, remote):
+            of = f" of PR #{pr}" if pr else ""
+            refusal = Marked((f"origin's branch{of} has commits that the resumed lane's tip lacks",))
             raise Refusal(*refusal.marked("The branch", name).marked("The tip", Written(tip)))
-        return dispatch.Target(tip, branch, None, "pr-branch", url, tip)
+        local = _local(source, branch, branch, tip)
+        return dispatch.Target(tip, branch, None, "pr-branch", url, local, adopt.saved)
     base = base or repo.default_branch
     name = Written(base)
     sha = fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
@@ -117,16 +121,21 @@ def resolve_target(
 
 
 def fetch(
-    source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...] = (), grows: Path | None = None
+    source: Path,
+    url: str,
+    remote: tuple[str, ...],
+    ref: tuple[str, ...] = (),
+    grows: Path | None = None,
+    absent: bool = False,
 ) -> str:
     """Origin's ref of exactly the name `remote`, at `url`, as the ref `ref`, forced, or into no ref without
-    `ref`, each given as its parts, refused when origin has none: fetched by the SHA of its line in
-    `ls-remote`, as a refspec's source is taken by git's rev-parse rules, so where origin lacks
-    `refs/heads/<b>` it takes `refs/tags/refs/heads/<b>`, and ls-remote lists each ref whose tail its pattern
-    matches. The one ref this writes, if any, never through a link a lane made on its way or its reflog's
-    (`linkcheck.planted`), no tag it would follow, no FETCH_HEAD and no submodule's ref, so a fetch never
-    moves a ref steward does not name and walk (`unfolded`). As every git of steward's in the source, against
-    steward's own common directory (`owngit.source_git`), so it reads none of the source repository's config,
+    `ref`, each given as its parts, refused when origin has none, or "" where it may be `absent`: fetched by
+    the SHA of its line in `ls-remote`, as a refspec's source is taken by git's rev-parse rules, so where
+    origin lacks `refs/heads/<b>` it takes `refs/tags/refs/heads/<b>`, and ls-remote lists each ref whose tail
+    its pattern matches. The one ref this writes, if any, never through a link a lane made on its way or its
+    reflog's (`linkcheck.planted`), no tag it would follow, no FETCH_HEAD and no submodule's ref, so a fetch
+    never moves a ref steward does not name and walk (`unfolded`). As every git of steward's in the source,
+    against steward's own common directory (`owngit.source_git`), so it reads none of the source's config,
     which a lane may write (#128, #132), and with the source's objects, refs and shallow file: origin sends
     only what is new, and a shallow source gets what its boundary needs. With `grows`, bounded by its growth
     (`gitrun.git`), not by `gitrun.GIT_WAIT`. Returns that SHA, origin's, which a lane cannot change as it may
@@ -137,6 +146,8 @@ def fetch(
     )
     name = "".join(remote)
     tip = next((sha for sha, _, each in (line.partition("\t") for line in listed) if each == name), "")
+    if not tip and absent:
+        return ""
     if not tip:
         missing = Marked(
             ("origin has no ref of the exact name steward fetches; push it, or name one origin has",)

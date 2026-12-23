@@ -42,9 +42,11 @@ def preamble(
     issue: int | None,
     pr: int | None,
     sandboxed: bool,
+    taken: str = "",
 ) -> str:
     """The project preamble: who and where the lane is, and the setup it runs first, as written, in a fence
-    longer than any run of backticks it holds, and, in Codex's sandbox (`sandboxed`), what that setup may
+    longer than any run of backticks it holds, what of its work was `taken` back from GitHub
+    (`dispatch.Adopted`), and, in Codex's sandbox (`sandboxed`), what that setup may
     write (`plainargv.launch_args`) and how the lane clears the git state its sandbox keeps git from
     deleting."""
     if target.mode == "detached":
@@ -64,6 +66,7 @@ def preamble(
     ]
     lines += [f"- Issue: #{issue}"] if issue else []
     lines += [f"- PR: #{pr}"] if pr else []
+    lines += [f"- Taken back: {taken}"] if taken else []
     if sandboxed:  # the stale state the git root's lock leaves (#167), which the lane's own git dir holds
         lines.append(
             "- Git: your sandbox cannot delete a ref in a files-format repository, because git takes that "

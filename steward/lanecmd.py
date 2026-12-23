@@ -55,7 +55,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument(
         "--resume",
         metavar="<lane>",
-        help="an author lane on --pr whose agent stopped with unpushed commits: the new lane takes them over",
+        help="an author lane on --pr, or --issue, whose agent stopped with unpushed commits: the new lane "
+        "takes them over, or, once its worktree is gone, what it saved on GitHub ([lanes] save_work)",
     )
     start.add_argument(
         "--agent-stopped",

@@ -38,10 +38,11 @@ def add_worktree(source: Path, path: Path, target: dispatch.Target) -> None:
     with its own git (`git lfs pull` in the repo's `setup`, which the lane runs). The checkout, which writes
     the whole tree, is a call of its own, bounded by `gitrun.CHECKOUT_WAIT`, so a large one runs to its end,
     while what reads every tree's registration, which a lane may make a FIFO, refuses within
-    `gitrun.GIT_WAIT`. A git cut off by its bound leaves its registration (`worktree add` killed mid-way,
-    locked), which holds the branch: that one is this start's, made by none other, and it goes, at its real
-    path, never through a link swapped in meanwhile (`filesystem.delete`), so only the tree is left to the
-    start's refusal."""
+    `gitrun.GIT_WAIT`. Saved work (`Target.saved`) is then laid over the HEAD it was saved on, detached there
+    where the branch is elsewhere, as uncommitted changes. A git cut off by its bound leaves its registration
+    (`worktree add` killed mid-way, locked), which holds the branch: that one is this start's, made by none
+    other, and it goes, at its real path, never through a link swapped in meanwhile (`filesystem.delete`), so
+    only the tree is left to the start's refusal."""
     options, start = _at(source, target)
     own = owngit.own_common(source)
     if cause := linkcheck.planted(source):  # before the first write through steward's links
@@ -59,14 +60,14 @@ def add_worktree(source: Path, path: Path, target: dispatch.Target) -> None:
         owngit.source_git(source, *add, writes=writes, registrations=True, env={"LC_ALL": "C"})
         # As `worktree add` checks a tree out, in the tree, whose `.git` git just wrote, fetching from origin
         # what a partial clone lacks (#144).
-        checkout = ("reset", "--hard", "--no-recurse-submodules", "--quiet")
-        gitrun.git(
-            *checkout,
-            cwd=path,
-            env={"GIT_COMMON_DIR": str(own)},
-            wait=gitrun.CHECKOUT_WAIT,
-            remote=target.url,
-        )
+        how = {"cwd": path, "env": {"GIT_COMMON_DIR": str(own)}, "remote": target.url}
+        steps = [("reset", "--hard", "--no-recurse-submodules", "--quiet")]
+        if saved := target.saved:  # its commit goes into no ref and no reflog, which a retire would count
+            head = gitrun.git("rev-parse", f"{saved}^1", **how)
+            steps += [("checkout", "--quiet", "--detach", head)] if head != target.sha else []
+            steps += [("read-tree", "-m", "-u", "HEAD", saved), ("reset", "--quiet")]
+        for step in steps:
+            gitrun.git(*step, wait=gitrun.CHECKOUT_WAIT, **how)
     except Refused:
         if made:
             filesystem.delete(registration)

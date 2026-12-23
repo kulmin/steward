@@ -13,6 +13,7 @@ import json
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from steward import (
@@ -56,16 +57,10 @@ def record(root: Path, lane: str) -> dict | None:
     return shapes.stored(path, RECORD, top=safefiles.local_dir(root))
 
 
-def _update(root: Path, lane: str, **changes) -> None:
-    path, kept = lanerecord.local_file(root, lane, lanerecord.FAR), record(root, lane) or {}
-    safefiles.replace(path, json.dumps({**kept, **changes}), top=safefiles.local_dir(root))
-
-
-def mark_acked(root: Path, lane: str) -> None:
-    """Mark the lane's done acknowledged, unless a retire dropped its record meanwhile."""
-    with lanelock.locked(root, lane):
-        if record(root, lane):
-            _update(root, lane, acked=True)
+def rewrite(root: Path, lane: str, changes: dict | None, read: Callable = record) -> None:
+    """Change home's record of the lane, or drop it for None (`lanerecord.rewrite`)."""
+    path = lanerecord.local_file(root, lane, lanerecord.FAR)
+    lanerecord.rewrite(root, lane, path, "record of the machine it is on", read, changes)
 
 
 def _kept(root: Path, lane: str) -> dict:
@@ -144,7 +139,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             gate.breaker(root, repo, args.pr)
         if lane is None:
             lane = lanes.new_id(environ)
-            _update(root, lane, machine=name, request=request)
+            rewrite(root, lane, {"machine": name, "request": request}, lambda *_: {})  # a new one
         if not lanes.history(root, lane):  # a start cut off between the two too
             lanes.append(root, lane, "lane.sent", refs, environ, by="root")
     with lanelock.locked(root, lane):
@@ -152,7 +147,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         hosted = (lane, held.host, str(held.epoch), hashlib.sha256(brief).hexdigest(), shared)
         code = _ask(root, name, "start", *words, "--spec", "-", "--hosted", *hosted, stdin=brief)
         if code in (0, hostedstart.USED_UP):
-            _update(root, lane, request=None)
+            rewrite(root, lane, {"request": None})
         if code:
             steps = ["run the same command again", f"`steward lane retire {lane}` drops this one"]
             if code == hostedstart.USED_UP:  # home's log may show it live, which refuses a new one on its PR
@@ -182,7 +177,7 @@ def tell(root: Path, lane: str, args: argparse.Namespace, body: str, environ: di
             given = f"{text}-{ask}"
         else:
             given = next((each for each in pending if each.startswith(text)), f"{text}-{events.uuid4()}")
-            _update(root, lane, pending=sorted({*pending, given}))
+            rewrite(root, lane, {"pending": sorted({*pending, given})})
         words = (args.action, lane, "--given", given, "--body", "-", *(("--ask", ask) if ask else ()))
         code = _ask(root, found["machine"], *words, stdin=content)
         if code == 0:  # any other answer may leave it on record there, undelivered
@@ -191,7 +186,7 @@ def tell(root: Path, lane: str, args: argparse.Namespace, body: str, environ: di
             if given in pending:
                 said += "; this is the message sent before, so the same command again sends a new one"
             laneaction.say(args.action, said, lane=lane)
-            _update(root, lane, pending=[each for each in pending if each != given])
+            rewrite(root, lane, {"pending": [each for each in pending if each != given]})
     return code
 
 
@@ -208,8 +203,8 @@ def retire(root: Path, lane: str, environ: dict[str, str], *, agent_stopped: boo
             else:
                 lanes.append(root, lane, "lane.retired", {"machine": machine}, environ, by="root")
             expect.close_lane(root, environ, lane)
-            lanerecord.local_file(root, lane, lanerecord.FAR).unlink()
+            rewrite(root, lane, None)
         elif code == hostedstart.KEPT:  # so no drain retires it again before that machine's log is here
-            _update(root, lane, acked=False)
+            rewrite(root, lane, {"acked": False})
             code = 1
     return code

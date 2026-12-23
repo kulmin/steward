@@ -13,10 +13,11 @@ import pytest
 from helpers import CHECKOUT, TIMEOUT, steward
 from lanefixtures import git, hold
 from leasefixtures import machine, sync
+from logfixtures import report
 from prfixtures import review
 from systemfixtures import set_memory, write_script
 
-from steward import cli, dispatch, inboxack, lanerecord, lanes, refusals
+from steward import cli, dispatch, farlanes, inboxack, lanelock, lanerecord, lanes, refusals
 
 lab = plainfixtures.lab
 
@@ -309,6 +310,30 @@ def test_the_ack_of_a_lanes_done_retires_it_on_its_machine_once_or_says_that_it_
     before = connections(lab)
     assert ack().stdout == "" and retire(lab, lane).stdout == f"{lane} is already retired\n"
     assert connections(lab) == before
+
+
+def test_a_lane_another_command_holds_keeps_back_neither_the_ack_nor_a_question(
+    lab, far, monkeypatch, capsys
+):
+    # Home's own retire of it holds it so while its tree is removed there, for longer than an ack waits (#825)
+    lab.set_behaviour("steward lane done --outcome succeeded --body Done.\n")
+    busy, free = (start(lab, brief=brief).stdout.strip() for brief in ("One.\n", "Two.\n"))
+    waits(lab, far, busy)
+    waits(lab, far, free)
+    sync(far, lab.root)
+    done = steward("inbox", "drain", cwd=lab.root).stdout.split()[1]
+    report(lab.root, busy, "lane.escalation", {"body": "stuck"})
+    monkeypatch.chdir(lab.root)
+    monkeypatch.setattr(lanelock, "LOCK_WAIT", 0.1)
+    with lanelock.locked(lab.root, busy):
+        assert cli.main(["inbox", "drain", "--ack", done]) == 0
+    out, err = capsys.readouterr()
+    assert out.startswith(f"retired {free}\nDELIVERY ") and out.endswith(f"  {busy} escalation: stuck\n")
+    assert f"lane {busy} is still locked" in err and len(err.splitlines()) == 1
+    later = steward("inbox", "drain", cwd=lab.root).stdout
+    assert done not in later and later.endswith(f"retired {busy}\n")
+    farlanes.rewrite(lab.root, busy, {"acked": True})  # an ack's mark that comes after the retire
+    assert lanerecord.sent(lab.root) == []
 
 
 def test_a_lane_whose_machine_kept_its_tree_is_retired_by_no_later_drain(lab, far):

@@ -124,7 +124,7 @@ def test_an_ack_ended_before_its_retires_is_finished_by_the_next_drain_and_named
         lanerecord.update_record(lab.root, half, retired=True)
         assert named(lab.root) == [[clean, dirty, half]] * 2
         lanerecord.update_record(lab.root, half, parking=True)  # its park retires it, no drain
-        assert inboxack.unretired(lab.root) == [clean, dirty]
+        assert named(lab.root) == [[clean, dirty]] * 2
         lanerecord.update_record(lab.root, half, parking=False)
         report(lab.root, clean, "lane.escalation", {"body": "stuck"})
         other = cache.monitors_dir(lab.root) / "other"

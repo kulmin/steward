@@ -111,7 +111,7 @@ def sections(
     pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
     from steward import githubwatch, inboxack  # which import gate or lanestart, which import this module
 
-    unretired = inboxack.unretired(root)
+    unretired = inboxack.unretired(root, connection)
     live, exited, settled, stopped, parked, questions = [], [], [], [], [], []
     for row in rows:
         state = states[row["id"]]

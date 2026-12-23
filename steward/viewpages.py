@@ -24,7 +24,7 @@ LOG_ROWS = 1000  # the Log page shows at most this many of the matching events, 
 LANE_GROUPS = {
     "Live": now.LIVE,
     "Exited": ("exited",),
-    "Settled": ("done", "failed"),
+    "Settled": inboxack.SETTLED,
     "Stopped": ("stopped",),
     "Parked": ("parked",),
     "Retired": ("retired",),
@@ -86,7 +86,8 @@ def render(
     if path == "/":
         project = config.load(root)
         (*limits, _), refused = now.budget(project, connection, viewer.environ)
-        shown += [[check.name for check in project.checks], limits, bool(refused), inboxack.unretired(root)]
+        shown += [[check.name for check in project.checks], limits, bool(refused)]
+        shown.append(inboxack.unretired(root, connection))
     if path in WATCHER_PAGES:
         rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
         shown.append([(name, rows.get(name), watch.running(root, name)) for name in watch.instances(root)])

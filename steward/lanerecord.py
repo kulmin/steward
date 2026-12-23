@@ -12,7 +12,7 @@ import contextlib
 import json
 import os
 import re
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 
 from steward import cache, locks, safefiles, samefile, shapes
@@ -180,17 +180,29 @@ def write_record(root: Path, lane: str, record: dict) -> None:
 
 
 def update_record(root: Path, lane: str, **changes) -> dict:
-    """Add `changes` to the lane's launch record, by temporary file and rename, under the record's own lock
-    (callers may hold the lane's lock, which is not reentrant). Refused for a change not of RECORD, which
+    """Add `changes` to the lane's launch record (`rewrite`). Refused for a change not of RECORD, which
     `record` would read as none: an id or a session from Orca or an agent that UTF-8 cannot take."""
     if wrong := next((key for key in changes if not shapes.fits({key: changes[key]}, RECORD)), None):
         raise Refusal(f"lane {lane}'s launch record cannot hold its {wrong} ", Written(repr(changes[wrong])))
-    path, local = record_path(root, lane), safefiles.local_dir(root)
-    cause = f"steward cannot take the lock of lane {lane}'s launch record, so it leaves the record as it is"
-    with locks.locked(path.with_name(f"{lane}.launch.lock"), top=local, cause=cause):
-        updated = {**owned(root, lane), **changes}
-        safefiles.replace(path, json.dumps(updated), top=local)
-    return updated
+    return rewrite(root, lane, record_path(root, lane), "launch record", owned, changes)
+
+
+def rewrite(
+    root: Path, lane: str, path: Path, name: str, read: Callable, changes: dict | None
+) -> dict | None:
+    """Add `changes` to what `read` finds in the lane's record at `path`, by temporary file and rename, or
+    remove the record for None, under its own lock (callers may hold the lane's lock, which is not reentrant):
+    so no change waits for a command that holds the lane. One removed meanwhile stays so."""
+    local = safefiles.local_dir(root)
+    cause = f"steward cannot take the lock of lane {lane}'s {name}, so it leaves the record as it is"
+    with locks.locked(path.with_suffix(".lock"), top=local, cause=cause):
+        if changes is None:
+            path.unlink()
+        elif (kept := read(root, lane)) is not None:
+            updated = {**kept, **changes}
+            safefiles.replace(path, json.dumps(updated), top=local)
+            return updated
+    return None
 
 
 def record(root: Path, lane: str) -> dict | None:

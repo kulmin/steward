@@ -60,7 +60,8 @@ def missing_worktrees(launches: dict[str, dict]) -> list[str]:
 def unretired(root: Path) -> list[tuple[str, ...]]:
     """Each lane whose done is acknowledged and which is not retired (`inboxack.unretired`), with the step."""
     try:
-        return [(f"{lane}: {inboxack.STEP}",) for lane in inboxack.unretired(root)]
+        with contextlib.closing(cache.refresh(root)) as connection:
+            return [(f"{lane}: {inboxack.STEP}",) for lane in inboxack.unretired(root, connection)]
     except log.ERRORS as error:  # a `local/` or cache this user cannot read, say
         return [refusals.parts(error)]
 

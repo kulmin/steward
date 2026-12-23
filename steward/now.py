@@ -109,7 +109,7 @@ def sections(
     ).fetchall()
     monitors = {row["name"]: row for row in connection.execute("SELECT * FROM monitors")}
     pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
-    from steward import githubwatch, inboxack  # which import gate or lanestart, which import this module
+    from steward import githubwatch, heavy, inboxack  # which import gate, lanestart or this module
 
     unretired = inboxack.unretired(root, connection)
     live, exited, settled, stopped, parked, questions = [], [], [], [], [], []
@@ -170,6 +170,7 @@ def sections(
         "Lease": leaselog.view(connection, zone),
         "Live lanes": live,
         "Lane budget": budget(config.load(root), connection, environ)[0],
+        "Heavy runs": heavy.view(root, environ, zone),
         "Exited before done": exited,
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,

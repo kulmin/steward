@@ -16,7 +16,8 @@ import sys
 import termios
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from typing import NoReturn
 
 from steward import process
 
@@ -169,6 +170,13 @@ def _kill(child: Leader) -> None:
     if child.returncode is None or child._unfinished:
         with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
             os.killpg(child.pid, signal.SIGKILL)
+
+
+def become(argv: list[str], environ: Mapping[str, str]) -> NoReturn:
+    """Exec `argv` in steward's place, without the ignored signals CPython would hand on, as Popen does."""
+    for number in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(number, signal.SIG_DFL)
+    os.execvpe(argv[0], argv, environ)
 
 
 def leave(number: int, frame: object) -> None:

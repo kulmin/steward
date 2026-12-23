@@ -87,7 +87,8 @@ class Dispatched(argparse.ArgumentParser):
 
     def error(self, message):
         self.print_usage(sys.stderr)
-        self.exit(2, log.inert(f"{self.prog}: error: {log.recordable(Written(message))}") + "\n")
+        said = log.inert(f"{self.prog}: error: {log.recordable(Written(message))}")
+        self.exit(self.get_default("unable") or 2, said + "\n")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -129,17 +130,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             refusal = parts(error)
         if refusal is not None:  # it may name a lane's own text, as its environment says it
             print(log.inert(f"steward {name}: {log.recordable(*refusal)}"), file=sys.stderr)
-            return 1
+            return getattr(args, "unable", 1)
         return args.run(args)
     finally:
         project.CWD = None  # a later command in this process reads its own
 
 
 def _parsed(argv: Sequence[str] | None) -> argparse.Namespace:
-    """`argv` parsed, or a usage error, exit 2; each parse gets a parser of its own, as its command adds its
-    arguments to the one it is given (`Command.load`)."""
+    """`argv` parsed, or a usage error, exit 2 or the command's own `unable`; each parse gets a parser of its
+    own, as its command adds its arguments to the one it is given (`Command.load`)."""
     parser = build_parser()
     args, unknown = parser.parse_known_args(argv)
+    parser.set_defaults(unable=getattr(args, "unable", None))
     if unknown:  # never quoted: one may be a secret given where none is taken, as a value to `secret set` is
         parser.error(
             f"unrecognized arguments ({len(unknown)}), which steward does not repeat: one may be a secret"

@@ -84,6 +84,7 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
         gitdir = lanerecord.owned(lab.root, lane)["gitdir"]
         shared = [str(common / name) for name in ("objects", "refs", "logs", "lfs")]
         assert writable == {str(lab.root / "state"), str(lab.root / "local" / "cache"), *shared, gitdir}
+        assert (lab.root / "local" / "cache").is_dir()  # so its `steward heavy` can keep a ticket there
         assert relaunch == [*launch, "resume", "thread-42", "-"]
     assert "go ahead" in lab.call(2)["stdin"]
 

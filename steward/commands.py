@@ -39,6 +39,18 @@ class Command(NamedTuple):
         parser.set_defaults(run=getattr(module, self.run))
 
 
+class AfterDashes(argparse.Action):
+    """The command after the `--` that ends steward's options, as given: argparse drops the first `--` of a
+    plain positional's values, so without the leading one `git log -- p` would run as `git log p`."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if values[:1] != ["--"] or len(values) < 2:
+            parser.error("the command must follow --, which ends steward's options")
+        if not values[1]:  # which no PATH and no file could exec
+            parser.error("the command's name is empty")
+        setattr(namespace, self.dest, values[1:])
+
+
 # Every subcommand registers here; later slices append theirs.
 COMMANDS: list[Command] = [
     Command(  # also outside its root, never in a lane
@@ -132,6 +144,12 @@ COMMANDS: list[Command] = [
         run="run_pin",
     ),
     Command("unpin", "remove a pin", "now", WRITE, configure="configure_unpin", run="run_unpin"),
+    Command(  # LANE: its ticket is the caller's own, a lane's or root's
+        "heavy",
+        "run a build, test suite or render once it has one of this host's places, which all projects share",
+        "heavy",
+        LANE,
+    ),
     Command(  # ready and merge are WRITE: the coordinator's merge check and merge, under the lease
         "pr",
         "check a PR's merge readiness or squash it, reading GitHub, or wait for CI on its head, reading the"

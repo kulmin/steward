@@ -1,4 +1,4 @@
-"""`steward watch lanes`: STALL, PROMPT, UNSENT, DEAD, UNDELIVERED, UNPUSHED and LOW. Each lane's check
+"""`steward watch lanes`: STALL, LONG, PROMPT, UNSENT, DEAD, UNDELIVERED, UNPUSHED and LOW. Each lane's check
 first relaunches a plain lane nothing runs (`plainrelaunch`)."""
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from steward import (
     lanelock,
     lanerecord,
     lanes,
+    lanestall,
     log,
     owngit,
     plainrelaunch,
@@ -31,7 +32,6 @@ from steward import (
 from steward.lanes import Lane
 from steward.refusals import Refused, Written
 
-STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNSENT = 60  # seconds after its dispatch from which the watcher looks for an Orca lane's unsent brief
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 LOW = "lanes.low"  # whether `watch lanes` said LOW and no lane may start since (`_memory`); no `.json` either
@@ -122,7 +122,7 @@ def _check_lane(
         lanes.append(root, state.id, kind, {"text": text, **data}, environ, by="monitor:lanes")
 
     # Every verdict but STALL, and the relaunch, acts on what steward launched here: a lane with no launch
-    # record on this host is only judged STALL, from its events.
+    # record on this host is only judged STALL, from its events (`lanestall.verdict`).
     record = lanerecord.record(root, state.id)
     relaunched = (
         record is not None
@@ -143,7 +143,7 @@ def _check_lane(
             current = lanes.fold(rows) or state
             life, since = _life(rows)
             last = str(rows[life]["ts"])  # a synced line's may be missing: a ValueError, reported per lane
-            quiet = now - datetime.datetime.fromisoformat(last).timestamp()
+            alive_at = datetime.datetime.fromisoformat(last).timestamp()
             record = lanerecord.record(root, state.id)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
             live = current.status in ("starting", "running", "exited")
@@ -176,9 +176,11 @@ def _check_lane(
             # A plain lane left a reply or message to deliver is relaunched on the next tick, not DEAD first.
             if judged and not plainrelaunch.due(record, current) and "lane.dead" not in since:
                 write("lane.dead", log.fitted(f"{what} (", Written(current.exited or current.status), ")"))
-            elif not gone and live and quiet >= STALL and "lane.stall" not in since:
-                stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
-                write("lane.stall", log.fitted(stalled, Written(current.phase or "-"), ")"))
+            elif not gone and live and not {"lane.stall", "lane.long"} <= since:
+                asked = record if launched and state.id not in untold.UNTOLD else None
+                said = lanestall.verdict(backend, current, asked, rows[life]["kind"], alive_at, now)
+                if said and said[0] not in since:
+                    write(said[0], log.fitted(*said[1]))
             # UNDELIVERED once per unread message past MAX_DELIVERIES while nothing runs the agent: no
             # relaunch delivers it any more, refused or unread, so the coordinator is told what to do (#488),
             # and why: the last launch's exit, or that nothing runs it, for one that recorded none.
@@ -303,10 +305,11 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: s
 
 
 watch.WATCHERS["lanes"] = watch.Watcher(
-    "STALL, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED lanes, and LOW memory on the host; relaunches a "
-    "plain lane with an unread reply that nothing runs",
+    "STALL, LONG, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED lanes, and LOW memory on the host; "
+    "relaunches a plain lane with an unread reply that nothing runs",
     {
         "lane.stall": "STALL",
+        "lane.long": "LONG",
         "lane.prompt": "PROMPT",
         "lane.unsent": "UNSENT",
         "lane.dead": "DEAD",

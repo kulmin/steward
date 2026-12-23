@@ -30,6 +30,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import (
+    agentsession,
+    codexhome,
     lanelock,
     lanerecord,
     lanes,
@@ -42,7 +44,7 @@ from steward import (
     plain,
     scrub,
 )
-from steward.dispatch import DispatchBackend
+from steward.dispatch import DispatchBackend, Turn
 from steward.lanes import Lane
 from steward.orcainbox import OrcaInbox
 from steward.orcastart import OrcaStart
@@ -158,18 +160,29 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
         return message
 
     def alive(self, lane: str) -> bool:
-        """Whether the lane's worker still owns its task. The worker list is read once per Run, and again for
-        a dispatch that was not on record yet when it was read: Orca lists a dispatch while `worker-start`
-        runs, before it is `dispatched` and before the start records it (#27)."""
-        record = self._dispatched(lane)
+        """Whether the lane's worker still owns its task."""
+        worker = self._worker(self._dispatched(lane))
+        return worker is not None and worker.status == "dispatched"
+
+    def _worker(self, record: dict) -> orcaworkers.Worker | None:
+        """The worker of the launch record's dispatch, as Orca lists it. The worker list is read once per Run,
+        and again for a dispatch that was not on record yet when it was read: Orca lists a dispatch while
+        `worker-start` runs, before it is `dispatched` and before the start records it (#27)."""
         run = record.get("run")
         recorded, workers = self._workers.get(run, (set(), []))
         if record["dispatch"] not in recorded:
             recorded = {launch.get("dispatch") for launch in lanerecord.records(self.root).values()}
             self._workers[run] = recorded, (workers := self._orca(orcaworkers.workers, run))
-        return any(
-            worker.dispatch == record["dispatch"] and worker.status == "dispatched" for worker in workers
-        )
+        return next((worker for worker in workers if worker.dispatch == record["dispatch"]), None)
+
+    def turn(self, lane: str) -> Turn | None:
+        """The agent's turn, by what its hooks told Orca (`orcaworkers.turn`), or a Codex's, which has none
+        there, by its rollout in the lane's own home."""
+        record = self._dispatched(lane)
+        if record.get("agent") == "codex":
+            return agentsession.codex_turn(codexhome.codex_home(self.root, lane))
+        worker = self._worker(record)
+        return worker and orcaworkers.turn(worker)
 
     def prompt(self, lane: str) -> tuple[int | float | None, str] | bool | None:
         terminal = lanerecord.owned(self.root, lane).get("terminal")

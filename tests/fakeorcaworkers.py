@@ -24,12 +24,14 @@ FAKE_ORCA_START_MALFORMED answers ready without `effects`, and FAKE_ORCA_START_U
 but answers no JSON, so nothing names its dispatch: text, or with `nested` an array nested deeper than a JSON
 decoder reads.
 `worker-list` answers a page of `--limit` workers (100 by default) from its `--cursor`, newest first, and the
-next page's `nextCursor` while more follow.
+next page's `nextCursor` while more follow. Each worker's agent shows no hook (`missing_status`, as recorded),
+or FAKE_ORCA_TURN, as JSON: its `stage`, and when its last hook came (`observedAt`).
 FAKE_ORCA_FORGETS_DISPATCHES answers every `worker-stop` `dispatch_not_found`, as an Orca that restarted does,
 and leaves the dispatch's terminal running and shown.
 """
 
 import copy
+import json
 import os
 import sys
 import time
@@ -176,6 +178,13 @@ def worker_start(args):
 def worker_list(args):
     template = fixture("worker-list")["result"]
     row = template["workers"][0]
+    told = json.loads(os.environ.get("FAKE_ORCA_TURN", '{"stage": {"activity": "unknown"}}'))
+    row["projection"] |= {"stage": row["projection"]["stage"] | told["stage"]}
+    row["projection"]["liveness"] = (
+        {"verdict": "live", "observedAt": told["observedAt"], "source": "agent_status"}
+        if "observedAt" in told
+        else {"verdict": "unverifiable", "reason": "missing_status"}
+    )
     with state() as data:
         rows = [
             copy.deepcopy(row)

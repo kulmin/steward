@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import orca
+from steward.dispatch import Turn
 from steward.refusals import Written
 
 # Milliseconds Orca may take to make a worker ready, below `orca.CALL_TIMEOUT`: past it Orca still answers,
@@ -49,6 +50,7 @@ class Worker(NamedTuple):
     dispatch: str
     task: str
     status: str  # the Dispatch's status: `dispatched` while the worker owns its task
+    projection: object = None  # what Orca shows of its agent, unread (`turn`)
 
 
 def read_workers(result: dict, verb: str = "worker-list") -> list[Worker]:
@@ -58,9 +60,25 @@ def read_workers(result: dict, verb: str = "worker-list") -> list[Worker]:
             orca.get(row, "dispatchId", str, f"{verb}: workers[{index}]"),
             orca.get(row, "taskId", str, f"{verb}: workers[{index}]"),
             orca.get(row, "dispatchStatus", str, f"{verb}: workers[{index}]"),
+            row.get("projection"),
         )
         for index, row in enumerate(rows)
     ]
+
+
+def turn(worker: Worker) -> Turn | None:
+    """The turn of the worker's agent as its hooks told Orca, which Claude's do and those of a Codex on a home
+    of steward's do not: its `activity`, the time of its last hook (`observedAt`), and, once it ended while a
+    background run it started goes on, `backgroundWait`. None when Orca cannot tell: it heard no hook, or none
+    for 30 minutes, after which it calls the activity `unknown`; or the agent waits on a prompt."""
+    since = orca.get(worker.projection, "stage.backgroundWait.since", (int, float), "worker-list", True)
+    if since is not None:
+        return Turn(False, since / 1000, waits=True)
+    activity = orca.get(worker.projection, "stage.activity", str, "worker-list", True)
+    if activity not in ("working", "done"):
+        return None
+    at = orca.get(worker.projection, "liveness.observedAt", (int, float), "worker-list", True)
+    return None if at is None else Turn(activity == "working", at / 1000)
 
 
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).

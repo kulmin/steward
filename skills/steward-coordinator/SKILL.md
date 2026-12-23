@@ -93,6 +93,11 @@ Every wake runs the same steps, in one turn:
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
      (`steward lane show <lane>`), then steer, restart or retire it.
+     `STALL … its turn ended …` names a lane that waits for nothing: tell it to go on or to report
+     (`steward lane send`).
+   - `LONG` from `watch lanes`: the lane sent no word for 90 minutes, but its turn, or a run it started, still
+     works. It is no hang: leave it, unless its task should not take that long. Should it hang later, a
+     `STALL` follows.
    - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head (gate it), a review
      on its head, CI passed or failed on it, its merge or close. Dispatch what comes next as for a done, in
      step 6, so a done drained beside it is acknowledged first.

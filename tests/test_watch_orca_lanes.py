@@ -287,7 +287,7 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
 
     monkeypatch.setattr(inbox.orca, "call", terminal_show)
     backend = OrcaBackend(project, os.environ)
-    backend.alive = lambda lane: True
+    backend.alive, backend.turn = lambda lane: True, lambda lane: None
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
     for step in steps.split():
         if step == "restart":  # a new watcher process: none of the last one's memory

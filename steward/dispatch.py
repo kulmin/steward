@@ -42,6 +42,14 @@ OWNER_CODEX_HOME = "STEWARD_OWNER_CODEX_HOME"
 CHECKOUT = Path(__file__).resolve().parent.parent
 
 
+class Turn(NamedTuple):
+    """What a lane's agent's own records show of its last turn (`DispatchBackend.turn`)."""
+
+    runs: bool
+    at: float  # the epoch second of its last step, or of its end
+    waits: bool = False  # it ended while a background run of its own, which wakes its agent, still runs
+
+
 class DispatchBackend(abc.ABC):
     """How lanes run and talk (DESIGN §2). The coordinator side: `prepare` and `remove` (the worktree),
     `start`, `send`, `inbox`, `reply`, `alive` and `stop`; the lane side: `report`, `ask`, `answer` (the
@@ -117,6 +125,10 @@ class DispatchBackend(abc.ABC):
         """While the lane's agent waits on an input prompt, when that wait began, as the backend stamps it
         (None when it stamps none), and what its terminal shows (`Written`); False while it waits on none;
         None where the backend cannot tell."""
+
+    @abc.abstractmethod
+    def turn(self, lane: str) -> Turn | None:
+        """The turn of the lane's agent, which runs; None where the backend cannot tell."""
 
     @abc.abstractmethod
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:

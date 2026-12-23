@@ -24,8 +24,19 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, lanelock, lanerecord, lanes, plainargv, plainspawn, plaintmux, refusals
-from steward.dispatch import DispatchBackend, Target, new_tree
+from steward import (
+    agentsession,
+    blobs,
+    environment,
+    lanelock,
+    lanerecord,
+    lanes,
+    plainargv,
+    plainspawn,
+    plaintmux,
+    refusals,
+)
+from steward.dispatch import DispatchBackend, Target, Turn, new_tree, worktrees_dir
 from steward.lanes import Lane
 from steward.lanetree import add_worktree, remove_worktree
 from steward.log import ERRORS
@@ -158,6 +169,19 @@ class PlainBackend(DispatchBackend):
         """False: the agent runs headless (`plainargv.launch_args`), its stdin a pipe closed once its input is
         written, so it never shows an input prompt to wait on."""
         return False
+
+    def turn(self, lane: str) -> Turn | None:
+        """A headless agent runs one turn and exits, so while it runs its turn does. Its last step is what
+        Claude last wrote to its transcript, as its log holds only its last words, and Codex to its log."""
+        record = lanerecord.owned(self.root, lane)
+        if record.get("agent") == "codex":
+            try:
+                return Turn(True, (worktrees_dir(self.root) / f"{lane}.log").stat().st_mtime)
+            except FileNotFoundError:
+                return None
+        session = record.get("session")
+        home = environment.claude_dir(self.environ)
+        return agentsession.claude_turn(home, session) if plainargv.resumable(session) else None
 
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
         """Stop the supervisor's group (`plainspawn.end_supervisor`), a `plainspawn.unresolved` one's once

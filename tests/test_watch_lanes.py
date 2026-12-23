@@ -219,7 +219,10 @@ def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_plant
     store = planted(project)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
     backend = types.SimpleNamespace(
-        name="orca", alive=lambda lane: kind == "lane.stall", prompt=lambda lane: None
+        name="orca",
+        alive=lambda lane: kind == "lane.stall",
+        prompt=lambda lane: None,
+        turn=lambda lane: None,
     )
     rows = lanes.history(project, "lane_1")
     lanewatch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())

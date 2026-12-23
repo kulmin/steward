@@ -2323,8 +2323,9 @@ and never repeats an unchanged state:
   in its record from before that release that the release does not carry (resolved on another machine
   since). A run again finds each as the first left it. A steal carries none: root records again what the
   owner still has to give. `lease take` takes over none either, as it vouches for no parked lane.
-- `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
-  minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
+- `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life or work for
+  25 minutes, or once its turn ended without a report, and `LONG` once for one that works on without a word for
+  90 minutes (both below), `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
   the agent's exit code and error, `UNDELIVERED` once per message a plain lane's relaunches gave up,
   `LOW` once per episode of low memory on the host (the host's memory limit, above),
@@ -2353,6 +2354,28 @@ and never repeats an unchanged state:
     a restart during one says it once more, never not at all.
   - One `PROMPT` per wait: its event records the wait's key, so a wait said is never said again, after a
     restart too, and a new one is said even when no tick saw the last one end.
+
+  A silent lane is judged by its agent's turn and by what the agent started (`lanestall`, #824), as a long turn
+  or a wait for a run of its own sends no heartbeat either:
+
+  | Lane | A turn runs, and its last step | It ended | A run of its own goes on |
+  |---|---|---|---|
+  | Claude on Orca | `activity` `working` in Orca's worker list, from Claude's hooks, and the last hook's time | `activity` `done` | `backgroundWait` there |
+  | Codex on Orca | its rollout in the lane's own Codex home, which has no hook of Orca's, shows a `task_started` last, and when it was written | `task_complete` or `turn_aborted` last | the processes, below |
+  | Claude, plain | its supervisor runs it, one headless process per turn; its transcript, or a subagent's, was written | the process exits: `DEAD` | the processes, below |
+  | Codex, plain | the same, by the lane's log | the process exits: `DEAD` | the processes, below |
+
+  Whether what the agent started works is read alike for all, on Linux and macOS: once a minute, `ps` and the
+  working directories (`/proc`, or lsof) give every process at work in the lane's tree and all it started, but
+  the agent itself. A new one since the last look, or 2 s of CPU between two, is work. One that only waits, for
+  the network or for good, shows none, so a hung build hides no lane.
+  - Each sign of work puts `STALL` off for 25 minutes. What steward cannot read is no sign, so a lane it cannot
+    tell about is a `STALL` as before. Orca itself calls an agent `unknown` 30 minutes after its last hook.
+  - A turn that ended 3 minutes ago without a report, with no run Orca names and nothing it started at work in
+    that time, is a `STALL` that says so. Not before the lane's first heartbeat, when Orca calls an agent at its
+    prompt `done` too, nor after an escalation, whose answer the lane waits for: both are left to the 25 minutes.
+  - `LONG` says how long the turn has run, or that what the agent started still works, and when it last did. A
+    lane that hangs after it is a `STALL` still.
 
   It prints `UNSENT` once for an Orca lane whose brief Orca left unsent: Orca 1.4.269 sometimes leaves the
   brief it types into the agent's prompt a draft, so the agent never starts a turn and nothing but `STALL`

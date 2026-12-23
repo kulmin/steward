@@ -36,11 +36,11 @@ def started(project, monkeypatch, backend, agent="claude"):
 
 
 def said(project, minutes, before=lambda minute: None):
-    """What a tick a minute said of the lane, each with its minute, `before` run ahead of each."""
+    """The STALL and LONG a tick a minute said of the lane, with the minute, `before` run ahead of each."""
     for minute in range(1, minutes + 1):
         before(minute)
         lanewatch._tick_lanes(project, {**os.environ, "STEWARD_CLOCK": at(minute).isoformat()})
-    rows = [row for row in lanes.history(project, "lane_1") if row["actor"] == "monitor:lanes"]
+    rows = [row for row in lanes.history(project, "lane_1") if row["kind"] in ("lane.stall", "lane.long")]
     minute = {at(each).timestamp(): each for each in range(minutes + 1)}
     times = [minute[datetime.datetime.fromisoformat(row["ts"]).timestamp()] for row in rows]
     texts = [(row["kind"].removeprefix("lane."), lanes.event_data(row)["text"]) for row in rows]
@@ -78,6 +78,7 @@ BEAT = (0, "lane", "lane.heartbeat", {"phase": "working"})
 ASK = (0, "lane", "lane.ask", {"question": "Which way?", "options": []})
 ESCALATION = (0, "lane", "lane.escalation", {"body": "blocked"})
 MESSAGE = (4, "root", "lane.message", {"text": "go on", "message": "msg_1"})
+NOTICE = (4, "lane", "lane.escalation", {"body": "1 message is still unread", "latest": "msg_1"})  # Orca's
 READ = (5, "lane", "lane.read", {"ids": ["msg_1"]})
 STEPS = "no heartbeat or phase change for 1h30m; its turn runs, its last step 0s ago"
 WAITS = (
@@ -116,7 +117,7 @@ WAITS = (
             [(30, "stall", QUIET.format("30m", "working"))],
         ),
         (
-            [BEAT, ESCALATION, MESSAGE, READ],
+            [BEAT, ESCALATION, MESSAGE, NOTICE, READ],
             ended(6),
             60,
             [(9, "stall", "its turn ended 3m ago without a report")],

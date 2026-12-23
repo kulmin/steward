@@ -14,7 +14,7 @@ from lanefixtures import git
 from logfixtures import LATER, T0, logged, report
 from orcafixtures import data_of, fake_orca
 
-from steward import inbox, lanerecord, lanes, lanewatch, orcaterminals, watch
+from steward import inbox, laneaction, lanerecord, lanes, lanewatch, orcaterminals, watch
 from steward.log import fitted
 from steward.orcabackend import OrcaBackend
 from steward.refusals import Written
@@ -355,3 +355,46 @@ def test_watch_lanes_reports_a_starting_lane_dead_only_on_a_second_read_and_neve
     assert beat.returncode == 0, beat.stderr
     lanewatch._tick_lanes(lab.root, dict(os.environ))
     assert lab.status(lane) == "running" and len(logged(lab.root, "lane.dead")) == 1
+
+
+def test_a_message_an_orca_lane_leaves_unread_for_as_long_as_a_stall_is_said_once(project, monkeypatch):
+    # Orca's notice of a message unread in the lane's turn is dropped, and never repeated, so the watcher says
+    # one that stays unread (#823); not one read or up to the latest of a notice that reached the inbox, nor
+    # one of a lane settled since the tick began, of another host's or of a plain one.
+    launch = {"worktree": str(project / "removed"), "dispatch": "ctx_1", "supervisor": {"pid": 1}}
+    backends = {"lane_1": "orca", "lane_settled": "orca", "lane_elsewhere": "orca", "lane_plain": "plain"}
+    for lane, name in backends.items():
+        report(project, lane, "lane.started", {"lane": lane, "kind": "author", "backend": name})
+        if lane != "lane_elsewhere":
+            lanerecord.write_record(project, lane, {**launch, "backend": name})
+
+    def backend(name):
+        if name == "orca":  # made once the tick read the lanes
+            report(project, "lane_settled", "lane.done", {"outcome": "succeeded", "body": "b"})
+        reads = dict.fromkeys(("prompt", "unsent", "turn"), lambda lane: None)
+        return types.SimpleNamespace(name=name, alive=lambda lane: True, **reads)
+
+    made = {name: lambda *_, name=name: backend(name) for name in ("orca", "plain")}
+    monkeypatch.setattr(laneaction, "BACKENDS", made)
+
+    def at(minute):
+        return {**os.environ, "STEWARD_CLOCK": f"2026-10-16T10:{minute:02}:00Z"}
+
+    def send(minute, message, lane="lane_1"):
+        lanes.append(project, lane, "lane.message", {"text": "go", "message": message}, at(minute), by="root")
+
+    def said(minute):
+        lanewatch._tick_lanes(project, at(minute))
+        return [event["data"]["text"] for event in logged(project, "lane.undelivered")]
+
+    for lane in backends:
+        send(0, "msg_held", lane)
+    send(1, "msg_late")
+    send(1, "msg_read")
+    notice = {"body": "1 message is still unread", "message": "msg_undelivered_1", "latest": "msg_held"}
+    report(project, "lane_1", "lane.escalation", notice)
+    report(project, "lane_1", "lane.read", {"ids": ["msg_read"], "via": "check"})
+    assert said(25) == []
+    line = "its agent has not read message msg_late for 25m, as long as a stall takes: read its terminal, "
+    line += "then steer, restart or retire the lane"
+    assert said(26) == said(50) == [line]

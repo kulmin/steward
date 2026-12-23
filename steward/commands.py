@@ -27,7 +27,7 @@ class Command(NamedTuple):
     name: str
     help: str
     module: str
-    access: str | Mapping[str, str]
+    access: str | Mapping[str | None, str]  # None: without an action
     configure: str | None = "configure"
     run: str = "run"
 
@@ -41,9 +41,16 @@ class Command(NamedTuple):
 
 class AfterDashes(argparse.Action):
     """The command after the `--` that ends steward's options, as given: argparse drops the first `--` of a
-    plain positional's values, so without the leading one `git log -- p` would run as `git log p`."""
+    plain positional's values, so without the leading one `git log -- p` would run as `git log p`. Or, without
+    the `--`, an action the argument's `const` names, which takes the global options alone."""
 
     def __call__(self, parser, namespace, values, option_string=None):
+        if values and values[0] in (self.const or ()):
+            from steward.cli import global_options  # which imports this module
+
+            namespace.action, name = values[0], f"{parser.prog} {values[0]}"
+            only = type(parser)(prog=name, description=self.help, parents=[global_options()])
+            return only.parse_args(values[1:], namespace)
         if values[:1] != ["--"] or len(values) < 2:
             parser.error("the command must follow --, which ends steward's options")
         if not values[1]:  # which no PATH and no file could exec
@@ -146,9 +153,9 @@ COMMANDS: list[Command] = [
     Command("unpin", "remove a pin", "now", WRITE, configure="configure_unpin", run="run_unpin"),
     Command(  # LANE: its ticket is the caller's own, a lane's or root's
         "heavy",
-        "run a build, test suite or render once it has one of this host's places, which all projects share",
+        "run a build, test suite or render in the one line of this host's projects, or pause or resume them",
         "heavy",
-        LANE,
+        {None: LANE, "pause": WRITE, "resume": WRITE},
     ),
     Command(  # ready and merge are WRITE: the coordinator's merge check and merge, under the lease
         "pr",

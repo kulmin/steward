@@ -221,6 +221,88 @@ def test_two_runs_whose_claims_ran_out_while_they_looked_again_do_not_go_side_by
     assert [run.wait(TIMEOUT) for run in runs.values()] == [0, 0]
 
 
+def test_a_pause_holds_back_every_run_that_has_not_started_and_a_resume_lets_them_go_in_their_order(
+    project, tmp_path, made, start
+):
+    other, third = (initialised(tmp_path / name, made) for name in ("other", "third"))
+    limits(project, places=2)
+    limits(other, places=1)
+    log, memory = tmp_path / "log", tmp_path / "slow"  # each look at it takes until the test writes, as above
+    os.mkfifo(memory)
+    counts = (tmp_path / "meminfo").read_text()
+    says = ("sh", "-c", f'echo "$0" >> "{log}"')
+    clocks = [{"STEWARD_CLOCK": f"2026-10-01T10:00:0{second}Z"} for second in range(6)]
+    works = start("sh", "-c", f'until [ -e "{tmp_path}/ends" ]; do sleep 0.05; done; exit 7', **clocks[1])
+    soon(lambda: line(project) == [True], "command on record")
+    claimed = start(*says, "claimed", **clocks[2], STEWARD_MEMINFO=str(memory))
+    memory.write_text(counts)
+    soon(lambda: "began" in heavy.tickets(project, os.environ)[1].data, "claim")
+    waited = start(*says, "waited", root=other, **clocks[4])
+    assert waited.stderr.readline().startswith("steward heavy: waits: ")
+
+    said = steward("heavy", "pause", cwd=third, env=clocks[5]).stdout
+    paused = said.removesuffix("; 1 still running\n")
+    since = r"since \d{4}-\d\d-\d\d \d\d:\d\d:05: `steward heavy resume` ends it"
+    assert re.fullmatch(f"heavy runs on this host are paused {since}", paused), said
+    asked = start(*says, "asked", root=other, **clocks[3])
+    with open(memory, "w") as second:
+        (tmp_path / "meminfo").replace(memory)  # for its later looks, which take no time
+        second.write(counts)
+    set_memory(60000)
+    for run in (claimed, waited, asked):
+        assert run.stderr.readline() == f"steward heavy: waits: {paused}\n"
+    (tmp_path / "ends").touch()
+    assert works.wait(TIMEOUT) == 7  # what runs goes on, to its own end
+    ended = time.monotonic()
+    soon(
+        lambda: all(t.data["until"] > ended + heavy.STILL + 1 for t in heavy.tickets(project, os.environ)),
+        "look of each at the free places",
+    )
+    assert line(project) == [False] * 3 and not log.exists()
+
+    said = steward("heavy", "resume", cwd=project).stdout
+    assert said == "heavy runs on this host are not paused; 0 still running\n"
+    assert [run.wait(TIMEOUT) for run in (claimed, asked, waited)] == [0, 0, 0]
+    assert log.read_text().split() == ["claimed", "asked", "waited"]
+
+
+def test_a_pause_is_said_and_ended_in_any_project_however_often_and_whatever_a_hand_did_to_its_file(
+    project, tmp_path, made, start
+):
+    other = initialised(tmp_path / "other", made)
+    said = steward("heavy", "pause", cwd=project).stdout
+    later = {"STEWARD_CLOCK": "2036-10-01T10:00:00Z"}
+    assert (
+        said and steward("heavy", "pause", "--project", ".", cwd=other, env=later).stdout == said
+    )  # since the first
+    paused = said.removesuffix("; 0 still running\n")
+    assert f"Heavy runs\n  {paused}\n" in steward("now", cwd=other).stdout  # also while nothing waits
+    file = heavy.directory(project) / heavy.PAUSE
+    file.write_text('{"began": 1}')
+    file.chmod(0)
+    unknown = "heavy runs on this host are paused since an unknown time: `steward heavy resume` ends it"
+    waits = start("true", root=other)
+    assert waits.stderr.readline() == f"steward heavy: waits: {unknown}\n"
+    for _ in range(2):  # the second without a pause
+        ran = steward("heavy", "resume", cwd=other)
+        assert (ran.returncode, ran.stdout.partition(";")[0]) == (0, "heavy runs on this host are not paused")
+    assert waits.wait(TIMEOUT) == 0
+    file.mkdir()  # which steward does not remove: it says what to do
+    refused = steward("heavy", "resume", cwd=other)
+    assert refused.returncode == 125 and f"{file} is a directory" in refused.stderr
+
+
+@pytest.mark.parametrize(
+    ("where", "lane", "says"),
+    [("..", "", "run it in a project's folder"), (".", "lane_1", "only its coordinator runs it")],
+    ids=["outside every project", "a lane"],
+)
+def test_who_may_not_pause_is_told_so_and_pauses_nothing(project, where, lane, says):
+    refused = steward("heavy", "pause", cwd=project / where, env={"STEWARD_LANE": lane})
+    assert refused.returncode == 125 and says in refused.stderr
+    assert steward("heavy", "--", "true", cwd=project).returncode == 0
+
+
 def test_past_the_time_limit_the_exit_code_is_no_failed_tests_and_the_text_says_so(project, start):
     limits(project, places=1, time_limit="2s")
     late = start("sleep", "300")

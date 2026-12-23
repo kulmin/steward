@@ -72,7 +72,7 @@ def checked_out(source: Path, lane: str, launch: dict, slug: str) -> list[change
         then `quoted` and what git said checking that work, behind `lanework.by_hand`'s marker; or, while git
         cannot see all of the tree, that refusal (`changes.Unseen`), naming what `found` names too."""
         try:
-            _, work, said = lanework.work(source, launch, slug, subs)
+            _, work, said, _ = lanework.work(source, launch, slug, subs)
         except changes.Unseen as unseen:
             raise changes.Unseen(*there(Marked(unseen.args), "Also there")) from None
         clears = "; no step short of the tree's removal clears that; "

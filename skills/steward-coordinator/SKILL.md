@@ -93,7 +93,7 @@ Every wake runs the same steps, in one turn:
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
      (`steward lane show <lane>`), then steer, restart or retire it. Where project.toml sets `save_work`,
-     `UNPUSHED` says why the work is not on GitHub: have the lane clear that, or push.
+     `UNPUSHED` says why the work is not on GitHub: have the lane clear that, or push unless it is a secret.
    - `LONG` from `watch lanes`: a lane at work without a word for 90 minutes: leave it, unless its task should
      not take that long. One that waits for the run the line names never gets a `STALL`: check that run.
    - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head (gate it), a review

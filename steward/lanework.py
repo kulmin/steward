@@ -34,7 +34,7 @@ SUBMODULE_CLEAN = re.compile(
 
 def work(
     source: Path, launch: dict, slug: str, subs: Iterable[changes.Submodule] = ()
-) -> tuple[str | None, list[tuple[str, ...]], list[tuple[str, ...]]]:
+) -> tuple[str | None, list[tuple[str, ...]], list[tuple[str, ...]], set[str]]:
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
     git cannot read it, its work, each as a refusal's parts in steward's words: uncommitted changes
     (`changes.CHANGES`, refused first while git cannot see all of the tree, `changes.changed`), what its git
@@ -45,7 +45,8 @@ def work(
     the shared repository's `shallow`), for `by_hand` to quote after its step. Read through the launch
     record's git directory, never the tree's own `.git`, so it reads the same whether the tree lost its git
     link or lost its directory, which leaves only what the index stages; and the work in each of its
-    checked-out submodules `subs` (`submodule_work`), named with the submodule, behind a marker of its own."""
+    checked-out submodules `subs` (`submodule_work`), named with the submodule, behind a marker of its own.
+    Last, the refs of saved work (`keep`) on origin, none unless its others hold all the lane's commits."""
     gitdir = Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
     said: list[tuple[str, ...]] = []
@@ -109,6 +110,10 @@ def work(
         pushed = [*held, *(f"^{tip}" for tip in tips)]
         counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
         unpushed = int(owngit.source_git(source, *counted, stdin="\n".join([head, *pushed])))
+        branch = None if launch.get("resumed_by") else launch.get("branch")  # then no more the lane's own
+        had = [head, shared.get(f"refs/heads/{branch}", head)]
+        lacks = owngit.source_git(source, *counted, stdin="\n".join([*had, *(f"^{tip}" for tip in tips)]))
+        saved = {line.partition("\t")[2] for line in listed if "\trefs/keep/" in line and lacks == "0"}
         # Refs private to the tree hold commits too, and go with it: refs/worktree/*, refs/bisect/*,
         # refs/rewritten/* and the tree's reflogs, HEAD's too (#328). The lane's git names every commit a ref
         # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
@@ -124,12 +129,12 @@ def work(
         private = int(owngit.source_git(source, *reflogs, stdin="\n".join(kept)))
     except Refused as error:
         unchecked, quoted = could_not_check("commits steward could not check", error)
-        return None, [*work, unchecked], [*said, quoted]
+        return None, [*work, unchecked], [*said, quoted], set()
     if unpushed:
         work.append((f"{unpushed} commits not pushed, at HEAD ", Written(head)))
     if private:
         work.append((f"{private} commits not pushed that only the worktree's own refs and reflogs hold",))
-    return head, work, said
+    return head, work, said, saved
 
 
 def submodule_work(

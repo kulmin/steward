@@ -20,7 +20,6 @@ from steward import (
     filesystem,
     gitfetch,
     inbox,
-    keep,
     laneaction,
     lanelock,
     lanerecord,
@@ -239,11 +238,15 @@ def retire(
                     slug = _slug(root, lane, launch)
                     source = root / "src" / launch["repo"]
                     subs = submodules.checked_out(source, lane, launch, slug)
-                    head, work, said = lanework.work(source, launch, slug, subs)
+                    head, work, said, saved = lanework.work(source, launch, slug, subs)
                     if not linked:
                         says = " lost its git link, though no removal of steward's took it; "
                     elif not work:
                         says = None
+                        if present and (ref := f"refs/keep/{lane}") in saved:  # a lost tree may have had more
+                            with contextlib.suppress(Refused):
+                                url = gitfetch.origin_url(source, slug)
+                                owngit.source_git(source, "push", "--quiet", url, f":{ref}", remote=url)
                     elif not present:
                         says = ", its directory gone, holds work; "
                     elif index:
@@ -275,9 +278,6 @@ def retire(
             lanerecord.update_record(root, lane, parked=tip)
         run = retired(root, lane, environ)
         _parked(root, lane, environ)
-        if present:  # a tree that was lost may have held more, so its ref stays, as one a failed push leaves
-            with contextlib.suppress(Refused):
-                keep.drop(root, launch, lane)
 
     # Once the lane's lock is free, as the pull may log its messages; the watcher, the mailbox's one
     # consumer while it runs, pulls the Run next.

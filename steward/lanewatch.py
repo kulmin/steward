@@ -322,7 +322,7 @@ def _life(rows: list) -> tuple[int, set[str]]:
 
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: set[tuple[str, str]]) -> None:
-    """UNPUSHED once per head: the lane's commits no remote has (`owngit.unpushed`), nor a head of an open
+    """UNPUSHED once per head: the lane's commits (`owngit.unpushed`) neither origin has nor a head of an open
     PR of its repo in a fresh snapshot of `watch github`'s mirror (`pushed`), the oldest past UNPUSHED: a lane
     that pushed by URL leaves its remote-tracking ref behind (#407). Read from those refs and the mirror,
     which a tick can afford, never asking origin: a lane that forges a ref, or points its `commondir` at refs
@@ -332,10 +332,11 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: s
     if not worktree.is_dir():
         return
     # ended with `--`, so a top-level entry named HEAD (`head` where names fold) is never ambiguous (#369)
-    revisions = [*owngit.unpushed(record), "--not", "--remotes", "--"]
+    revisions = [*owngit.unpushed(record), "--not", "--remotes=origin", "--"]
+    saves = rows if config.load(root).save_work else []  # given up, its refs may be gone
     # The mirrored heads go on stdin, each one revision; one this clone does not hold is left out
     # (`--ignore-missing`), never fetched (`lane_git`), so its commits count as not pushed.
-    heads = [head for repo, head in pushed if repo == record["repo"]] + [keep.last(rows, "saved")]
+    heads = [head for repo, head in pushed if repo == record["repo"]] + [keep.last(saves, "saved")]
     listing = owngit.lane_git(
         root / "src" / record["repo"],
         record,
@@ -349,7 +350,7 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: s
     flagged = {lanes.event_data(row).get("head") for row in rows if row["kind"] == "lane.unpushed"}
     if now - oldest >= UNPUSHED and head not in flagged:
         text = f"{len(commits)} commits not pushed, the oldest for {clock.span(now - oldest)}"
-        why = Written(keep.last(rows, "text"))
+        why = Written(keep.last(saves, "text"))
         write("lane.unpushed", log.fitted(text, why and ". ", why), head=head)
 
 

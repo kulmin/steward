@@ -3,6 +3,7 @@
 
 import datetime
 import errno
+import fcntl
 import os
 import re
 import shutil
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from helpers import soon, steward
@@ -79,10 +81,8 @@ def files(top):
         for name in [*names, *entries]:
             path = os.path.join(where, name)
             mode = os.lstat(path).st_mode
-            if os.path.islink(path):
-                held = os.readlink(path)
-            else:
-                held = None if os.path.isdir(path) else Path(path).read_bytes()
+            link, below = os.path.islink(path), os.path.isdir(path)
+            held = os.readlink(path) if link else None if below else Path(path).read_bytes()
             found[os.path.relpath(path, top)] = (mode, held)
     return found
 
@@ -96,9 +96,7 @@ def work(tree):
     }
 
 
-def test_what_a_lane_has_not_pushed_is_taken_back_whole_and_its_tree_and_repository_stay_as_they_are(
-    lab, capsys
-):
+def test_unpushed_work_is_taken_back_whole_and_the_tree_and_repository_stay_as_they_are(lab, capsys):
     lane, tree = author(
         lab,
         "printf 'one\\r\\n' > crlf; echo x > gone; echo x > swapped; echo '*.txt text eol=crlf' >"
@@ -168,9 +166,7 @@ def test_a_lane_saves_every_10_minutes_and_when_it_is_done(lab, capsys):
 
 
 @pytest.mark.parametrize("says", ["echo public", "echo internal", "exit 1", "off"])
-def test_nothing_is_sent_unless_the_project_asks_for_it_and_github_calls_the_repository_private(
-    lab, capsys, says
-):
+def test_nothing_is_sent_unless_the_project_asks_and_github_calls_the_repository_private(lab, capsys, says):
     lane, tree = author(lab)
     (tree / "new").write_text("x\n")
     config = lab.root / "project.toml"
@@ -182,13 +178,10 @@ def test_nothing_is_sent_unless_the_project_asks_for_it_and_github_calls_the_rep
     assert ref(lab, lane) == ""
 
 
-CRYPT = "git config filter.crypt.clean 'tr a-z n-za-m'; "
-FAILS = "git config filter.crypt.clean false; "
-RULE = "echo old > db.sec; git add .; git commit -qm a; echo '*.sec filter=crypt' > .gitattributes; "
-RULE += "git add .; git commit -qm c; "
-EDIT = "echo plaintext > db.sec"
-PLAIN = "db.sec (a git filter is named for it and did not change it"
 IGNORE = "echo '*.csv' > .git-no; git config core.excludesFile $PWD/.git-no; "
+LFS = "echo 'a filter=lfs' > .gitattributes; echo 'version https://git-lfs.github.com/spec/v1' > a"
+NESTED = "git init -q deps; git -C deps commit -q --allow-empty -m 1; git add deps; git commit -qm 1; "
+NESTED += "for each in 'ignore all' 'path deps'; do git config -f .gitmodules submodule.deps.$each; done"
 
 
 @pytest.mark.parametrize(
@@ -198,46 +191,100 @@ IGNORE = "echo '*.csv' > .git-no; git config core.excludesFile $PWD/.git-no; "
         ("true", "head -c 5242881 /dev/zero > huge", "huge (over 5 MB", None),
         ("true", "git init -q nested; touch nested/file", "nested (", None),
         ("true", "echo mine > git~1", "git~1 (`git add` does not take it", "mine"),
-        ("true", "echo 'version https://git-lfs.github.com/spec/v1' > a", "a (in Git LFS: ", None),
+        ("true", LFS, "a (in Git LFS: ", None),
+        ("true", f"echo x > {TOKEN}", "steward withheld what it did not write", TOKEN),
+        (NESTED, "git -C deps commit -q --allow-empty -m 2", "deps (a repository of its own", None),
         ("true", IGNORE + "echo iban > a.csv", "", "iban"),
         ("true", "git config status.showUntrackedFiles off; echo iban > a", "", "iban"),
-        # What an encrypting filter encrypts is sent encrypted; what it did not is not sent at all
-        (CRYPT + RULE, EDIT, "", "plaintext"),
-        (RULE, EDIT, PLAIN, "plaintext"),
-        (CRYPT + RULE, "rm .gitattributes; " + EDIT, PLAIN, "plaintext"),
-        (CRYPT + RULE, "git config attr.tree HEAD~1; " + EDIT, PLAIN, "plaintext"),
-        (FAILS + RULE, EDIT, PLAIN, "plaintext"),
     ],
     ids=[
-        *("secret", "large", "nested", "refused-by-git", "lfs", "ignored", "untracked-not-shown"),
-        *("encrypted", "filter-not-set-up", "rule-deleted", "rule-past-attr-tree", "filter-fails"),
+        *("secret", "large", "nested", "refused-by-git", "lfs", "secret-name", "submodule-not-shown"),
+        *("ignored", "untracked-not-shown"),
     ],
 )
-def test_what_may_not_leave_is_left_out_and_told_at_each_save_and_the_rest_is_saved(
-    lab, capsys, commits, does, names, lacks
-):
+def test_what_may_not_leave_is_told_and_the_rest_saved(lab, capsys, commits, does, names, lacks):
     lane, tree = author(lab, commits)
     subprocess.run(["sh", "-ec", does], cwd=tree, check=True, capture_output=True)
     (tree / "README").write_text("edited\n")
     for minutes in (0, 10):
         said = told(lab, lane, capsys, minutes)
         assert f"not saved on GitHub: {names}" in said if names else said == ""
-    assert saved(lab, lane)["README"] == "edited"
+    assert git("cat-file", "blob", f"refs/keep/{lane}:README", cwd=lab.origin) == "edited"
     assert lacks is None or lacks.encode() not in everything(lab)
 
 
-@pytest.mark.parametrize("where", ["file", "message"])
+RULE = "echo '*.sec filter=crypt' > "
+
+
+@pytest.mark.parametrize(
+    "does",
+    [
+        RULE + ".gitattributes; git add .; git commit -qm rule; git rm -q .gitattributes",
+        RULE + ".gitattributes; git add .; rm .gitattributes",
+        "mkdir in; echo x > in/new; " + RULE + "in/.gitattributes; echo .gitattributes > in/.gitignore",
+        RULE + "$(git rev-parse --git-path info/attributes)",
+        RULE + "../rules; git config core.attributesFile $PWD/../rules",
+        RULE + ".gitattributes; git add .; git config attr.tree $(git write-tree); git rm -qf .gitattributes",
+        "echo '[attr]secret diff filter=crypt' > .gitattributes",
+        RULE + ".gitattributes; git add .; git commit -qm rule; git checkout -q -- .; rm -f new",
+    ],
+    ids=["HEAD", "index", "tree", "info", "owner", "attr.tree", "macro", "commits-alone"],
+)
+def test_nothing_is_saved_where_anything_git_reads_attributes_from_names_a_filter_but_lfs(lab, capsys, does):
+    lane, tree = author(lab)
+    assert told(lab, lane, capsys, -10) == ""  # nothing to save, nothing to tell
+    (tree / "new").write_text("x\n")
+    subprocess.run(["sh", "-ec", does], cwd=tree, check=True, capture_output=True)
+    assert "names a git filter other than Git LFS" in told(lab, lane, capsys) and ref(lab, lane) == ""
+
+
+def test_the_lanes_config_from_its_environment_says_what_it_ignores(lab, capsys, monkeypatch):
+    lane, _ = author(lab, "touch a.csv new")
+    (lab.tmp / "ignored").write_text("*.csv\n")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'core.excludesfile'='{lab.tmp / 'ignored'}'")
+    assert told(lab, lane, capsys) == "" and {*saved(lab, lane)} & {"a.csv", "new"} == {"new"}
+
+
+def test_a_save_goes_to_the_repository_github_was_asked_about_whatever_the_config_says(lab, capsys):
+    other = lab.tmp / "other.git"
+    git("clone", "--quiet", "--bare", str(lab.origin), str(other), cwd=lab.tmp)
+    does = "touch new; for key in insteadOf pushInsteadOf; do git config url.%s.$key %s; done"
+    lane, _ = author(lab, does % (other, "https://github.com/kulmin/app.git"))
+    assert told(lab, lane, capsys) == "" and "new" in saved(lab, lane)
+    assert git("for-each-ref", "refs/keep", cwd=other) == ""
+
+
+def test_the_commit_that_was_read_is_the_one_that_is_sent(lab, capsys, monkeypatch):
+    lane, tree = author(lab, f"echo {TOKEN} > s; git add s; git commit -qm s")
+    run, amends = keep.gitrun.git, ["sh", "-ec", "echo x > s; git add s; git commit -q --amend -m x"]
+
+    def amended(*args, **how):
+        said = run(*args, **how)
+        if args[-2:] == ("rev-parse", "HEAD"):
+            subprocess.run(amends, cwd=tree, check=True)
+        return said
+
+    monkeypatch.setattr(keep.gitrun, "git", amended)
+    assert "holds a secret-shaped string" in told(lab, lane, capsys)
+    assert TOKEN.encode() not in everything(lab)
+
+
+@pytest.mark.parametrize("where", ["file", "message", "another remote"])
 def test_a_secret_in_an_unpushed_commit_stops_the_save_until_the_lane_amends_it(lab, capsys, where):
     does = {
         "file": f"echo {TOKEN} > s; git add s; git commit -qm s",
         "message": f"git commit -q --allow-empty -m {TOKEN}",
     }
+    does["another remote"] = (
+        does["file"] + "; git init -q --bare ../other; git remote add other $PWD/../other"
+    )
+    does["another remote"] += "; git push -q other HEAD:refs/heads/up"
     lane, tree = author(lab, does[where])
     (tree / "new").write_text("x\n")
     commit = git("rev-parse", "--short=7", "HEAD", cwd=tree)
     said = told(lab, lane, capsys)
     assert f"commit {commit}" in said and TOKEN not in said
-    assert said.endswith({"file": "It is in s\n", "message": "It is in its message\n"}[where])
+    assert said.endswith("It is in its message\n" if where == "message" else "It is in s\n")
     assert ref(lab, lane) == ""
     (tree / "s").write_text("clean\n")
     git("add", "s", cwd=tree)
@@ -246,9 +293,7 @@ def test_a_secret_in_an_unpushed_commit_stops_the_save_until_the_lane_amends_it(
     assert TOKEN.encode() not in everything(lab)
 
 
-def test_a_committed_name_that_reads_as_a_secret_or_a_secret_a_remote_tracking_ref_holds_stops_no_save(
-    lab, capsys
-):
+def test_a_name_in_a_commit_or_a_secret_origin_has_stops_no_save(lab, capsys):
     name = "sk-loading-indicator-component.tsx"
     lane, tree = author(
         lab,
@@ -265,27 +310,29 @@ def test_a_committed_name_that_reads_as_a_secret_or_a_secret_a_remote_tracking_r
     [("seq 1000 > big; git add big; git commit -qm big", 1, "push them"), ("true", 1001, "commit, ignore")],
     ids=["commits", "files"],
 )
-def test_more_than_a_save_reads_is_not_sent_and_the_lane_is_told_what_to_do(
-    lab, capsys, monkeypatch, commits, size, does
-):
+def test_more_than_a_save_reads_is_not_sent_but_told(lab, capsys, monkeypatch, commits, size, does):
     monkeypatch.setattr(keep, "ALL", 1000)
     lane, tree = author(lab, commits)
     (tree / "new").write_text("x" * size)
     assert does in told(lab, lane, capsys) and ref(lab, lane) == ""
 
 
-@pytest.mark.parametrize("fails", ["GitHub hangs", "push refused", "filter hangs", "full disk", "bad config"])
-def test_a_save_that_fails_raises_nothing_tells_why_and_is_tried_again_10_minutes_on(
-    lab, capsys, monkeypatch, fails
-):
-    lane, tree = author(lab, "echo '*.r filter=slow' > .gitattributes")
+FAILS = {  # and what each says
+    **dict.fromkeys(("GitHub hangs", "filter hangs"), "gave no answer in "),
+    **{"push refused": "not today", "full disk": "No space left", "bad config": "must be a bool"},
+    "TMPDIR in the tree": "set TMPDIR to",
+}
+
+
+@pytest.mark.parametrize("fails", FAILS)
+def test_a_save_that_fails_raises_nothing_tells_why_and_is_tried_again(lab, capsys, monkeypatch, fails):
+    lane, tree = author(lab, "echo '*.r filter=lfs' > .gitattributes")
     (tree / "a.r").write_text("x\n")
-    git("config", "filter.slow.clean", "exec sleep 60" if fails == "filter hangs" else "cat -n", cwd=tree)
+    git("config", "filter.lfs.clean", "exec sleep 60" if fails == "filter hangs" else "cat -n", cwd=tree)
     hook, config = lab.origin / "hooks" / "pre-receive", lab.root / "project.toml"
     text = config.read_text()
     with monkeypatch.context() as broken:
-        broken.setattr(keep, "WAIT", 1)
-        broken.setattr(keep.github, "GH_WAIT", 1)
+        broken.setattr(keep, "LONGEST", 5 if "hangs" in fails else keep.LONGEST)
         if fails == "GitHub hangs":
             write_script(lab.bin / "gh", "exec sleep 60")
         elif fails == "push refused":
@@ -293,17 +340,15 @@ def test_a_save_that_fails_raises_nothing_tells_why_and_is_tried_again_10_minute
         elif fails == "bad config":
             config.write_text(text.replace("save_work = true", "save_work = 1"))
         elif fails == "full disk":
-
-            def full(*_):
-                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-
-            broken.setattr(keep.shutil, "copy2", full)
-        said = {"push refused": "not today", "full disk": "No space left", "bad config": "must be a bool"}
-        assert said.get(fails, "gave no answer in 1 s") in told(lab, lane, capsys)
+            full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            broken.setattr(keep.shutil, "copy2", Mock(side_effect=full))
+        elif fails == "TMPDIR in the tree":  # where a killed save's scratch would go with the next
+            broken.setattr(keep.tempfile, "tempdir", str(tree))
+        assert FAILS[fails] in told(lab, lane, capsys) and ref(lab, lane) == ""
     hook.unlink(missing_ok=True)
     config.write_text(text)
     write_script(lab.bin / "gh", "echo private")
-    git("config", "filter.slow.clean", "cat -n", cwd=tree)
+    git("config", "filter.lfs.clean", "cat -n", cwd=tree)
     assert told(lab, lane, capsys, 10) == "" and "a.r" in saved(lab, lane)
 
 
@@ -312,7 +357,8 @@ def test_a_heartbeat_killed_in_its_save_is_on_record_and_of_two_at_once_one_save
     (tree / "new").write_text("x\n")
     asked = lab.tmp / "asked"
     write_script(lab.bin / "gh", f"touch {asked}; exec sleep 1")
-    with subprocess.Popen(BEAT, cwd=tree, env=lab.agent_env(lane) | at(0), stdout=subprocess.PIPE) as beat:
+    env = lab.agent_env(lane) | at(0) | {"TMPDIR": str(lab.tmp)}  # where the killed one leaves its scratch
+    with subprocess.Popen(BEAT, cwd=tree, env=env, stdout=subprocess.PIPE) as beat:
         soon(asked.exists, "the save to ask GitHub")
         beat.kill()
         assert beat.stdout.read()  # its id
@@ -325,35 +371,65 @@ def test_a_heartbeat_killed_in_its_save_is_on_record_and_of_two_at_once_one_save
     assert (kinds.count("lane.heartbeat"), kinds.count("lane.saved")) == (3, 1) and "new" in saved(lab, lane)
 
 
-@pytest.mark.parametrize("ends", ["pushed", "holds work", "lost"])
-def test_only_a_retire_that_removed_the_tree_deletes_the_ref(lab, capsys, ends):
-    lane, tree = author(lab, "echo x > work; git add work; git commit --quiet -m work")
-    assert told(lab, lane, capsys) == "" and ref(lab, lane)
+def test_a_save_that_does_not_get_the_lock_saves_nothing_and_a_done_waits_for_it(lab, capsys, monkeypatch):
+    lane, tree = author(lab)
+    (tree / "new").write_text("x\n")
+    monkeypatch.setattr(keep, "WAIT", 0)
+    lock = os.open(lanerecord.record(lab.root, lane)["gitdir"], os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    assert "another save began" in told(lab, lane, capsys) and ref(lab, lane) == ""
+    threading.Timer(1, os.close, [lock]).start()
+    assert told(lab, lane, capsys, kind="lane.done") == "" and "new" in saved(lab, lane)
+
+
+@pytest.mark.parametrize(
+    ("ends", "goes"),
+    [
+        *(("pushed", True), ("unrecorded", True), ("resumed, pushed", True)),
+        *(("resumed", False), ("branch left", False), ("holds work", False), ("lost", False)),
+    ],
+)
+def test_a_retire_deletes_the_ref_once_origin_holds_every_commit(lab, capsys, ends, goes):
+    write_script(lab.bin / "gh", 'case "$*" in *visibility) echo private ;; *) echo "[]" ;; esac')
+    lane, tree = author(lab, "echo x > work; git add work; git commit --quiet -m work", "--pr", "7")
+    if ends == "unrecorded":  # its push landed, and the answer did not
+        git("push", "--quiet", f"file://{lab.origin}", f"HEAD:refs/keep/{lane}", cwd=tree)
+    else:
+        assert told(lab, lane, capsys) == ""
+    assert ref(lab, lane)
     # Fetched into the lane's own repository, the ref is still no push of its work
     git("fetch", "--quiet", f"file://{lab.origin}", f"refs/keep/{lane}", cwd=lab.source)
-    if ends != "holds work":
+    if ends in ("pushed", "unrecorded", "resumed, pushed", "lost"):
         git("push", "--quiet", f"file://{lab.origin}", "HEAD:refs/heads/up", cwd=tree)
-    if ends == "lost":
+    if "resumed" in ends:
+        lab.started("--kind", "author", "--pr", "7", "--resume", lane, "--agent-stopped")
+    elif ends == "branch left":
+        git("checkout", "--quiet", "--detach", "HEAD~1", cwd=tree)
+    elif ends == "lost":
         shutil.rmtree(tree)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     kept = ends == "holds work"
-    assert (retired.returncode, tree.exists()) == (int(kept), kept)
-    assert (ref(lab, lane) == "") == (ends == "pushed")
+    assert (retired.returncode, tree.exists()) == (int(kept), kept), retired.stderr
+    assert (ref(lab, lane) == "") == goes
 
 
 def test_unpushed_names_no_commit_a_save_holds_and_else_gives_the_reason(lab, capsys):
     lane, tree = author(lab, "git commit --quiet --allow-empty -m work")
+    config = lab.root / "project.toml"
+    text = config.read_text()
     told(lab, lane, capsys)
     lanewatch._tick_lanes(lab.root, {**os.environ, **at(0)})
     assert logged(lab.root, "lane.unpushed") == []
+    config.write_text(text.replace("save_work = true\n", ""))  # given up, its refs are deleted by hand
+    lanewatch._tick_lanes(lab.root, {**os.environ, **at(0)})
+    config.write_text(text)
     git("commit", "--quiet", "--allow-empty", "-m", TOKEN, cwd=tree)
     told(lab, lane, capsys, 10)
     lanewatch._tick_lanes(lab.root, {**os.environ, **at(10)})
-    (event,) = logged(lab.root, "lane.unpushed")
-    text = event["data"]["text"]
-    assert (
-        text.startswith("1 commits not pushed, ") and ". not saved on GitHub: all of it, as commit " in text
-    )
+    given_up, event = (each["data"]["text"] for each in logged(lab.root, "lane.unpushed"))
+    assert re.fullmatch("1 commits not pushed, the oldest for [0-9hm]+", given_up)
+    assert event.startswith("1 commits not pushed, ")
+    assert ". not saved on GitHub: all of it, as commit " in event
 
 
 def test_a_save_in_the_middle_of_a_rebase_holds_the_commits_it_has_not_reached(lab, capsys):

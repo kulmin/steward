@@ -1,28 +1,26 @@
-"""What a lane has that GitHub does not, saved there by the lane itself as it reports (`lanerun._report`), to
-one ref per lane, `refs/keep/<lane>` (#827): what its own `git add -A` takes, by its own config, filters and
-ignore rules, on a copy of its index; new objects go to a scratch store. DESIGN says how to take it back."""
+"""What a lane has that GitHub lacks, saved by the lane as it reports (`lanerun._report`) to refs/keep/<lane>
+(#827), by its own git, on a scratch store and a copy of its index, as old, so git reads only what changed."""
 
 from __future__ import annotations
 
 import datetime
-import functools
 import os
+import re
 import shutil
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator
+from io import BytesIO
 from pathlib import Path
 
 from steward import clock, config, gitfetch, github, gitrun, lanerecord, lanes, locks, log, owngit, scrub
 from steward.refusals import Refusal, Written, parts
 
-REF = "refs/keep/"
 EVERY = 10 * 60  # seconds from one save, or try, to the next heartbeat's
-WAIT = 30  # seconds each git of a save may take, so an agent's tool does not cut its heartbeat off
+LONGEST, WAIT = 90, 20  # seconds a save may take, and a heartbeat waits for one: an agent's tool gives 120
 MOST, ALL = 5 * 2**20, 20 * 2**20  # bytes one uncommitted file, and all of them or all commits, may have
-SHOWN = 20  # files a save names; the next names what is left once these are dealt with
 PUSH = ("push", "--quiet", "--force", "--no-signed", "--no-follow-tags", "--recurse-submodules=no")
-Left = list[tuple[str, ...]]  # what a save left out, each as its path and why
 
 
 def last(rows: list, key: str) -> str:
@@ -38,21 +36,22 @@ def save(root: Path, environ: dict[str, str], lane: str, kind: str) -> None:
     try:
         if not config.load(root).save_work:
             return
-        launch = lanerecord.owned(root, lane)
-        with locks.flocked(os.open(launch["gitdir"], os.O_RDONLY), timeout=WAIT):  # one save at a time
+        launch, wait = lanerecord.owned(root, lane), LONGEST if kind == "lane.done" else WAIT
+        with locks.flocked(os.open(launch["gitdir"], os.O_RDONLY), timeout=wait) as held:
             rows, now = lanes.history(root, lane), clock.now(environ)
             tried = datetime.datetime.fromisoformat(last(rows, "ts") or "1970-01-01T00:00:00Z")
             if kind != "lane.done" and abs((now - tried).total_seconds()) < EVERY:
                 return
             try:
+                if not held:
+                    raise Refusal("what changed since another save began, which still runs")
                 with tempfile.TemporaryDirectory(prefix="steward-keep.") as scratch:
                     head, left = _saved(root, launch, lane, Path(scratch), last(rows, "saved"))
             except Exception as error:
                 head, left = None, [parts(error)]
-            text = "; ".join(log.recordable(*each) for each in left[:SHOWN])
-            text += f"; and {len(left) - SHOWN} more" if left[SHOWN:] else ""
+            text = "; ".join(log.recordable(*each) for each in left)
+            data = {"saved": head, "text": text and log.fitted("not saved on GitHub: ", Written(text))}
             if head or text:
-                data = {"saved": head, "text": text and log.fitted("not saved on GitHub: ", Written(text))}
                 lanes.append(root, lane, "lane.saved", data, environ, by=lanes.actor(lane))
     except Exception as error:
         text = text or log.recordable(*parts(error))
@@ -60,37 +59,38 @@ def save(root: Path, environ: dict[str, str], lane: str, kind: str) -> None:
         print(log.inert(f"steward lane: not saved on GitHub: {text}"), file=sys.stderr)
 
 
-def _saved(root: Path, launch: dict, lane: str, scratch: Path, before: str) -> tuple[str | None, Left]:
-    """The HEAD the lane's work was saved on, None when GitHub lacks nothing, and each path that was not;
-    `before` is the HEAD of its last save, whose commits that one read."""
-    gitdir, tree, slug = Path(launch["gitdir"]), Path(launch["worktree"]), launch["slug"]
-    shutil.copy2(gitdir / "index", scratch / "index")  # dated as it is, so git reads only what changed
-    (scratch / "objects").mkdir()
-    env = {
-        "GIT_INDEX_FILE": str(scratch / "index"),
-        "GIT_OBJECT_DIRECTORY": str(scratch / "objects"),
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(gitdir.parent.parent / "objects"),
-    }
-    how = {"cwd": tree, "env": env, "errors": "surrogateescape", "wait": WAIT}
-    own = ("core.splitIndex=false", "user.name=steward", "user.email=steward@localhost")
-    git = functools.partial(gitrun.git, *(word for each in own for word in ("-c", each)), **how)
-    head = git("rev-parse", "HEAD")
-    # In a rebase the branch still holds commits HEAD lacks
+def _saved(root: Path, launch: dict, lane: str, scratch: Path, before: str) -> tuple[str | None, list]:
+    """The HEAD saved, None when GitHub has all, and what was left out; `before`: the last save's HEAD."""
+    gitdir, tree, ends = Path(launch["gitdir"]), Path(launch["worktree"]), time.monotonic() + LONGEST
+    if any(tree.samefile(up) for up in scratch.resolve().parents):  # the next save would take a killed one's
+        raise Refusal("the temporary directory lies in the lane's tree: set TMPDIR to one outside it")
+    index, shared = shutil.copy2(gitdir / "index", scratch), str(gitdir.parent.parent / "objects")
+    store = {"GIT_OBJECT_DIRECTORY": str(scratch), "GIT_ALTERNATE_OBJECT_DIRECTORIES": shared}
+    settings = {name: value for name, value in os.environ.items() if name.startswith("GIT_CONFIG_")}
+    how = {"cwd": tree, "env": settings | store | {"GIT_INDEX_FILE": index}, "errors": "surrogateescape"}
+    own = ("-c", "core.splitIndex=false", "-c", "user.name=steward", "-c", "user.email=steward@localhost")
+
+    def git(*args: str, **more) -> str:
+        return gitrun.git(*own, *args, wait=max(0, int(ends - time.monotonic())), **(how | more))
+
+    head = git("rev-parse", "HEAD")  # once, so what is read is what is sent
     tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{launch.get('branch')}", ok=(0, 1)) or head
-    known = ["--not", "--remotes", *filter(None, [before]), "--"]
-    ahead = _ahead(git, ["--ignore-missing", *owngit.unpushed(launch), tip, *known])
-    left = _add(git, tree, head)
+    known = [*owngit.unpushed(launch, {})[1:], "--not", "--remotes=origin", *filter(None, [before]), "--"]
+    ahead = _ahead(git, ["--ignore-missing", head, tip, *known])
+    left = _add(git, tree, head, ahead)
     taken = git("write-tree", "--missing-ok")
     if not (before or ahead or taken != git("rev-parse", f"{head}^{{tree}}")):
         return None, left
-    if github.gh("api", f"repos/{slug}", "--jq", ".visibility").strip() != "private":
+    slug, wait = launch["slug"], max(0, int(ends - time.monotonic()))
+    if github.gh("api", f"repos/{slug}", "--jq", ".visibility", wait=wait).strip() != "private":
         raise Refusal(f"steward saves to private repositories alone, and GitHub does not call {slug} one")
-    onto = [word for parent in dict.fromkeys((head, tip)) for word in ("-p", parent)]
+    onto = [word for parent in dict.fromkeys((head, tip)) for word in ("-p", parent)]  # both in a rebase
     made = git("commit-tree", taken, *onto, "-m", f"What lane {lane} has not pushed")
-    # ssh does not start in Codex's sandbox, where the files of its config have no owner it trusts
-    sandboxed = launch.get("agent") == "codex" and launch.get("backend") == "plain"
-    url = gitfetch.https_url(slug) if sandboxed else gitfetch.origin_url(root / "src" / launch["repo"], slug)
-    git(*PUSH, url, f"{made}:{REF}{lane}", remote=url)
+    sandboxed = launch.get("agent") == "codex" and launch.get("backend") == "plain"  # no ssh starts there
+    source = root / "src" / launch["repo"]
+    url = gitfetch.https_url(slug) if sandboxed else gitfetch.origin_url(source, slug)
+    store["GIT_COMMON_DIR"] = str(owngit.own_common(source))  # the lane's config may lead `url` elsewhere
+    git(*PUSH, url, f"{made}:refs/keep/{lane}", cwd=source, env=store, remote=url)
     return head, left
 
 
@@ -104,51 +104,36 @@ def _ahead(git: Callable[..., str], revisions: list[str]) -> bool:
         raise Refusal("the commits not saved yet hold more than 20 MB: push them, then `git fetch`")
     for oid, content in _contents(git, {oid: oid for oid in sizes}):
         finds = ("log", "--reverse", "--format=%h", f"--find-object={oid}")
-        if (what := scrub.found(content)) and not git(*finds, "--remotes", "--"):
+        if (what := scrub.found(content)) and not git(*finds, "--remotes=origin", "--"):
             commit = git(*finds, "-m", *revisions).split("\n")[0] or oid[:10]
             why = f"all of it, as commit {commit} holds a secret-shaped string, {what}: amend it. It is in "
             raise Refusal(why, Written(paths[oid] or "its message"))
     return bool(paths)
 
 
-def _add(git: Callable[..., str], tree: Path, head: str) -> Left:
+def _add(git: Callable[..., str], tree: Path, head: str, ahead: bool) -> list[tuple[str, ...]]:
     """Bring the scratch index up to the lane's tree, and return each path it lacks, with why."""
     shows = git("config", "--type=bool-or-str", "--default=all", "--get", "status.showUntrackedFiles")
     which, how = ("no", "-u") if shows == "false" else ("all", "-A")
     status = ("status", "--porcelain", "--no-renames", "--ignore-submodules=none", "-z", f"-u{which}")
     paths = [entry[3:].rstrip("/") for entry in git(*status).split("\0")[:-1]]
-    # Measured before `add` copies any of it
+    if (paths or ahead) and re.search(r"filter=(?!lfs([ \t\r\n]|$))", _attributes(git, tree, head, paths)):
+        raise Refusal("all, as the repository names a git filter other than Git LFS: only a push saves it")
     sizes = {path: os.lstat(tree / path).st_size for path in paths if os.path.lexists(tree / path)}
     out = {path: "over 5 MB: commit, ignore or remove it" for path in sizes if sizes[path] > MOST}
     if sum(sizes.values()) - sum(sizes[path] for path in out) > ALL:
         raise Refusal("the uncommitted files hold more than 20 MB: commit, ignore or remove some")
-    # The filters the lane's attributes name, and, past an `attr.tree`, those its tree's and its index's do
-    named = set()
-    for view in ("check-attr", "-c attr.tree= check-attr", "-c attr.tree= check-attr --cached"):
-        said = git(*view.split(), "-z", "--stdin", "filter", stdin="\0".join(paths)).split("\0")
-        pairs = {*zip(said[:-1:3], said[2::3], strict=True)}
-        named |= {(path, name) for path, name in pairs if name not in ("unspecified", "unset")}
-    but = (f":(exclude,literal){path}" for path in out)
-    git("add", how, "--ignore-errors", "--", ".", *but, check=False)  # `status` below shows what it left
-    raw = git("diff-index", "--cached", "--raw", "--no-renames", "-r", "-z", head, "--").split("\0")
+    git("add", how, "--ignore-errors", "--", ".", *(f":(exclude,literal){path}" for path in out), check=False)
+    left = {entry[3:].rstrip("/") for entry in git(*status).split("\0")[:-1] if entry[0] in " ?"}
+    why = {path: "`git add` does not take it as it is" for path in paths if path in left}
+    listed = ("diff-index", "--cached", "--raw", "--no-renames", "--ignore-submodules=none", "-r", "-z")
+    raw = git(*listed, head, "--").split("\0")
     new = {path: info[1:].split(" ") for info, path in zip(raw[:-1:2], raw[1::2], strict=True)}
-    now = {entry[3:].rstrip("/"): entry[:2] for entry in git(*status).split("\0")[:-1]}
-    why = {path: "`git add` does not take it as it is" for path in paths if now.get(path, "--")[0] in " ?"}
-    # What git stores of each without its filter: the same is plain text, whatever kept the filter out
-    plain = [path for path in dict(named) if path in new and new[path][1][:2] == "10"]
-    quoted = ('"' + "".join(f"\\{byte:03o}" for byte in os.fsencode(path)) + '"' for path in plain)
-    off = {f"filter.{name}.{key}" for _, name in named for key in ("clean=", "process=", "required=false")}
-    bare = [word for each in off for word in ("-c", each)]
-    oids = git(*bare, "hash-object", "--stdin-paths", stdin="\n".join(quoted), check=False).split("\n")
-    for path, oid in zip(plain, oids + [""] * len(plain), strict=False):
-        if oid in ("", new[path][3]) or now.get(path, "--")[1] not in " -":  # or gone or written since
-            out[path] = "a git filter is named for it and did not change it, so it would go as plain text"
     out |= dict.fromkeys(new.keys() - {*paths}, "written during this save: the next has it")  # not measured
     files = {path: new[path][3] for path in new.keys() - out.keys() if new[path][1][:2] in ("10", "12")}
     for path, content in _contents(git, files):
-        name = os.fsencode(path) if new[path][0] == "000000" else b""  # one HEAD has goes with its commits
-        if what := scrub.found(content) or scrub.found(name):
-            out[path] = f"it, or its name, holds a secret-shaped string, {what}"
+        if what := scrub.found(content) or (new[path][0] == "000000" and scrub.found(os.fsencode(path))):
+            out[path] = f"it, or its name, holds a secret-shaped string, {what}"  # its name, when it is new
         elif content.startswith(b"version https://git-lfs.github.com/spec/"):
             why[path] = "in Git LFS: its content is not"
     why |= {path: "a repository of its own" for path in new if new[path][1] == "160000"} | out
@@ -157,19 +142,22 @@ def _add(git: Callable[..., str], tree: Path, head: str) -> Left:
     return [(Written(path), f" ({reason})") for path, reason in why.items()]
 
 
+def _attributes(git: Callable[..., str], tree: Path, head: str, paths: list[str]) -> str:
+    """The `filter=` lines, or all, of each file git takes `paths`' attributes from; a missing one refuses."""
+    at = git("config", "--get", "attr.tree", ok=(0, 1)).split()
+    look, of = ("grep", "--no-color", "-haFe", "filter="), ("--", ":(icase,glob)**/.gitattributes")
+    said = [git(*look, *where, *of, ok=(0, 1), quiet=True) for where in (["--cached"], [head, *at])]
+    asked = ("var GIT_ATTR_GLOBAL", "var GIT_ATTR_SYSTEM", "rev-parse --git-path info/attributes")
+    files = {*(git(*each.split()) for each in asked)}
+    files |= {str(up / ".gitattributes") for path in paths for up in Path(path).parents}
+    return "\n".join(said + [(tree / f).read_text(errors="replace") for f in files if (tree / f).is_file()])
+
+
 def _contents(git: Callable[..., str], oids: dict[str, str]) -> Iterator[tuple[str, bytes]]:
     """Each key of `oids` with what the object it names holds."""
-    said, at = git("cat-file", "--batch", stdin="\n".join(oids.values())).encode(errors="surrogateescape"), 0
+    said = BytesIO(
+        git("cat-file", "--batch", stdin="\n".join(oids.values())).encode(errors="surrogateescape")
+    )
     for key in oids:
-        start = said.index(b"\n", at) + 1
-        end = start + int(said[at:start].split()[2])
-        yield key, said[start:end]
-        at = end + 1  # past the newline after it
-
-
-def drop(root: Path, launch: dict, lane: str) -> None:
-    """Delete the ref of a lane whose tree a retire found to hold nothing GitHub lacks, and removed."""
-    if last(lanes.history(root, lane), "saved"):
-        source = root / "src" / launch["repo"]
-        url = gitfetch.origin_url(source, launch["slug"])
-        owngit.source_git(source, "push", "--quiet", url, f":{REF}{lane}", remote=url)
+        yield key, said.read(int(said.readline().split()[2]))
+        said.readline()  # the newline after it

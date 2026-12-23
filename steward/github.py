@@ -13,20 +13,20 @@ from steward.refusals import Marked, Refusal, Written
 GH_WAIT = 60  # seconds a gh read may take
 
 
-def gh(*args: str, partial: bool = False) -> str:
+def gh(*args: str, partial: bool = False, wait: int | None = None) -> str:
     """What `gh <args>` printed, a read or `pr merge`'s one write. It runs in a process group of its own,
-    which never outlives the call, and refuses once `GH_WAIT` seconds pass or when gh fails, quoting gh behind
-    a marker; with `partial`, a GraphQL answer gh fails for that still holds data, beside errors for some of
-    it, is what it printed too."""
-    named = " ".join(args[:3])
+    which never outlives the call, and refuses once `wait` seconds pass (`GH_WAIT`) or when gh fails, quoting
+    gh behind a marker; with `partial`, a GraphQL answer gh fails for that still holds data, beside errors
+    for some of it, is what it printed too."""
+    named, wait = " ".join(args[:3]), GH_WAIT if wait is None else wait
     try:
         with children.group(
             ["gh", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         ) as child:
             try:
-                out, err = child.communicate(timeout=GH_WAIT)
+                out, err = child.communicate(timeout=wait)
             except subprocess.TimeoutExpired:
-                raise Refusal(f"gh {named} gave no answer in {GH_WAIT} s") from None
+                raise Refusal(f"gh {named} gave no answer in {wait} s") from None
     except OSError as error:
         raise Refusal(f"gh {named} could not run: {error.strerror}") from None
     answered = False

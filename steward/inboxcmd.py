@@ -1,5 +1,5 @@
-"""`steward inbox drain`: acknowledge the deliveries the coordinator processed, then print every one still
-pending (`inbox`).
+"""`steward inbox drain`: acknowledge the deliveries the coordinator processed (`inboxack`), then print every
+one still pending (`inbox`), then retire what an earlier ack left.
 
 A long text is a blob, which syncs apart from its event: a delivery naming one not here yet is held back, so
 the coordinator never acknowledges it unread, and printed by a later drain once it arrived.
@@ -14,21 +14,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import (
-    blobs,
-    cache,
-    events,
-    farlanes,
-    inbox,
-    inboxlog,
-    lanerecord,
-    lanerun,
-    lanes,
-    log,
-    orca,
-    orcaworkers,
-    watch,
-)
+from steward import blobs, cache, inbox, inboxack, inboxlog, lanes, log, orca, orcaworkers, watch
 from steward.orca import said
 from steward.project import resolve, working_dir
 from steward.refusals import Refusal, Refused, parts
@@ -44,9 +30,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="print every pending delivery, after acknowledging the --ack ones",
         description="Acknowledge each --ack delivery (one you processed), retiring each lane whose done it "
         "holds as `steward lane retire` does, then print every delivery still pending, each entry under its "
-        "`DELIVERY <id> <count> <types>` line. Acknowledge only what you processed: a delivery that arrived "
-        "since the last drain stays pending and is printed again. "
-        "--drop a kept Run first, once the terminal that coordinates it is closed.",
+        "`DELIVERY <id> <count> <types>` line, then retire each lane an earlier ack was ended before. "
+        "Acknowledge only what you processed: a delivery that arrived since the last drain stays pending and "
+        "is printed again. --drop a kept Run first, once the terminal that coordinates it is closed.",
     )
     drain.add_argument(
         "--ack",
@@ -70,39 +56,7 @@ def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
         root = resolve(args.project, environ, working_dir()).root
-        if args.ack:
-            connection = cache.refresh(root)
-            try:
-                known = {
-                    data["id"]: entries
-                    for data, entries in inboxlog.deliveries(root, connection, pending=False)
-                }
-            finally:
-                connection.close()
-            unknown = [delivery for delivery in args.ack if delivery not in known]
-            if unknown:
-                raise Refused(f"no delivery {', '.join(unknown)}")
-            for start in range(0, len(args.ack), lanes.BATCH):  # bounded, so each event stays under 4 KB
-                acked = {"deliveries": args.ack[start : start + lanes.BATCH]}
-                events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
-            # Each lane whose done the coordinator acknowledged it processed, which this host launched and has
-            # not retired, is retired, as the coordinator retired it by hand (#544), unless a handoff parks
-            # it (`parking`), whose park retires it. Its retire keeps a tree that holds work, the lane
-            # stopped, and says so, as `lane retire` does; one lane's refusal is said, and the drain goes on.
-            launched = lanerecord.records(root)
-            for lane in dict.fromkeys(
-                (row["subject"] or "").removeprefix("lane:")
-                for ident in args.ack
-                for row in known[ident]
-                if row and row["kind"] == "lane.done"
-            ):
-                launch = launched.get(lane, {"retired": farlanes.record(root, lane) is None})
-                if launch.get("retired") or launch.get("parking"):
-                    continue
-                try:
-                    lanerun.retire(root, lane, environ)
-                except (*log.ERRORS, ValueError) as error:
-                    print(log.inert(f"steward lane retire: {log.recordable(*parts(error))}"), file=sys.stderr)
+        acked = inboxack.retire(root, environ, args.ack) if args.ack else []
         for orca_run in args.drop:
             _drop(root, environ, orca_run)
         # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would take
@@ -136,6 +90,11 @@ def run(args: argparse.Namespace) -> int:
         print(log.shown(f"DELIVERY {data['id']} {data.get('text', '')}"))
         for text in described:
             print("  " + "\n    ".join(map(log.inert, text.splitlines())))
+    sys.stdout.flush()  # before a retire, whose wait for a machine or a lock the caller may cut off
+    try:
+        inboxack.retire(root, environ, [], besides=acked)
+    except (*log.ERRORS, ValueError) as error:
+        print(log.inert(f"steward inbox {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
     return 0
 
 

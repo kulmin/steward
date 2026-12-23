@@ -1,7 +1,7 @@
 """Doctor's checks of the lanes' folders on this host, which only the coordinator writes: each lane's worktree
-that is gone (`lane.worktree`), each agent's temporary directory a lane lacks or left (`lane.tmp`), each
-folder in `local/worktrees/` that no live lane holds (`lane.folder`), and each process that still works in one
-that is deleted (`lane.process`)."""
+that is gone (`lane.worktree`), each lane an ack left unretired (`lane.retire`), each agent's temporary
+directory a lane lacks or left (`lane.tmp`), each folder in `local/worktrees/` that no live lane holds
+(`lane.folder`), and each process that still works in one that is deleted (`lane.process`)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from steward import (
     cache,
     dispatch,
     filesystem,
+    inboxack,
     lanelive,
     lanelock,
     lanerecord,
@@ -54,6 +55,15 @@ def missing_worktrees(launches: dict[str, dict]) -> list[str]:
         and not launch.get("removing")
         and _gone(launch["worktree"])
     ]
+
+
+def unretired(root: Path) -> list[tuple[str, ...]]:
+    """Each lane whose done is acknowledged and which is not retired (`inboxack.unretired`), with the step."""
+    try:
+        with contextlib.closing(cache.refresh(root)) as connection:
+            return [(f"{lane}: {inboxack.STEP}",) for lane in inboxack.unretired(root, connection)]
+    except log.ERRORS as error:  # a `local/` or cache this user cannot read, say
+        return [refusals.parts(error)]
 
 
 def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, str]) -> list[tuple[str, ...]]:

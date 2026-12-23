@@ -179,6 +179,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in doctorlanes.missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
+        for left in doctorlanes.unretired(config.root):
+            check("lane.retire", "WARN", *left)
         for left in doctorlanes.agent_leftovers(config.root, launches, environ):
             check("lane.tmp", "WARN", *left)
         for left in doctorlanes.unlive_folders(config.root):

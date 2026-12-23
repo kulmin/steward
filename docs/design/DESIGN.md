@@ -2424,13 +2424,15 @@ and never repeats an unchanged state:
   - Nothing steward recognises as a secret (`scrub.found`) is sent. An uncommitted file that holds one, or a
     new one whose name does, is left out. An unpushed commit that holds one, in a file or its message, stops
     the save, and the lane is told the commit and the file, so it can amend it. What is on GitHub does not
-    count, nor does a name in a commit. HEAD and the branch are resolved once, so the commits read are the
-    commits sent.
+    count, but a file the lane changes counts anew, with the strings GitHub already has in it: once such a
+    change is committed, nothing is saved until it is pushed. A name in a commit does not count. HEAD and the
+    branch are resolved once, so the commits read are the commits sent.
   - Nothing is saved, and the lane is told so, where the text of anything git reads attributes from names a
-    filter other than `lfs`, in a macro too: a `.gitattributes` of HEAD, of the index, of an `attr.tree`, or
-    in the tree at or above a changed file; `info/attributes`; the owner's and the system's attributes file,
-    whose paths git tells from 2.41 on, so with an older git nothing is saved either. What such a filter did
-    to a file, or did not, steward does not judge.
+    filter other than `lfs`, in a macro too: a `.gitattributes` of HEAD, of the index, of an `attr.tree` or
+    the `GIT_ATTR_SOURCE` of the lane's environment, or in the tree at or above a file that is changed or in
+    an unpushed commit; `info/attributes`; the owner's and the system's attributes file, whose paths git tells
+    from 2.41 on, so with an older git nothing is saved either. What such a filter did to a file, or did not,
+    steward does not judge.
   - Left out: a file over 5 MB, and what `git add` refuses. Over 20 MB of uncommitted files, or of commits no
     save has read, stop the save. Of a repository inside the tree only its commit's id is saved, and of an
     uncommitted file in Git LFS only its pointer, or, where git-lfs is not set up in the clone, the file
@@ -2451,11 +2453,12 @@ and never repeats an unchanged state:
     'refs/keep/*'` lists them, and `git push origin --delete refs/keep/<lane>` deletes one. Delete them all
     before the repository is made public or `save_work` is given up, though GitHub may still serve a commit by
     its id.
-  - Not covered: a secret steward does not recognise, such as a password, or a token in a UTF-16 file. Neither
-    saved nor told: work in the stash, on another branch, or only staged and since changed; a file marked
-    assume-unchanged or skip-worktree; a directory git cannot read; once committed, the content of a file in
-    Git LFS, and the commits of a repository inside the tree. The ref holds the last save alone, so files
-    deleted before it are gone there too.
+  - Not covered: a secret steward does not recognise, such as a password, or a token in a UTF-16 file. Where a
+    `.gitattributes` is in conflict, or a commit of the lane removed its rule, git names no filter for a file
+    the rule was for, and the file is saved as it is. Neither saved nor told: work in the stash, on another
+    branch, or only staged and since changed; a file marked assume-unchanged or skip-worktree; a directory git
+    cannot read; once committed, the content of a file in Git LFS, and the commits of a repository inside the
+    tree. The ref holds the last save alone, so files deleted before it are gone there too.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life or work for
   25 minutes, `LONG` once for one that works without a word, or waits for one run of its own, for 90 minutes
   (both below), `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch

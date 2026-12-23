@@ -94,8 +94,8 @@ def _saved(root: Path, launch: dict, lane: str, scratch: Path, before: str) -> t
     return head, left
 
 
-def _ahead(git: Callable[..., str], revisions: list[str]) -> bool:
-    """Whether the lane has commits among `revisions`, none of which holds a secret: one that does refuses."""
+def _ahead(git: Callable[..., str], revisions: list[str]) -> list[str]:
+    """The paths, folders too, in the lane's commits among `revisions`; one that holds a secret refuses."""
     listed = git("rev-list", "--objects", *revisions).split("\n")
     paths = {oid: path for oid, _, path in (line.partition(" ") for line in listed) if oid}
     about = git("cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)", stdin="\n".join(paths))
@@ -108,16 +108,17 @@ def _ahead(git: Callable[..., str], revisions: list[str]) -> bool:
             commit = git(*finds, "-m", *revisions).split("\n")[0] or oid[:10]
             why = f"all of it, as commit {commit} holds a secret-shaped string, {what}: amend it. It is in "
             raise Refusal(why, Written(paths[oid] or "its message"))
-    return bool(paths)
+    return [*paths.values()]
 
 
-def _add(git: Callable[..., str], tree: Path, head: str, ahead: bool) -> list[tuple[str, ...]]:
+def _add(git: Callable[..., str], tree: Path, head: str, ahead: list[str]) -> list[tuple[str, ...]]:
     """Bring the scratch index up to the lane's tree, and return each path it lacks, with why."""
     shows = git("config", "--type=bool-or-str", "--default=all", "--get", "status.showUntrackedFiles")
     which, how = ("no", "-u") if shows == "false" else ("all", "-A")
     status = ("status", "--porcelain", "--no-renames", "--ignore-submodules=none", "-z", f"-u{which}")
     paths = [entry[3:].rstrip("/") for entry in git(*status).split("\0")[:-1]]
-    if (paths or ahead) and re.search(r"filter=(?!lfs([ \t\r\n]|$))", _attributes(git, tree, head, paths)):
+    touched = paths + ahead
+    if touched and re.search(r"filter=(?!lfs([ \t\r\n]|$))", _attributes(git, tree, head, touched)):
         raise Refusal("all, as the repository names a git filter other than Git LFS: only a push saves it")
     sizes = {path: os.lstat(tree / path).st_size for path in paths if os.path.lexists(tree / path)}
     out = {path: "over 5 MB: commit, ignore or remove it" for path in sizes if sizes[path] > MOST}
@@ -145,11 +146,12 @@ def _add(git: Callable[..., str], tree: Path, head: str, ahead: bool) -> list[tu
 def _attributes(git: Callable[..., str], tree: Path, head: str, paths: list[str]) -> str:
     """The `filter=` lines, or all, of each file git takes `paths`' attributes from; a missing one refuses."""
     at = git("config", "--get", "attr.tree", ok=(0, 1)).split()
+    at += os.environ.get("GIT_ATTR_SOURCE", "").split()
     look, of = ("grep", "--no-color", "-haFe", "filter="), ("--", ":(icase,glob)**/.gitattributes")
     said = [git(*look, *where, *of, ok=(0, 1), quiet=True) for where in (["--cached"], [head, *at])]
     asked = ("var GIT_ATTR_GLOBAL", "var GIT_ATTR_SYSTEM", "rev-parse --git-path info/attributes")
     files = {*(git(*each.split()) for each in asked)}
-    files |= {str(up / ".gitattributes") for path in paths for up in Path(path).parents}
+    files |= {str(up / ".gitattributes") for path in paths for up in Path(path, "_").parents}
     return "\n".join(said + [(tree / f).read_text(errors="replace") for f in files if (tree / f).is_file()])
 
 

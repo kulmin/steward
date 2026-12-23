@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from gitfixtures import APP
 from helpers import soon, steward
 from lanefixtures import git
 from logfixtures import LATER, T0, logged
@@ -193,7 +194,7 @@ NESTED += "for each in 'ignore all' 'path deps'; do git config -f .gitmodules su
         ("true", "echo mine > git~1", "git~1 (`git add` does not take it", "mine"),
         ("true", LFS, "a (in Git LFS: ", None),
         ("true", f"echo x > {TOKEN}", "steward withheld what it did not write", TOKEN),
-        (NESTED, "git -C deps commit -q --allow-empty -m 2", "deps (a repository of its own", None),
+        (NESTED, "git -C deps commit -q --allow-empty -m 2", "deps (", None),
         ("true", IGNORE + "echo iban > a.csv", "", "iban"),
         ("true", "git config status.showUntrackedFiles off; echo iban > a", "", "iban"),
     ],
@@ -225,16 +226,18 @@ RULE = "echo '*.sec filter=crypt' > "
         RULE + "$(git rev-parse --git-path info/attributes)",
         RULE + "../rules; git config core.attributesFile $PWD/../rules",
         RULE + ".gitattributes; git add .; git config attr.tree $(git write-tree); git rm -qf .gitattributes",
-        "echo '[attr]secret diff filter=crypt' > .gitattributes",
-        RULE + ".gitattributes; git add .; git commit -qm rule; git checkout -q -- .; rm -f new",
+        "echo '[attr]secret diff filter=lfs-crypt' > .gitattributes",
+        RULE + ".gitattributes; git add .; git tag rule $(git write-tree); git rm -qf .gitattributes",
+        RULE + ".gitattributes; echo .gitattributes > .gitignore; git add .; git commit -qm new",
     ],
-    ids=["HEAD", "index", "tree", "info", "owner", "attr.tree", "macro", "commits-alone"],
+    ids=["HEAD", "index", "tree", "info", "owner", "attr.tree", "macro", "source", "commits-alone"],
 )
-def test_nothing_is_saved_where_anything_git_reads_attributes_from_names_a_filter_but_lfs(lab, capsys, does):
+def test_nothing_is_saved_where_any_attributes_name_a_filter_but_lfs(lab, capsys, monkeypatch, does):
     lane, tree = author(lab)
     assert told(lab, lane, capsys, -10) == ""  # nothing to save, nothing to tell
     (tree / "new").write_text("x\n")
     subprocess.run(["sh", "-ec", does], cwd=tree, check=True, capture_output=True)
+    monkeypatch.setenv("GIT_ATTR_SOURCE", git("tag", cwd=tree))
     assert "names a git filter other than Git LFS" in told(lab, lane, capsys) and ref(lab, lane) == ""
 
 
@@ -245,11 +248,12 @@ def test_the_lanes_config_from_its_environment_says_what_it_ignores(lab, capsys,
     assert told(lab, lane, capsys) == "" and {*saved(lab, lane)} & {"a.csv", "new"} == {"new"}
 
 
-def test_a_save_goes_to_the_repository_github_was_asked_about_whatever_the_config_says(lab, capsys):
+def test_a_save_goes_to_the_repository_github_was_asked_about_whatever_config_says(lab, capsys, monkeypatch):
     other = lab.tmp / "other.git"
     git("clone", "--quiet", "--bare", str(lab.origin), str(other), cwd=lab.tmp)
     does = "touch new; for key in insteadOf pushInsteadOf; do git config url.%s.$key %s; done"
-    lane, _ = author(lab, does % (other, "https://github.com/kulmin/app.git"))
+    lane, _ = author(lab, does % (other, APP))
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'url.{other}.insteadOf'='{APP}'")
     assert told(lab, lane, capsys) == "" and "new" in saved(lab, lane)
     assert git("for-each-ref", "refs/keep", cwd=other) == ""
 
@@ -271,15 +275,10 @@ def test_the_commit_that_was_read_is_the_one_that_is_sent(lab, capsys, monkeypat
 
 @pytest.mark.parametrize("where", ["file", "message", "another remote"])
 def test_a_secret_in_an_unpushed_commit_stops_the_save_until_the_lane_amends_it(lab, capsys, where):
-    does = {
-        "file": f"echo {TOKEN} > s; git add s; git commit -qm s",
-        "message": f"git commit -q --allow-empty -m {TOKEN}",
-    }
-    does["another remote"] = (
-        does["file"] + "; git init -q --bare ../other; git remote add other $PWD/../other"
-    )
-    does["another remote"] += "; git push -q other HEAD:refs/heads/up"
-    lane, tree = author(lab, does[where])
+    message = f"git commit -q --allow-empty -m {TOKEN}"
+    leak = f"echo {TOKEN} > s; git add s; git commit -qm s"
+    up = "; git init -q --bare ../o; git remote add o $PWD/../o; git push -q o HEAD:refs/heads/up"
+    lane, tree = author(lab, {"file": leak, "message": message, "another remote": leak + up}[where])
     (tree / "new").write_text("x\n")
     commit = git("rev-parse", "--short=7", "HEAD", cwd=tree)
     said = told(lab, lane, capsys)

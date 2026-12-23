@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import abc
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -40,6 +40,19 @@ TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
 # the owner's here, and the plain lanes they start run on it (`lane_env`).
 OWNER_CODEX_HOME = "STEWARD_OWNER_CODEX_HOME"
 CHECKOUT = Path(__file__).resolve().parent.parent
+
+
+class Work(NamedTuple):
+    """The last a lane's agent shows of its work (`DispatchBackend.work`)."""
+
+    at: float  # the epoch second of its last step, or since when it waits
+    waits: str | None = None  # the background run of its own it waits for, which wakes it
+
+
+def written(paths: Iterable[Path]) -> Work | None:
+    """The last write to any of an agent's own files, as its last step; None for no file."""
+    times = [path.stat().st_mtime for path in paths]
+    return Work(max(times)) if times else None
 
 
 class DispatchBackend(abc.ABC):
@@ -117,6 +130,10 @@ class DispatchBackend(abc.ABC):
         """While the lane's agent waits on an input prompt, when that wait began, as the backend stamps it
         (None when it stamps none), and what its terminal shows (`Written`); False while it waits on none;
         None where the backend cannot tell."""
+
+    @abc.abstractmethod
+    def work(self, lane: str) -> Work | None:
+        """What the lane's agent last did, by its own files or Orca; None where the backend cannot tell."""
 
     @abc.abstractmethod
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:

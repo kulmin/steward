@@ -287,7 +287,7 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
 
     monkeypatch.setattr(inbox.orca, "call", terminal_show)
     backend = OrcaBackend(project, os.environ)
-    backend.alive = lambda lane: True
+    backend.alive, backend.work = lambda lane: True, lambda lane: None
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
     for step in steps.split():
         if step == "restart":  # a new watcher process: none of the last one's memory
@@ -371,7 +371,7 @@ def test_a_message_an_orca_lane_leaves_unread_for_as_long_as_a_stall_is_said_onc
     def backend(name):
         if name == "orca":  # made once the tick read the lanes
             report(project, "lane_settled", "lane.done", {"outcome": "succeeded", "body": "b"})
-        reads = dict.fromkeys(("prompt", "unsent"), lambda lane: None)
+        reads = dict.fromkeys(("prompt", "unsent", "work"), lambda lane: None)
         return types.SimpleNamespace(name=name, alive=lambda lane: True, **reads)
 
     made = {name: lambda *_, name=name: backend(name) for name in ("orca", "plain")}

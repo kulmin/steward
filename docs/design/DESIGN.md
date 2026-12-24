@@ -730,9 +730,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   stopped (`lane.stopped`, with why), so neither `lane send`, a relaunch nor `watch lanes` ever runs or
   judges it again beside the new lane, and its expectations are closed, as `lane retire` closes them. The new lane then checks the branch out at that tip, once it is the
   PR's branch and holds all of `origin`'s, and records `resumed_by` on the stopped lane's launch record once
-  its agent started. No lane starts on a branch that another lane of this host is on, neither retired nor
-  resumed, even while no worktree holds it, as in a rebase: looked up under the lock each start's launch
-  record is written under, so of two starts at once one refuses, naming the other's lane. From then on the
+  its agent started. No lane starts on the branch of another lane of this host that took work over and is
+  neither retired nor resumed, while that one's git directory is there or not made yet: it may have
+  started off its branch, as in a rebase, where git keeps no second lane off it; every other lane starts on
+  its branch, and there git does. This is looked up under the lock each start's launch record is written
+  under, so of two resumes at once one refuses, naming the other's lane. From then on the
   stopped lane's work is what neither a remote nor its branch, which the new
   lane holds, has, so a plain `lane retire` of it removes its worktree once its commits are on the branch,
   and `watch lanes` no longer counts them as its own. The branch is the one on `origin` whose tip is
@@ -2494,7 +2496,6 @@ and never repeats an unchanged state:
     - A lane retired on this host is resumed too, while it has a ref. One with no launch record here, as
       another machine's, is not: the refusal names the two git commands above, by which a new lane takes its
       work back once its agent is stopped.
-    - A worktree that is there without its `.git`, an empty folder too, is refused, with what to do.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life or work for
   25 minutes, `LONG` once for one that works without a word, or waits for one run of its own, for 90 minutes
   (both below), `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch

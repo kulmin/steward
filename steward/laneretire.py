@@ -60,6 +60,7 @@ def hand_over(
         raise Refused(
             f"{lanerecord.LEGACY.format(lane=lane)}; have a new lane take back what it saved on GitHub: `git "
             f"fetch origin refs/keep/{lane} && git switch -C <branch> FETCH_HEAD`, then `git reset -N HEAD^`"
+            "; if it was in a rebase, `FETCH_HEAD^2` is its branch's tip"
         )
     backend = laneaction.owner_backend(root, lane, environ)
     with lanelock.locked(root, lane):  # as `lane retire`, so neither acts on a tree the other changes
@@ -125,9 +126,6 @@ def _detached(source: Path, lane: str, launch: dict, repo: config.Repo, url: str
     # directory as its tree (#314).
     if not worktree.is_dir():
         raise Refusal(f"lane {lane} has no worktree whose commits a lane could take over")
-    if not os.path.lexists(worktree / ".git"):
-        lost = f"lane {lane}'s worktree {worktree} has no .git, so no resume can read it: keep what you need "
-        raise Refusal(f"{lost}of it, delete it, and resume the lane again from what it saved on GitHub")
     slug = launch.get("slug") or repo.slug
     subs = submodules.checked_out(source, lane, launch, slug)  # as `lane retire`
     # as `lanework.work`, and all work in a submodule, whose commits a resume carries neither

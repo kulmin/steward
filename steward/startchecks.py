@@ -89,10 +89,12 @@ def room(
 
 def unshared(root: Path, repo: str, branch: str | None, resumed: str | None) -> None:
     """Refuse a start on `branch`, under the lock of `room`, while a lane of this host's but `resumed`, which
-    it resumes, is on it: git keeps a second one off only while a worktree has it as its HEAD."""
+    it resumes, took work over there and is not gone: it may be off the branch, where git keeps none off."""
     for lane, launch in lanerecord.records(root).items():
         past = launch.get("retired") or launch.get("resumed_by") or lane == resumed
-        if branch and not past and (launch.get("repo"), launch.get("branch")) == (repo, branch):
+        gone = launch.get("gitdir") and not Path(launch["gitdir"]).is_dir()  # none yet: it is starting
+        on = launch.get("took") and (launch.get("repo"), launch.get("branch")) == (repo, branch)
+        if on and not past and not gone:
             refusal = Marked((f"lane {lane} is on this branch: steer or resume it, or retire it first",))
             raise Refusal(*refusal.marked("The branch", Written(branch)))
 

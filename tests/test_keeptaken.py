@@ -146,7 +146,6 @@ def test_a_raw_file_under_an_lfs_rule_stops_no_resume(lab, capsys):
     [
         ("nothing saved", "has no worktree here and no saved work on GitHub to take over"),
         ("pushed since", "has commits that the resumed lane's tip lacks"),
-        ("no .git", "has no .git, so no resume can read it: keep what you need of it, delete it, and resume"),
         (
             "another machine's",
             "`git fetch origin refs/keep/{lane} && git switch -C <branch> FETCH_HEAD`, then `",
@@ -163,10 +162,7 @@ def test_a_resume_refuses_what_it_cannot_take_over_whole(lab, capsys, does, says
             f"git commit -q --allow-empty -m since; git push -q origin {branch}; git reset -q --hard HEAD~1"
         )
         subprocess.run(["sh", "-ec", push], cwd=tree, check=True, capture_output=True)
-    if does == "no .git":
-        (tree / ".git").unlink()
-    else:
-        lost(lab, lane, tree, True)
+    lost(lab, lane, tree, True)
     if does == "another machine's":
         lanerecord.record_path(lab.root, lane).unlink()
     refused = lab.start("--kind", "author", "--issue", "3", "--resume", lane)
@@ -200,16 +196,20 @@ def test_saved_work_outlives_a_start_cut_off_before_it_filled_the_tree(lab, caps
     assert (tree / "draft").read_text() == "draft\n"
 
 
-def test_no_second_lane_starts_on_the_branch_of_one_resumed_off_its_tip(lab, capsys):
-    # Its worktree holds the branch nowhere, so git would let a second one have it.
+def test_only_a_lane_that_took_work_over_and_is_there_keeps_a_second_one_off_its_branch(lab, capsys):
+    # Both worktrees are off the branch's tip, so git would let another lane have the branch.
     did = COMMITS + "git push -q origin HEAD; git checkout -q --detach HEAD~1; echo new > new"
     first, tree = author(lab, did, "--pr", "7")
     git("update-ref", "refs/pull/7/head", "refs/heads/feature", cwd=lab.origin)
     told(lab, first, capsys)
+    beside, _ = author(lab, "true", "--pr", "7")
+    assert steward("lane", "retire", beside, cwd=lab.root).returncode == 0
     lost(lab, first, tree, False)
-    second, _ = author(lab, "true", "--pr", "7", "--resume", first)
+    second, tree = author(lab, "true", "--pr", "7", "--resume", first)
     says = f"lane {second} is on this branch"
     for more in ((), ("--resume", first)):
         refused = lab.start("--kind", "author", "--pr", "7", *more)
         assert refused.returncode == 1 and says in refused.stderr, refused.stderr
         lanerecord.update_record(lab.root, first, resumed_by=None)  # as until the second one's agent runs
+    lost(lab, second, tree, True)
+    author(lab, "true", "--pr", "7")

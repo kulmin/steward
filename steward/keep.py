@@ -92,11 +92,9 @@ def taken(root: Path, source: Path, url: str, gone: str, launch: dict) -> dispat
     told += f"at {when}: its commits and, as uncommitted changes, none of them staged, the rest"
     if head != tip:
         told += f". HEAD was off the branch's tip, {tip}, as in a rebase, a bisect or before a later commit: "
-        told += (
-            f"yours is detached at {head}, as it was. Git no longer knows of a rebase (no `--continue`) or "
-        )
-        told += "a conflict, which only the markers in a file show: put the branch's commits that HEAD lacks "
-        told += "onto HEAD yourself, or drop HEAD's and go back to the branch"
+        told += f"yours is detached at {head}, as it was. Git no longer knows of a rebase (no `--continue`) "
+        told += "or a conflict, which only the markers in a file show: put the branch's commits that HEAD "
+        told += "lacks onto HEAD yourself, or drop HEAD's and go back to the branch"
     if text := last(lanes.history(root, lane), "text"):
         told += f". Its last save said: {log.shown(log.recordable(Written(text)))}"
     return dispatch.Adopted(launch, tip, saved, told)

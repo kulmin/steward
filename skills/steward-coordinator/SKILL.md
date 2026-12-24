@@ -94,6 +94,9 @@ Every wake runs the same steps, in one turn:
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
      (`steward lane show <lane>`), then steer, restart or retire it. Where project.toml sets `save_work`,
      `UNPUSHED` says why the work is not on GitHub: have the lane clear that, or push unless it is a secret.
+     There a `DEAD` lane whose worktree is gone, as on a machine that came back without it, goes on from its
+     last save: `steward lane start --kind author --pr <N> --resume <lane> --spec brief.md`, or with
+     `--issue <N>` where it has no PR.
    - `LONG` from `watch lanes`: a lane at work without a word for 90 minutes: leave it, unless its task should
      not take that long. One that waits for the run the line names never gets a `STALL`: check that run.
    - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head (gate it), a review

@@ -14,7 +14,7 @@ from plainfixtures import AS_STEP, STEP, worktree_of
 from systemfixtures import needs
 from wording import GITHUB_TOKEN, WITHHELD
 
-from steward import config, gitfetch, lanerecord, log, refusals, startchecks
+from steward import config, dispatch, gitfetch, lanerecord, log, refusals, startchecks
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -136,7 +136,7 @@ def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, rea
         ),
         pytest.param(
             "resumed-tip",
-            "origin's branch of PR #9 has commits that the resumed lane's tip lacks. The branch: {step}. "
+            "origin's branch has commits that the resumed lane's tip lacks. The branch: {step}. "
             "The tip: {main}",
             id="resumed-tip",
         ),
@@ -183,8 +183,8 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
         "several-heads": functools.partial(gitfetch.pr_branch, lab.source, url, 9),
         "held": functools.partial(gitfetch._local, lab.source, STEP, STEP, main),
         "unpushed": functools.partial(gitfetch._local, lab.source, STEP, STEP, main),
-        "resumed-branch": functools.partial(resumed, adopt=("feature", main)),
-        "resumed-tip": functools.partial(resumed, adopt=(STEP, main)),
+        "resumed-branch": functools.partial(resumed, adopt=dispatch.Adopted({"branch": "feature"}, main)),
+        "resumed-tip": functools.partial(resumed, adopt=dispatch.Adopted({"branch": STEP}, main)),
         "not-a-lane-branch": functools.partial(checked, None, pr=None, branch=f"steward/{STEP}"),
         "not-utf8": functools.partial(checked, base=f"{STEP}\udcff"),
         "as-given": functools.partial(checked, base="@{-1}"),

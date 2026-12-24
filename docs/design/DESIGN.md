@@ -717,8 +717,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   accept) checks out that PR's head branch, so it pushes to the same PR
   without forcing (a kept worktree that still holds the branch makes the start refuse, naming that
   worktree). `--resume <lane>` resumes a fix round whose author stopped with unpushed commits (a paused
-  round): under that lane's lock, and from this host's launch record of it (never a local branch alone), it
-  refuses a lane whose start has not launched its agent (that start launches under the same lock, so it
+  round), or, with `--issue`, a lane that had no PR yet; one whose worktree is gone goes on from what it saved
+  on GitHub (`save_work`, below); else, under that lane's lock, and from this host's launch record of it
+  (never a local branch alone), it refuses a lane whose start has not launched its agent (that start launches under the same lock, so it
   never launches after this) or whose git directory on record is gone or no directory, stops the lane's agent as `lane retire` does (`--agent-stopped` when nothing
   on record names it), refuses a tree a lane made a link on the way to, before any git runs there, by the
   walk `lane retire` makes (below; `git status` would write the index and the checkout the tree and HEAD
@@ -729,7 +730,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   stopped (`lane.stopped`, with why), so neither `lane send`, a relaunch nor `watch lanes` ever runs or
   judges it again beside the new lane, and its expectations are closed, as `lane retire` closes them. The new lane then checks the branch out at that tip, once it is the
   PR's branch and holds all of `origin`'s, and records `resumed_by` on the stopped lane's launch record once
-  its agent started. From then on that lane's work is what neither a remote nor its branch, which the new
+  its agent started. No lane starts on the branch of another lane of this host that took work over and is
+  neither retired nor resumed, while that one's git directory is there or not made yet: it may have
+  started off its branch, as in a rebase, where git keeps no second lane off it; every other lane starts on
+  its branch, and there git does. This is looked up under the lock each start's launch record is written
+  under, so of two resumes at once one refuses, naming the other's lane. From then on the
+  stopped lane's work is what neither a remote nor its branch, which the new
   lane holds, has, so a plain `lane retire` of it removes its worktree once its commits are on the branch,
   and `watch lanes` no longer counts them as its own. The branch is the one on `origin` whose tip is
   `refs/pull/N/head` (steward reads no GitHub API for it, and `ls-remote` fetches nothing); once the start has
@@ -2407,9 +2413,11 @@ and never repeats an unchanged state:
   sees it. It holds one commit on the lane's HEAD with all that is uncommitted, and a clone takes it back with
 
       git fetch origin refs/keep/<lane> && git switch -C <branch> FETCH_HEAD
-      git reset HEAD^
+      git reset -N HEAD^
 
-  after which HEAD is the lane's and the rest is uncommitted again, what was staged too.
+  after which HEAD is the lane's and the rest is uncommitted again, what was staged too. In a rebase the
+  branch's own tip is the saved commit's second parent (`git rev-parse FETCH_HEAD^2` before the reset). Of a
+  lane that took another's work over and saved nothing itself, the ref is that other lane's.
   - The lane's own process saves, in its own sandbox: what its own `git add -A` takes, by its own config, from
     the `GIT_CONFIG_*` of its environment too, and ignore rules, on a copy of its index, with new objects in a
     scratch store. Its tree, index, branch and stash stay as they are, no hook runs, and
@@ -2448,19 +2456,46 @@ and never repeats an unchanged state:
   - A save that was killed is tried again at the next report, and leaves a scratch directory of about 20 MB at
     most in TMPDIR. Where TMPDIR lies in the lane's tree nothing is saved, as the next save would send that.
   - `lane retire` deletes the ref, whether or not a save is on record, once it found that `origin` holds every
-    commit of the lane's HEAD and its branch, no saved work counted, and that the tree held nothing else. Else
-    the ref stays: for a lane another one resumed, whose commits only the clone's branch may hold; for a tree
-    lost before its retire; and when that push fails or a retire is cut off before it. `git ls-remote origin
-    'refs/keep/*'` lists them, and `git push origin --delete refs/keep/<lane>` deletes one. Delete them all
+    commit of the lane's HEAD and its branch, no saved work counted, and that the tree held nothing else; and
+    with it the refs of the lanes whose work the lane took over (`took` on its launch record). Else the ref
+    stays: for a lane another one resumed, until that one's retire; for a tree lost before its retire; for a
+    lane whose start launched no agent, as it may have been cut off before the work was in the tree; and when
+    that push fails or a retire is cut off before it. `git ls-remote origin 'refs/keep/*'` lists them, and `git push origin --delete refs/keep/<lane>` deletes one. Delete them all
     before the repository is made public or `save_work` is given up, though GitHub may still serve a commit by
     its id.
   - Not covered: a secret steward does not recognise, such as a password, or a token in a UTF-16 file. Where a
     `.gitattributes` is in conflict, or a commit of the lane removed its rule, git names no filter for a file
-    the rule was for, and the file is saved as it is. Neither saved nor told: work in the stash, on another
+    the rule was for, and the file is saved as it is; nor for a file whose rule stands in an attributes file
+    the lane may not read. Neither saved nor told: work in the stash, on another
     branch, or only staged and since changed; a file marked assume-unchanged or skip-worktree; a directory git
     cannot list, and a rule in it; files in a submodule's folder that holds no repository; once committed, the
     content of a file in Git LFS, and the commits of a repository inside the tree. The ref holds the last save
     alone, so files deleted before it are gone there too.
+  - `steward lane start --kind author --resume <lane>`, with `--pr <N>` or, without a PR, `--issue <N>`, goes
+    on from the ref once the lane's worktree is gone (`keep.taken`). One that is there is resumed as it is
+    (§2), and GitHub is not asked. With no worktree and no ref the start refuses, and so it does while
+    `origin`'s branch has commits the taken ones lack.
+    - The new lane works on the old one's branch, which holds the lane's commits and never the save's own.
+      What the save holds beyond the lane's HEAD lies in the new worktree, uncommitted: changes, deletions,
+      modes and new files. No content is staged, but git knows of each new file (`git reset -N`), so `git
+      status` shows one that an ignore rule matches too. A file committed as it is under a Git LFS rule shows
+      as changed though nobody touched it, as in any new checkout where git-lfs is set up, and may hold its
+      pointer; its content is in HEAD.
+    - Without a PR it keeps the base the old lane started from, unless `--base` names another.
+    - The branch is at its tip as saved, or as the clone has it when the lane committed after its last save.
+      Where the saved HEAD was another commit, as in a rebase or a bisect, the new worktree is detached there,
+      as the old one was. The rebase or bisect itself is not brought back.
+    - The brief says that the work was taken back, from which save, at which commits HEAD and the branch are
+      when they differ, and what the lane's last save said was not saved.
+    - The old lane's ref stays until the lane that took it retires with nothing left. That lane saves at its
+      first report even when GitHub has all it has, so a resume of it takes nothing older; one that dies
+      before its first save leaves only what it took, so a resume of it takes that again.
+    - The clone's record of the lost worktree lets go of the branch: a rebase there is ended (`git rebase
+      --quit`), a bisect's log deleted, its HEAD detached; its index and commits stay for that lane's retire
+      to judge.
+    - A lane retired on this host is resumed too, while it has a ref. One with no launch record here, as
+      another machine's, is not: the refusal names the two git commands above, by which a new lane takes its
+      work back once its agent is stopped.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life or work for
   25 minutes, `LONG` once for one that works without a word, or waits for one run of its own, for 90 minutes
   (both below), `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch

@@ -70,9 +70,7 @@ def start(
     """`lane start`; or, `redispatched`, the lane `lane redispatch` starts in place of a parked one, which it
     records on that lane; or, `hosted`, one for the machine that holds the lease, which names it."""
     checked = startchecks.checked(root, args, environ, redispatched, hosted)
-    adopt = (
-        None  # the branch and tip of a resumed lane, from its worktree's detach on (`laneretire.hand_over`)
-    )
+    adopt = None  # what a resume takes over, from its lane's worktree's detach on (`laneretire.hand_over`)
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = hosted.lane if hosted else lanes.new_id(environ)
@@ -122,8 +120,9 @@ def start(
             if not record.get("launched"):
                 then = f": once the cause is put right{f' and lane {lane} is retired' if left else ''}, run "
                 then += f"`steward lane start --resume {checked.resumed}` again"
-            stopped = f"; lane {checked.resumed} is stopped, its commits on branch "
-            step = (stopped, Written(adopt[0]), f" at {adopt[1]}{then}")
+            its = "its saved work on GitHub, for" if adopt.saved else "its commits on"
+            stopped = f"; lane {checked.resumed} is stopped, {its} branch "
+            step = (stopped, Written(adopt.launch["branch"]), f" at {adopt.tip}{then}")
         if left:  # not retired: `lane retire` retires it once what is left is gone
             step += (f"; left for `steward lane retire {lane}`: ", *laneaction.joined(left))
         parts = startchecks.denied(checked.source, error, step)
@@ -152,6 +151,7 @@ def start(
                     root, checked.resumed, checked.repo, checked.url, args.agent_stopped, environ
                 ) as adopt:
                     pass  # `adopt` is set before the hand-over's end, which may fail too
+                branch = checked.pr or adopt.launch["branch"]
             target = gitfetch.resolve_target(
                 checked.source,
                 checked.repo,
@@ -169,9 +169,12 @@ def start(
             with startchecks.room(root, checked.project, environ, checked.resumed) as full:
                 if full:
                     raise Refusal(full)
+                startchecks.unshared(root, checked.repo.name, target.branch, checked.resumed)
                 try:
-                    checkout = {"branch": target.branch, "checked_out": target.sha}
+                    checkout = {"branch": target.branch, "base": target.base, "checked_out": target.sha}
                     began = clock.millis(clock.now(environ))
+                    # Whose saved work the retire of this lane deletes with its own
+                    checkout |= {"took": [checked.resumed, *adopt.launch.get("took", [])]} if adopt else {}
                     lanerecord.write_record(root, lane, launch | checkout | {"began": began})
                 except OSError as error:
                     raise Refusal(
@@ -239,6 +242,7 @@ def start(
                 issue=args.issue,
                 pr=args.pr,
                 sandboxed=checked.backend.name == "plain" and checked.agent == "codex",
+                taken=adopt.told if adopt else "",
             )
             # A redispatched lane's brief is the parked one's after one redispatch preamble, and its
             # lane.started records that brief alone, so a lane parked again gets one preamble too

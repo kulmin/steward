@@ -1,69 +1,35 @@
 """What a lane has not pushed, saved by the lane as it reports (`keep`): a row for each promise DESIGN makes.
 `origin` is the lab's bare repository, and what GitHub calls it a fake `gh` says."""
 
-import datetime
 import errno
 import fcntl
 import os
 import re
 import shutil
-import stat
 import subprocess
 import threading
 from pathlib import Path
 from unittest.mock import Mock
 
+import keepfixtures
 import pytest
 from gitfixtures import APP
 from helpers import soon, steward
+from keepfixtures import at, author, files, ref, told, work
 from lanefixtures import git
-from logfixtures import LATER, T0, logged
+from logfixtures import logged
 from systemfixtures import write_script
 
-from steward import keep, lanerecord, lanes, lanewatch
+from steward import keep, lanerecord, lanewatch
+
+# The fixture of the tests of saved work
+lab = keepfixtures.lab
 
 TOKEN = "ghp_" + "a1B2" * 9
 LEAK = f"echo {TOKEN} > s; git add s; git commit -qm s"
 REMOVED = LEAK + "; git rm -q s; git commit -qm t; "
 DESIGN = Path(__file__).parents[1] / "docs" / "design" / "DESIGN.md"
 BEAT = ("steward", "lane", "heartbeat", "--phase", "testing")
-
-
-@pytest.fixture
-def lab(plain, monkeypatch):
-    """A project that saves work, in a repository GitHub calls private, its lanes' commits an hour old."""
-    for name in ("STEWARD_CLOCK", "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
-        monkeypatch.setenv(name, T0)
-    write_script(plain.bin / "gh", "echo private")
-    config = plain.root / "project.toml"
-    config.write_text(config.read_text().replace("[lanes]\n", "[lanes]\nsave_work = true\n"))
-    return plain
-
-
-def author(lab, did="true", *args):
-    """A lane that did `did` and still runs, and its tree."""
-    append = lanes.append
-    with pytest.MonkeyPatch.context() as patch:
-        ended = ("lane.done", "lane.exited")
-        patch.setattr(lanes, "append", lambda *a, **how: a[2] in ended or append(*a, **how))
-        lane = lab.worked("--kind", "author", *args, did=did)
-    return lane, Path(lanerecord.record(lab.root, lane)["worktree"])
-
-
-def at(minutes):
-    """The clock `minutes` after an hour from the lane's start."""
-    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]) + datetime.timedelta(minutes=minutes)
-    return {"STEWARD_CLOCK": now.isoformat()}
-
-
-def told(lab, lane, capsys, minutes=0, kind="lane.heartbeat"):
-    """What the lane is told by the save of a report at that clock."""
-    keep.save(lab.root, {**os.environ, **at(minutes)}, lane, kind)
-    return capsys.readouterr().err
-
-
-def ref(lab, lane):
-    return git("for-each-ref", "--format=%(objectname)", f"refs/keep/{lane}", cwd=lab.origin)
 
 
 def saved(lab, lane):
@@ -75,28 +41,6 @@ def saved(lab, lane):
 def everything(lab):
     """What each object `origin` has holds."""
     return subprocess.check_output(["git", "cat-file", "--batch-all-objects", "--batch"], cwd=lab.origin)
-
-
-def files(top):
-    """Every file, link and directory below `top`: its mode and its bytes."""
-    found = {}
-    for where, names, entries in os.walk(top):
-        for name in [*names, *entries]:
-            path = os.path.join(where, name)
-            mode = os.lstat(path).st_mode
-            link, below = os.path.islink(path), os.path.isdir(path)
-            held = os.readlink(path) if link else None if below else Path(path).read_bytes()
-            found[os.path.relpath(path, top)] = (mode, held)
-    return found
-
-
-def work(tree):
-    """The files of `tree` as git keeps them: each one's kind, whether it is executable, and its bytes."""
-    return {
-        name: (stat.S_IFMT(mode), bool(mode & 0o100), held)
-        for name, (mode, held) in files(tree).items()
-        if name.split("/")[0] != ".git"
-    }
 
 
 def test_unpushed_work_is_taken_back_whole_and_the_tree_and_repository_stay_as_they_are(lab, capsys):
@@ -181,6 +125,8 @@ def test_nothing_is_sent_unless_the_project_asks_and_github_calls_the_repository
     assert ref(lab, lane) == ""
 
 
+UNREADABLE = "mkdir -p no/in; echo no > .gitignore; touch no/.gitattributes no/in/.gitattributes; "
+UNREADABLE += "chmod 0 no/.gitattributes; chmod 444 no/in"  # a file, and a folder one may list, not enter
 IGNORE = "echo '*.csv' > .git-no; git config core.excludesFile $PWD/.git-no; "
 LFS = "echo 'a filter=lfs' > .gitattributes; echo 'version https://git-lfs.github.com/spec/v1' > a"
 NESTED = "git init -q deps; git -C deps commit -q --allow-empty -m 1; git add deps; git commit -qm 1; "
@@ -199,7 +145,7 @@ NESTED += "for each in 'ignore all' 'path deps'; do git config -f .gitmodules su
         (NESTED, "git -C deps commit -q --allow-empty -m 2", "deps (", None),
         ("true", IGNORE + "echo iban > a.csv", "", "iban"),
         ("true", "git config status.showUntrackedFiles off; echo iban > a", "", "iban"),
-        ("true", "mkdir no; echo no > .gitignore; umask 777; touch no/.gitattributes", "", None),
+        ("true", UNREADABLE, "", None),
     ],
     ids=[
         *("secret", "large", "nested", "refused-by-git", "lfs", "secret-name", "submodule-not-shown"),

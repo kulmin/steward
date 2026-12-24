@@ -195,6 +195,16 @@ class Target(NamedTuple):
     mode: str  # "detached" (PR_READERS), "pr-branch" (a fix round, or a parked lane's branch) or "new-branch"
     url: str  # origin's (`gitfetch.origin_url`), whence the checkout fetches what a partial clone lacks
     local: str | None = None  # the existing branch's tip as checked, which the fast-forward must still find
+    saved: str | None = None  # the commit of saved work (`keep.taken`), laid over the HEAD it was saved on
+
+
+class Adopted(NamedTuple):
+    """What a resume takes over of a stopped lane (`laneretire.hand_over`), by its launch record."""
+
+    launch: dict
+    tip: str  # its branch's
+    saved: str | None = None  # `Target.saved`, once the lane's worktree is gone
+    told: str = ""  # what the brief says of that
 
 
 def resolved(launch: dict) -> list[Path]:

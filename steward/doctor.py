@@ -137,7 +137,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("secret", *doctorsecrets.secret_tool(config))
         check("secret.keyring", *secretstart.autonomy(config, environ))
         check("secret.agent", *secretclient.agent(config))
-        for status, *detail in doctorsecrets.scan(config.root, launches):
+        for status, *detail in doctorsecrets.scan(config.root):
             check("secret.scan", status, *detail)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))

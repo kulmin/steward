@@ -62,8 +62,10 @@ def isolated_env(tmp_path, monkeypatch):
     orca_bin.mkdir()
     (orca_bin / "orca").symlink_to(tmp_path / "bin" / "orca-ide")
     monkeypatch.setenv("ORCA_CLI_BIN_DIR", str(orca_bin))
-    if sys.platform != "darwin":  # a Mac's `mount`, for a test that fakes one: nothing is mounted
-        monkeypatch.setattr("steward.filesystem.MOUNT", shutil.which("true"))
+    # The list of mounts of the system this host is not, for a test that fakes it: nothing is mounted (#855)
+    mac = sys.platform == "darwin"
+    mounts, empty = ("MOUNTINFO", os.devnull) if mac else ("MOUNT", shutil.which("true"))
+    monkeypatch.setattr(f"steward.filesystem.{mounts}", empty)
     for name in ["PYTHON_COLORS", *MULTIPLEXERS]:  # a test runner's tmux never reaches a test
         monkeypatch.delenv(name, raising=False)
     # No test reaches the owner's session bus or OS keyring (#447): no login for an agent the keyring starts,

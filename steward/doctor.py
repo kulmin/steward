@@ -183,7 +183,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("lane.retire", "WARN", *left)
         for left in doctorlanes.agent_leftovers(config.root, launches, environ):
             check("lane.tmp", "WARN", *left)
-        for left in doctorlanes.unlive_folders(config.root):
+        unlive = doctorlanes.unlive_folders(config.root)
+        for left in (*unlive, *doctorlanes.outside_folders(launches, environ)):
             check("lane.folder", "WARN", *left)
         for left in doctorlanes.left_processes(config.root, launches):
             check("lane.process", "WARN", *left)

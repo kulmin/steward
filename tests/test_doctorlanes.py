@@ -9,7 +9,6 @@ import pytest
 from lanefixtures import git
 
 from steward import (
-    agenttmp,
     dispatch,
     doctor,
     doctorlanes,
@@ -19,6 +18,7 @@ from steward import (
     lanerecord,
     lanes,
     orcatree,
+    process,
 )
 from steward.orcabackend import OrcaBackend
 from steward.plainspawn import _identified
@@ -33,9 +33,8 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     # Doctor names, with the retire that removes it, the agent's temporary directory a retire left: Claude
     # Code's own for a lane retired before #427, whose record names none, and that of a lane stopped once a
     # retire removed its worktree (`removing`), where no work was lost (#427). Never a Codex lane's: it keeps
-    # none. A live lane with none of its own in the root is named by what its start recorded (`tmp_own`): a
-    # steward before #427 started it, or its own, within the bound (`agenttmp.TMP_MOST`, here the test root's
-    # own path), could not be made; never one whose start has not launched its agent yet (`launched`). And a
+    # none. A live lane an older steward started, with no folder of its own on record, is named with what it
+    # uses, on either backend (#842); never one whose start has not launched its agent yet (`launched`). And a
     # retired lane's session's scratchpad, which its transcript still names (#589), never a live lane's, nor
     # a lane with nothing left there, under a link too; and once, why steward could not look them up.
     top = Path(os.environ["CLAUDE_CODE_TMPDIR"], f"claude-{os.getuid()}")
@@ -72,17 +71,14 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
         scratchpads[lane].mkdir(parents=True)
     (tmp_path / "worktrees" / "lane_01M").mkdir(parents=True)
     tmp.mkdir()
-    own = os.path.realpath(agenttmp.own_tmp(project, "lane_01M"))
-    monkeypatch.setattr(agenttmp, "TMP_MOST", len(os.fsencode(own)))
     report = doctor.diagnose(str(project), dict(os.environ), project)
     left = claude["lane_01R"]
     warned = [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"]
     then = "is still there: make it deletable, then run `steward lane retire {}`, which removes it"
     assert warned == [
-        "lane_01L's agent has no temporary directory inside the root, as a steward before #427 started it: "
-        "it uses its default",
-        f"lane_01M's agent has no temporary directory inside the root, as {own} could not be made: it uses "
-        f"its default, {claude['lane_01M']}, which its retire deletes",
+        "lane_01L's agent has no folder of its own, as an older steward started it: it uses its default",
+        "lane_01M's agent has no folder of its own, as an older steward started it: it uses its default, "
+        f"{claude['lane_01M']}, which its retire deletes",
         *(
             f"lane_01R is retired, but its agent's temporary directory {each} {then.format('lane_01R')}"
             for each in (scratchpads["lane_01R"], left)
@@ -101,6 +97,49 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     (warned,) = [check["detail"] for check in report["checks"] if "lane_01R" in check["detail"]]
     assert warned.startswith("lane_01R is retired, but steward could not tell which scratchpads")
     assert warned.endswith(f"It could not look up: {unread}")
+
+
+def test_doctor_names_what_a_retired_lane_left_outside_the_root_by_the_lane_id_in_its_name(
+    project, tmp_path, monkeypatch
+):
+    # #842: a finished lane's folder in ~/.cache or the temporary directory, whatever else its name holds and
+    # in whatever case, with its size and the step. Never one with the id of a lane that is not retired, or
+    # that this host has no record of, one a process works in, any while the processes cannot be listed, nor
+    # through a link. What takes long to count is counted in part.
+    over, stopped, unknown = (f"lane_{digit * 26}" for digit in "012")
+    for lane, more in ((over, {"retired": True}), (stopped, {})):
+        lanerecord.write_record(project, lane, {"backend": "orca", "kind": "author", **more})
+    cache, temporary = Path(os.environ["HOME"], ".cache"), tmp_path / "temporary"
+    monkeypatch.setenv("TMPDIR", str(temporary))
+    named = [cache / over, temporary / f"app-{over.lower()}-db"]
+    busy = temporary / f"{over}-busy"
+    for folder in (*named, busy, cache / stopped, cache / unknown, cache / f"{over}-{stopped}", cache / "go"):
+        folder.mkdir(parents=True)
+        (folder / "dump").write_bytes(b"x" * 5000)
+    (cache / f"{over}-link").symlink_to(cache / "go")
+
+    def warned():
+        checks = doctor.diagnose(str(project), dict(os.environ), project)["checks"]
+        return [check["detail"] for check in checks if check["name"] == "lane.folder"]
+
+    with subprocess.Popen(["sleep", "300"], cwd=busy) as working:
+        try:
+            for seconds, most in ((60, ""), (0, "at least ")):
+                monkeypatch.setattr(doctorlanes, "MEASURED", seconds)
+                said = warned()
+                assert len(said) == len(named), said
+                for folder, line in zip(named, said, strict=True):
+                    size = most + filesystem.disk_use(folder)
+                    assert line.startswith(
+                        f"a folder in {folder.parent} with the id of {over}, retired, takes {size}, "
+                    )
+                    assert "remove it: check that " in line and line.endswith(f". The folder: {folder.name}")
+            monkeypatch.setattr(
+                process, "resident", lambda tops: (_ for _ in ()).throw(process.Unlisted("no"))
+            )
+            assert warned() == []
+        finally:
+            working.kill()
 
 
 def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_what_it_takes(

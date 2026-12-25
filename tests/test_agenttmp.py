@@ -1,6 +1,7 @@
-"""A plain lane's agent's temporary directories (`agenttmp`): inside the root, or the agent's default at a
-root too deep for them, given to every run as its record names them, a link at one refused, and deleted by its
-retire with Claude Code's own directory for the tree and the scratchpads of its sessions alone."""
+"""A lane's own folder and its agent's temporary directories (`agenttmp`): inside the root, or the agent's
+default at a root too deep for them, given to every run as its record names them, a link at one refused, and
+deleted by its retire with Claude Code's own directory for the tree and the scratchpads of its sessions
+alone."""
 
 import contextlib
 import hashlib
@@ -14,7 +15,8 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from helpers import steward
-from plainfixtures import supervise
+from lanefixtures import orca_lab, plain_lab
+from plainfixtures import at_depth, codex_profile, supervise
 
 from steward import agenttmp, doctor, lanerecord, laneremove, lanes, plainrelaunch
 
@@ -25,26 +27,36 @@ lab = plainfixtures.lab
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")  # what an agent's temporary roots come from
 
 
-@pytest.mark.parametrize("lab", ["owner"], indirect=True)
-def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_its_retire_deletes_it_all(
-    lab,
+@pytest.fixture(params=["plain", "orca"])
+def owners_lab(request, project, tmp_path, fake_bin, monkeypatch, made):
+    """The lab on each backend, at a root as deep as the owner's."""
+    made_lab = plain_lab if request.param == "plain" else orca_lab
+    yield from made_lab(at_depth(project, "owner"), tmp_path, fake_bin, monkeypatch, made)
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_lanes_commands_put_their_temporary_files_in_its_own_folder_which_its_retire_deletes_whole(
+    owners_lab, agent
 ):
-    # Nothing of steward's lives outside the root (#427): a plain lane's agent is given a temporary directory
-    # in the root, which its retire deletes, a subtree a test left at mode 000 or 500 too, and never a live
-    # lane's, and `doctor` names neither. At a root as deep as the owner's, the longest socket path found
-    # under one, Claude Code's sandbox's, binds there, and fits macOS's 104 bytes too.
+    # Nothing of steward's lives outside the root (#427): a lane on either backend has a folder of its own in
+    # the root (#842), its agent's temporary directory, which its brief names and its retire deletes, a
+    # subtree a test left at mode 000 or 500 too, and never a live lane's, and `doctor` names neither. At a
+    # root as deep as the owner's, the longest socket path found under one, Claude Code's sandbox's, binds
+    # there, and fits macOS's 104 bytes too.
+    lab = owners_lab
     lab.set_behaviour(
         'mkdir -p "$TMPDIR/sealed/deeper" "$TMPDIR/read-only" && echo x > "$TMPDIR/sealed/deeper/file" && '
         'echo x > "$TMPDIR/read-only/file" && chmod 500 "$TMPDIR/read-only" && '
         'chmod 0 "$TMPDIR/sealed/deeper" "$TMPDIR/sealed" && touch "$TMPDIR/made"; exec sleep 60'
     )
-    live, retiring = lab.started("--kind", "author"), lab.started("--kind", "author")
+    live, retiring = (lab.started("--kind", "author", "--agent", agent) for _ in range(2))
     try:
-        tmp = {lane: Path(*lanerecord.owned(lab.root, lane)["tmp"]) for lane in (live, retiring)}
+        tmp = {lane: Path(lanerecord.owned(lab.root, lane)["tmp"][0]) for lane in (live, retiring)}
         lab.wait(lambda: all((each / "made").exists() for each in tmp.values()), what="the agents' files")
         assert len(set(tmp.values())) == 2 and all(each.is_relative_to(lab.root) for each in tmp.values())
         given = {(call["env"]["CLAUDE_CODE_TMPDIR"], call["env"]["TMPDIR"]) for call in map(lab.call, (1, 2))}
         assert given == {(str(each), str(each)) for each in tmp.values()}
+        assert f"\n- Scratch: {tmp[live]}, " in lab.call(1)["stdin"]
         sandbox = tmp[live] / f"claude-socks-{'f' * 16}.sock"  # the one Claude Code 2.1.316's sandbox binds
         with socket.socket(socket.AF_UNIX) as bound:
             bound.bind(str(sandbox))
@@ -66,27 +78,32 @@ def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_it
 
 
 @pytest.mark.parametrize("lab", ["past the bound"], indirect=True)
-def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_which_doctor_names(lab):
-    # Never a refused start: where the root is too deep for a temporary directory a socket's path under it
-    # fits (`agenttmp.TMP_MOST`), the agent keeps the one it takes from the environment it gets, Claude Code's
-    # own for its tree, which the record names, `doctor` says so, and the retire deletes it (#427).
+def test_at_a_root_too_deep_for_a_sockets_path_a_plain_lanes_agent_keeps_its_default_doctor_names(lab):
+    # Never a refused start: where a socket's path under the lane's own folder would be too long
+    # (`agenttmp.TMP_MOST`), its commands get that folder by name alone, in a Codex sandbox too, and the agent
+    # keeps the one it takes from the environment it gets, Claude Code's own for its tree, which the record
+    # names, `doctor` says so, and the retire deletes both (#427, #842).
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
     tree = os.path.realpath(lanerecord.owned(lab.root, lane)["worktree"])
     top = Path(os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
     tmp = top / re.sub("[^a-zA-Z0-9]", "-", tree)
-    assert lanerecord.owned(lab.root, lane)["tmp"] == [str(tmp)]
-    assert lab.call(1)["env"]["CLAUDE_CODE_TMPDIR"] == os.environ["CLAUDE_CODE_TMPDIR"]
     own = os.path.realpath(agenttmp.own_tmp(lab.root, lane))
-    assert not os.path.lexists(own) and len(os.fsencode(own)) > agenttmp.TMP_MOST
+    assert lanerecord.owned(lab.root, lane)["tmp"] == [own, str(tmp)]
+    assert lab.call(1)["env"]["CLAUDE_CODE_TMPDIR"] == os.environ["CLAUDE_CODE_TMPDIR"]
+    assert os.path.isdir(own) and len(os.fsencode(own)) > agenttmp.TMP_MOST
     report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
     assert [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"] == [
-        f"{lane}'s agent has no temporary directory inside the root, as {own} would be "
+        f"{lane}'s agent keeps its temporary files outside its own folder, as {own} is "
         f"{len(os.fsencode(own))} bytes, past the 58 that leave a socket's path under it room: it uses its "
         f"default, {tmp}, which its retire deletes"
     ]
     (tmp / "session").mkdir(parents=True)
-    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.lexists(tmp)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert not os.path.lexists(tmp) and not os.path.lexists(own)
+    codex = lab.started("--kind", "author", "--agent", "codex")
+    lab.wait_unlocked(codex, "lane.exited")
+    assert codex_profile(lab.call(2)["argv"])[os.path.realpath(agenttmp.own_tmp(lab.root, codex))] == "write"
 
 
 @pytest.mark.parametrize("path", ["lane send", "watch lanes", "its supervisor"])
@@ -114,10 +131,11 @@ def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_na
             bound.bind(str(chromium))
         assert len(os.fsencode(chromium)) == 103
     else:
-        assert len(os.fsencode(own)) == 59 and not os.path.lexists(own)
+        assert len(os.fsencode(own)) == 59
         slug = re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(record["worktree"]))
         given = started
-        tmp = [os.path.join(os.path.realpath(started["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}", slug)]
+        default = os.path.join(os.path.realpath(started["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
+        tmp = [own, os.path.join(default, slug)]
     assert record["tmp"] == tmp
     monkeypatch.delenv("CLAUDE_CODE_TMPDIR")
     monkeypatch.delenv("TMP")
@@ -158,8 +176,8 @@ def test_doctor_words_a_lane_started_before_427_as_such_and_its_first_relaunch_r
     assert lanerecord.owned(lab.root, lane)["tmp"] == [str(tmp)]
     report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
     assert [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"] == [
-        f"{lane}'s agent has no temporary directory inside the root, as a steward before #427 started it: it "
-        f"uses its default, {tmp}, which its retire deletes"
+        f"{lane}'s agent has no folder of its own, as an older steward started it: it uses its default, "
+        f"{tmp}, which its retire deletes"
     ]
 
 

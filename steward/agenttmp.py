@@ -16,10 +16,10 @@ from steward.refusals import Marked, Refusal, Written
 
 # A Claude Code session's id, which names its transcript and its directory under its tree's slug
 CLAUDE_SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-# The most bytes of a plain lane's agent's own temporary directory (`own_tmp`), so the longest socket path
-# found under one fits plaintmux.SOCKET_MOST. The socket makers, each with the bytes it binds past the
-# directory: Chromium's ProcessSingleton (Playwright's and Puppeteer's full Chromium, which aborts on a longer
-# path), `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45; Claude Code 2.1.316's sandbox,
+# The most bytes of a lane's own folder (`own_tmp`) that is its commands' temporary directory, so the longest
+# socket path found under one fits plaintmux.SOCKET_MOST. The socket makers, each with the bytes it binds past
+# the directory: Chromium's ProcessSingleton (Playwright's and Puppeteer's full Chromium, which aborts on a
+# longer path), `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45; Claude Code 2.1.316's sandbox,
 # `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing, `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32. tmux
 # and ssh-agent bind elsewhere (`plaintmux.server`, `~/.ssh/agent/`).
 TMP_MOST = plaintmux.SOCKET_MOST - 45
@@ -30,8 +30,8 @@ def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
     (`tmp`); else Claude Code's own for the tree, by 2.1.316's rule (DESIGN §2, `lane retire`), relative to
     the tree, under each temp root its environment may name, none for Codex, which keeps none, each by its
     backend's rule. A plain lane's agent has the environment its spawn gives it (`plainspawn.spawn`), as
-    `environ` holds it, so its root is the one Claude Code takes. An Orca lane's has the Orca app's, as
-    `worker-start` passes none, which `environ` holds but for what Claude Code's sandbox changed
+    `environ` holds it, so its root is the one Claude Code takes. An Orca lane's has the Orca app's, but
+    for its own folder (`own_env`), which `environ` holds but for what Claude Code's sandbox changed
     (`SANDBOX_RUNTIME`): on macOS, the per-user directory launchd gives every app as `TMPDIR`, by `confstr`,
     which no `TMPDIR` changes; on Linux, under the sandbox, whose `TMPDIR` is its own, each root the agent's
     may be."""
@@ -64,9 +64,16 @@ def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
 
 
 def own_tmp(root: Path, lane: str) -> Path:
-    """The plain lane's agent's own temporary directory, inside the root, short enough at most roots
-    (`TMP_MOST`): `<root>/local/t/` and the lane id's last 8 characters, 40 of its random bits."""
+    """The lane's own folder, inside the root, for what it makes outside its worktree, on either backend
+    (#842): `<root>/local/t/` and the lane id's last 8 characters, 40 of its random bits, so short enough at
+    most roots to be its commands' temporary directory too (`TMP_MOST`)."""
     return safefiles.local_dir(root) / "t" / lane[-8:]
+
+
+def own_env(launch: Mapping) -> dict[str, str]:
+    """What puts the temporary files of the lane's agent and its commands in its own folder (`own_tmp`), by
+    its launch record: nothing where that is too long for a socket's path, or an older steward made none."""
+    return dict.fromkeys(dispatch.TMP_NAMES[:2], launch["tmp"][0]) if launch.get("tmp_own") else {}
 
 
 def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False) -> list[Path]:

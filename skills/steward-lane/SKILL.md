@@ -72,15 +72,15 @@ Each rule carries its reason and, where there is one, the owner's words.
   `ps -o command= -p <pid>` shows it is still that process (Linux and macOS alike); never by pattern
   (`pkill -f`) or by parent: every lane runs the same command lines, and a killed parent PID once ended the
   owner's whole desktop session.
-- **Clean up after yourself.** Once your work is pushed and its results are in your report, delete what you
-  made for it before `lane done`: your scratch and probe files, temporary copies, test runs (a pytest
-  `--basetemp`, build and coverage output) and the processes you started (above); `lane done` says how much
-  that freed. Never delete what holds unsaved work (unpushed commits, uncommitted changes, results not yet
-  reported) or anything that is not yours; never remove a file git tracks with `rm`; write every path you
-  delete out in full, never from a variable (empty, `"$dir"/*` deletes from the root) or a command's output.
-  Your worktree is root's to remove: its retire removes it once your branch is pushed. "do not keep data for
-  the sake of keeping data, clean up after yourself"; one project's `local/` once held 112 GB of finished
-  lanes' scratch.
+- **Clean up after yourself.** What you make outside your worktree goes into your brief's `Scratch` folder,
+  never `~/.cache` or `/tmp`: scripts, copies, test runs, caches. Your retire deletes both, so what must
+  outlive you goes into your report or a place the brief names. Once your work is pushed and reported, remove
+  the rest before `lane done`, which says how much that freed: the containers, networks and volumes you
+  started (your dev stack with its volumes; `docker run` gets `--rm`) and anything you made elsewhere. A copy
+  of a database or of customers' data goes as soon as its check is done. Never delete unsaved work (unpushed
+  commits, uncommitted changes, unreported results), what is not yours, or a file git tracks with `rm`; write
+  every path out in full, never from a variable (empty, `"$dir"/*` deletes from the root) or a command's
+  output. "do not keep data for the sake of keeping data, clean up after yourself"
 - **Run only the tests of the code you changed,** naming their files; never a whole suite, a repeat loop or
   a mutation batch locally: the host runs other lanes, and CI runs everything. The project's rules name the
   runner and its limits. "why dont you just run the actual tests for the area you touch and let our test
@@ -89,7 +89,7 @@ Each rule carries its reason and, where there is one, the owner's words.
   heavy -- <command>`, a background call with the longest time limit your tool takes: it waits for one of the
   host's places, which all projects share, and a wait that is cut off starts again at the end of the line. The
   output and exit code are the command's, but for 124, its time limit, and 125, not run: neither is a result.
-- **Run scripts from a file.** Write a probe or other script to a file outside your worktree and run that
+- **Run scripts from a file.** Write a probe or other script to a file in your `Scratch` folder and run that
   file (`sh <file>`), never inline as `sh -c '<script>'`, `bash -c '<script>'` or `eval`, and tell every
   subagent you start the same. Claude Code stops on a shell script it cannot check, such as one that runs
   rm, with a prompt that bypass mode does not skip, and no one watches your terminal, so the lane waits there
@@ -198,4 +198,4 @@ body.
 - Run `steward lane check` once more, so a late redirect lands before you settle.
 - When your lane has a PR, it is pushed, its head is the SHA you report, and its body states the net lines
   and new-file reasons.
-- Every process you started is stopped, and the scratch you made is deleted (Clean up after yourself).
+- Every process and container you started is gone, and so is what you made outside your `Scratch` folder.

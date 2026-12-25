@@ -11,6 +11,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from steward import (
+    agenttmp,
     bitcheck,
     cache,
     changes,
@@ -151,7 +152,8 @@ def _detached(source: Path, lane: str, launch: dict, repo: config.Repo, url: str
 
 class Kept(Refusal):
     """A retire that stopped the lane and kept its worktree (`retire`): its parts say why, and `held`, a
-    clause for the line that says so, what the tree takes on disk while it is there (#687)."""
+    clause for the line that says so, what the tree and the lane's own folder (`agenttmp.own_tmp`) take on
+    disk while they are there (#687, #842)."""
 
     held = ""
 
@@ -300,6 +302,8 @@ def retire(
             refusal = Kept(*reason)
             if present and worktree.is_dir():  # never a tree that leads through a link (`followed`)
                 refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"  # slow, so first
+            if (own := agenttmp.own_tmp(root, lane)).is_dir() and not own.is_symlink():
+                refusal.held += f", its folder {own} kept ({filesystem.disk_use(own)})"
             lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             raise refusal
         if tip:  # before the retire, so one cut off after it is recorded parked again (above)

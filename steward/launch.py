@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import (
+    agenttmp,
     arming,
     cache,
     codexhome,
@@ -68,8 +69,9 @@ def configure_root(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     """Run the lane's recorded launch (`orcaargv.launch_args`) in its worktree: what `lane start` typed
     into the terminal it opened there, as its lane by Orca's `ORCA_WORKTREE_ID`, Codex on the lane's own
-    home (`codexhome.codex_home`). Only this host's launch record, which no lane writes, says what runs,
-    so a lane that runs this gets its own launch and role."""
+    home (`codexhome.codex_home`), and either agent's temporary files in the lane's own folder
+    (`agenttmp.own_env`). Only this host's launch record, which no lane writes, says what runs, so a lane that
+    runs this gets its own launch and role."""
     try:
         cwd = working_dir()
         root = resolve(args.project, os.environ, cwd).root
@@ -83,7 +85,7 @@ def run(args: argparse.Namespace) -> int:
         argv = record["argv"]
         home = codexhome.codex_home(root, lane)
         given = NO_IDE if record["agent"] == "claude" else codexhome.codex_env(os.environ, home)
-        os.execvpe(argv[0], argv, {**os.environ, **given})
+        os.execvpe(argv[0], argv, {**os.environ, **given, **agenttmp.own_env(record)})
     except log.ERRORS as error:
         print(log.inert(f"steward launch: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1

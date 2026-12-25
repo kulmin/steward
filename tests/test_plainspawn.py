@@ -13,13 +13,13 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from helpers import CHECKOUT
-from plainfixtures import STEP, use_tmux, worktree_of
+from lanefixtures import kept
+from plainfixtures import STEP, use_tmux
 from systemfixtures import write_script
 
 from steward import (
     children,
     cli,
-    filesystem,
     lanerecord,
     lanes,
     lanewatch,
@@ -295,7 +295,7 @@ def test_a_supervisor_no_tmux_server_can_name_retires_once_the_owner_stopped_its
     monkeypatch.setenv("STEWARD_TMUX", tmux.name)
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "retire", lane]) == 1 and lab.status(lane) == "stopped"
-    held = f"not retired, its worktree kept ({filesystem.disk_use(worktree_of(lab, lane))})"
+    held = f"not retired, {kept(lab.root, lane)}"
     assert capsys.readouterr().err == (
         f"steward lane retire: stopped {lane}, {held}: its tmux session steward-{lane} may still run: "
         f"no tmux server of steward's answered for lane {lane}'s session steward-{lane}, which a new-session "

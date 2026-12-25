@@ -189,27 +189,26 @@ def start(
             gitdir = Path(
                 gitrun.git("rev-parse", "--absolute-git-dir", cwd=worktree, env=own, errors="surrogateescape")
             )
-            # The agent's temporary directories, which a retire deletes (DESIGN §2): a plain lane's own, in
-            # the root, made anew, where it is short enough (`agenttmp.TMP_MOST`), else, never refused, what
-            # its agent takes from the environment its spawn gives it, which the spawn records
-            # (`plainspawn.spawn`) and `doctor` names (`lane.tmp`) by whether the start made its own
-            # (`tmp_own`); an Orca lane's, as `worker-start` passes no environment, Claude Code's own
-            # (`agent_tmp`).
-            tmp, mine = None, agenttmp.own_tmp(root, lane)
-            if checked.backend.name != "plain":
-                tmp = list(map(str, agenttmp.agent_tmp(lanerecord.owned(root, lane), environ)))
-            elif len(os.fsencode(os.path.realpath(mine))) <= agenttmp.TMP_MOST:
-                with contextlib.suppress(OSError):
-                    descriptor = safefiles.beneath(safefiles.local_dir(root), mine.parent, make=True)
-                    try:
-                        os.mkdir(mine.name, 0o700, dir_fd=descriptor)
-                        tmp = [os.path.realpath(mine)]
-                    finally:
-                        os.close(descriptor)
-            made = checked.backend.name == "plain" and tmp is not None
+            # The lane's own folder (`agenttmp.own_tmp`), made anew, first of the directories its retire
+            # deletes (`tmp`), and where it is short enough (`tmp_own`) its commands' temporary directory
+            # (`agenttmp.own_env`). An Orca lane's others are its Codex home (`OrcaTree.prepare`) or Claude
+            # Code's own for the tree, a plain lane's what its first spawn finds (`plainspawn.spawn`).
+            mine = Path(os.path.realpath(agenttmp.own_tmp(root, lane)))
+            others = []
+            if checked.backend.name == "orca":
+                others = agenttmp.agent_tmp(lanerecord.owned(root, lane), environ)
+            descriptor = safefiles.beneath(
+                safefiles.local_dir(root), agenttmp.own_tmp(root, lane).parent, make=True
+            )
+            try:
+                with safefiles.named(mine):
+                    os.mkdir(mine.name, 0o700, dir_fd=descriptor)
+            finally:
+                os.close(descriptor)
+            tmp, fits = [str(mine), *map(str, others)], len(os.fsencode(mine)) <= agenttmp.TMP_MOST
             # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
             server = str(plaintmux.server(root)) if checked.backend.name == "plain" else None
-            lanerecord.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made, server=server)
+            lanerecord.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=fits, server=server)
             session = None
             # On its role's servers (DESIGN §7)
             rendered = mcp.arguments(checked.project, checked.servers, checked.agent, worktree)
@@ -230,7 +229,7 @@ def start(
                     mcp=rendered,
                     model=args.model,
                     effort=args.effort,
-                    git_dirs=lanetree.git_dirs(gitdir),
+                    writes=[*lanetree.git_dirs(gitdir), mine],
                 )
             preamble = lanebrief.preamble(
                 checked.project,
@@ -238,7 +237,9 @@ def start(
                 args.kind,
                 checked.repo,
                 worktree,
+                mine,
                 target,
+                temporary=fits,
                 issue=args.issue,
                 pr=args.pr,
                 sandboxed=checked.backend.name == "plain" and checked.agent == "codex",

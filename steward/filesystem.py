@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import math
 import os
 import stat
+import time
 import unicodedata
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -192,16 +194,19 @@ def walk(
         stack.extend(os.path.join(at, name) for name in reversed(names) if name in entered)
 
 
-def disk_use(top: Path) -> str:
+def disk_use(top: Path, seconds: float = math.inf) -> str:
     """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), entering no link (`walk`):
-    what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0."""
-    total = 0
-    for at, names, files in walk(top):
-        for name in (*names, *files):
-            with contextlib.suppress(OSError):
-                total += os.lstat(os.path.join(at, name)).st_blocks * 512
+    what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0.
+    Past `seconds` it counts no further, and says `at least` (#842)."""
+    total, most, until = 0, "", time.monotonic() + seconds
+    for path in (os.path.join(at, name) for at, names, files in walk(top) for name in (*names, *files)):
+        with contextlib.suppress(OSError):
+            total += os.lstat(path).st_blocks * 512
+        if time.monotonic() > until:
+            most = "at least "
+            break
     power = min(len(SIZE_UNITS) - 1, (total.bit_length() - 1) // 10) if total else 0
-    return f"{total} bytes" if power == 0 else f"{total / 1024**power:.1f} {SIZE_UNITS[power]}"
+    return most + (f"{total} bytes" if power == 0 else f"{total / 1024**power:.1f} {SIZE_UNITS[power]}")
 
 
 def directories(

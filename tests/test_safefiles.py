@@ -4,6 +4,7 @@ import fcntl
 import itertools
 import json
 import os
+import resource
 import sqlite3
 import threading
 from pathlib import Path
@@ -155,6 +156,22 @@ def test_an_interrupt_right_after_a_step_of_a_replace_reaches_the_caller_and_lea
     with pytest.raises(KeyboardInterrupt), contextlib.suppress(OSError):
         safefiles.replace(path, "new", top=path.parent)
     assert {file.name: file.read_text() for file in path.parent.iterdir()} == {path.name: held}
+
+
+def test_a_replace_on_a_disk_that_fills_up_part_of_the_way_fails_and_keeps_the_old_file(tmp_path):
+    # The system takes the first 10 bytes and reports no error until the next write (the file size limit
+    # stands in for a full disk), so a replace that wrote once would put those 10 in the old file's place.
+    path = tmp_path / "local" / "kept.json"
+    path.parent.mkdir()
+    path.write_text("old")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (10, hard))
+    try:
+        with pytest.raises(OSError, match="File too large"):
+            safefiles.replace(path, "n" * 100, top=path.parent)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    assert {file.name: file.read_text() for file in path.parent.iterdir()} == {path.name: "old"}
 
 
 @pytest.mark.parametrize("planted", ["fifo", "link"])

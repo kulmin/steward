@@ -248,6 +248,7 @@ def replace(path: Path, text: str | bytes, *, top: Path, aside: Path | None = No
     made first. The staging file is new, at a name no lane can predict (O_EXCL, O_NOFOLLOW), so no FIFO or
     link a lane plants beside `path` hangs the write or sends it elsewhere (#208). An interrupt reaches the
     caller as itself, never as the OSError of a clean-up, and leaves no staging file (#848)."""
+    left = memoryview(text.encode() if isinstance(text, str) else text)
     directory = beneath(top, path.parent, make=True)
     staging = f".{path.name}.{os.urandom(8).hex()}"
     try:
@@ -258,7 +259,6 @@ def replace(path: Path, text: str | bytes, *, top: Path, aside: Path | None = No
                     descriptor = os.open(
                         staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=staged
                     )
-                    left = memoryview(text.encode() if isinstance(text, str) else text)
                     # Unbuffered, as a buffer's flush at the close may fail in place of an interrupt
                     with os.fdopen(descriptor, "wb", buffering=0) as file:
                         while left:

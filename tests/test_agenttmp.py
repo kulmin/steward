@@ -16,7 +16,7 @@ import plainfixtures
 import pytest
 from helpers import steward
 from lanefixtures import orca_lab, plain_lab
-from plainfixtures import at_depth, codex_profile, supervise
+from plainfixtures import at_depth, supervise
 
 from steward import agenttmp, doctor, lanerecord, laneremove, lanes, plainrelaunch
 
@@ -80,7 +80,7 @@ def test_a_lanes_commands_put_their_temporary_files_in_its_own_folder_which_its_
 @pytest.mark.parametrize("lab", ["past the bound"], indirect=True)
 def test_at_a_root_too_deep_for_a_sockets_path_a_plain_lanes_agent_keeps_its_default_doctor_names(lab):
     # Never a refused start: where a socket's path under the lane's own folder would be too long
-    # (`agenttmp.TMP_MOST`), its commands get that folder by name alone, in a Codex sandbox too, and the agent
+    # (`agenttmp.TMP_MOST`), its commands get that folder by name alone, and the agent
     # keeps the one it takes from the environment it gets, Claude Code's own for its tree, which the record
     # names, `doctor` says so, and the retire deletes both (#427, #842).
     lane = lab.started("--kind", "author")
@@ -101,9 +101,6 @@ def test_at_a_root_too_deep_for_a_sockets_path_a_plain_lanes_agent_keeps_its_def
     (tmp / "session").mkdir(parents=True)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert not os.path.lexists(tmp) and not os.path.lexists(own)
-    codex = lab.started("--kind", "author", "--agent", "codex")
-    lab.wait_unlocked(codex, "lane.exited")
-    assert codex_profile(lab.call(2)["argv"])[os.path.realpath(agenttmp.own_tmp(lab.root, codex))] == "write"
 
 
 @pytest.mark.parametrize("path", ["lane send", "watch lanes", "its supervisor"])

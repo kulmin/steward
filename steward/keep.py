@@ -147,7 +147,7 @@ def _ahead(git: Callable[..., str], revisions: list[str]) -> bool:
         raise Refusal("the commits not saved yet hold more than 20 MB: push them, then `git fetch`")
     for oid, content in _contents(git, {oid: oid for oid in sizes}):
         finds = ("log", "--reverse", "--format=%h", f"--find-object={oid}")
-        if (what := scrub.found(content)) and not git(*finds, "--remotes=origin", "--"):
+        if (what := scrub.found(scrub.exposed(content))) and not git(*finds, "--remotes=origin", "--"):
             commit = git(*finds, "-m", *revisions).split("\n")[0] or oid[:10]
             why = f"all of it, as commit {commit} holds a secret-shaped string, {what}: amend it. It is in "
             raise Refusal(why, Written(paths[oid] or "its message"))
@@ -176,8 +176,9 @@ def _add(git: Callable[..., str], tree: Path, head: str, tip: str, ahead: bool) 
     out |= dict.fromkeys(new.keys() - {*paths}, "written during this save: the next has it")  # not measured
     files = {path: new[path][3] for path in new.keys() - out.keys() if new[path][1][:2] in ("10", "12")}
     for path, content in _contents(git, files):
-        if what := scrub.found(content) or (new[path][0] == "000000" and scrub.found(os.fsencode(path))):
-            out[path] = f"it, or its name, holds a secret-shaped string, {what}"  # its name, when it is new
+        named = new[path][0] == "000000" and scrub.found(os.fsencode(path))  # its name, when it is new
+        if what := scrub.found(scrub.exposed(content)) or named:
+            out[path] = f"it, or its name, holds a secret-shaped string, {what}"
         elif content.startswith(b"version https://git-lfs.github.com/spec/"):
             why[path] = "in Git LFS: its content is not"
     why |= {path: "a repository of its own" for path in new if new[path][1] == "160000"} | out

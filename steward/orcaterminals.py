@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import orca
+from steward import orca, scrub
 from steward.refusals import Written
 
 LISTED = 10000  # terminals a `terminal list` asks for at most, as Orca's own callers ask
@@ -86,16 +86,18 @@ def terminal_prompt(
     """While Orca shows the terminal's agent waiting on an input prompt (`agentWait`, which Orca reads from
     the screen, the terminal's title or the agent's hook): when that wait began, as Orca stamps it (`since`;
     none for a wait read from the title, or from the screen before Orca stamps it), and the terminal's last
-    lines as Orca shows them (`preview`: its last six lines with text, at most 300 characters). False when
-    Orca finds no wait (`agentWait` null, `terminal-show.json`); None when it cannot tell: it leaves
-    `agentWait` out, or the terminal no longer runs (`_running_terminal`)."""
+    lines as Orca shows them (`preview`: its last six lines with text, at most 300 characters), which
+    may show JSON (`scrub.exposed`). False when Orca finds no wait (`agentWait` null, `terminal-show.json`);
+    None when it cannot tell: it leaves `agentWait` out, or the terminal no longer runs
+    (`_running_terminal`)."""
     shown = _running_terminal(environ, terminal)
     if shown is None or "agentWait" not in orca.get(shown, "terminal", dict, "terminal show"):
         return None
     if orca.get(shown, "terminal.agentWait", dict, "terminal show", optional=True) is None:
         return False
     since = orca.get(shown, "terminal.agentWait.since", (int, float), "terminal show", optional=True)
-    return since, Written(orca.get(shown, "terminal.preview", str, "terminal show"))
+    preview = orca.get(shown, "terminal.preview", str, "terminal show").encode(errors="surrogatepass")
+    return since, Written(scrub.exposed(preview).decode(errors="surrogatepass"))
 
 
 def unsent_brief(environ: Mapping[str, str], terminal: str) -> Written | None:

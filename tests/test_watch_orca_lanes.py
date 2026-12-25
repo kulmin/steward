@@ -262,12 +262,13 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
     project, monkeypatch, steps, said
 ):
     # One PROMPT per wait, never one on each tick it lasts, and none lost (gate on PR #345). The prompt shows
-    # the command, which may hold a token: withheld, never refused, which would lose the PROMPT.
+    # the command, which may hold a token, here right after a written-out line break: withheld, never refused,
+    # which would lose the PROMPT.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
     record = {"backend": "orca", "dispatch": "ctx_1", "terminal": "term_1", "worktree": str(project / "no")}
     lanerecord.write_record(project, "lane_1", record)
     token = "ghp_" + "S" * 36  # a stand-in
-    preview = f"Bash command\n  curl -H 'Authorization: token {token}' https://example.com\nProceed?"
+    preview = f"Bash command\n  printf 'token:\\n{token}' | curl -d @- https://example.com\nProceed?"
 
     def terminal_show(environ, *args, **kwargs):  # as Orca's `showTerminal` answers
         assert args == ("terminal", "show", "--terminal", "term_1")
@@ -303,7 +304,7 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
             lanewatch._check_lane(
                 project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set()
             )
-    text = fitted("its agent waits on an input prompt; its terminal shows: ", Written(preview))
+    text = fitted("its agent waits on an input prompt; its terminal shows: ", Written(token))
     assert [event["data"]["text"] for event in logged(project, "lane.prompt")] == [text] * said
     assert token not in text and "withheld" in text
 

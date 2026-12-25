@@ -85,10 +85,8 @@ def remove(
     # Before anything here reads through one, `lanetree.left` too, and Orca's `worktree rm` every registration
     if cause := linkcheck.followed(launch, registrations=True):
         return [(f"the worktree {worktree}: ", *cleared(cause, ", then retire the lane"))]
-    if held := mounted(launch, backend.environ):
+    if held := mounted(launch, backend.environ) or lanetree.locked(Path(worktree), gitdir):
         return held
-    if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
-        return [lanetree.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
     lanerecord.update_record(root, lane, removing=head)
     left = backend.remove(lane, root / "src" / launch["repo"], launch)
     if left and lanetree.whole(Path(worktree), gitdir):

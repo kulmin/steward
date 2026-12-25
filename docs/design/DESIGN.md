@@ -2872,7 +2872,7 @@ lanes(id PK /*lane_<ulid>*/, dispatch_id /*Orca only*/, task_id, run_id, host, n
       started_at, done_at, retired_at, retire_receipt JSON, redispatched_as)
 expectations(id PK, lane, what, check_cmd, created_at, due_at, msg_id, state /*open|met|overdue|closed*/,
              met_at, closed_reason)
-prs(repo_id, number, title, state, head, checks JSON /*{name, source, state, started, at} each*/,
+prs(repo_id, number, title, state, head, checks JSON /*{name, source, app, state, started, at} each*/,
     gate /*last verdict line*/, updated_at, stale_at, PRIMARY KEY(repo_id, number))
     -- mirror, written by `watch github` each tick (§2), never logged
 pr_heads(repo_id, pr, sha, first_seen, ci_final)

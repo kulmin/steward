@@ -28,12 +28,14 @@ def at(seconds):
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def seen(name, state="success", seconds=600):
+def seen(name, state="success", seconds=600, app="github-actions"):
     done = None if state in RUNNING else at(seconds)
-    return {"name": name, "source": "app 1", "state": state, "started": done, "at": done}
+    made = {"name": name, "source": app and f"app {app}", "app": app}
+    return made | {"state": state, "started": done, "at": done}
 
 
-# Each row: the checks the repo names, the checks on the head, and how CI on it reads at T0.
+# Each row: the checks the repo names, the checks on the head, and how CI on it reads at T0; then the repo's
+# `checks_app`, when it sets one.
 RULES = {
     "a named check not seen yet": (("test", "build"), [seen("test")], "pending", "build (not seen)"),
     "every named check passed, another still running": (
@@ -47,6 +49,13 @@ RULES = {
         [seen("test"), seen("lint", "failure")],
         "failed",
         "lint (failure)",
+    ),
+    "checks no list names failed, made by another app and as a status, with an app set": (
+        ("test",),
+        [seen("test"), seen("sonar", "failure", app="sonar"), seen("deploy", "failure", app=None)],
+        "failed",
+        "sonar (failure), deploy (failure)",
+        "github-actions",
     ),
     "no list, within the settle window": ((), [seen("test", seconds=30)], "pending", "checks_settle"),
     "no list, past the settle window": ((), [seen("test", seconds=61)], "passed", None),
@@ -68,9 +77,9 @@ RULES = {
 
 @pytest.mark.parametrize("case", RULES)
 def test_ci_passes_by_the_named_checks_or_once_every_check_seen_has_settled(case):
-    named, checks, state, why = RULES[case]
+    named, checks, state, why, *app = RULES[case]
     repo = config.Repo(
-        "app", "kulmin/app", "primary", "main", "", True, named, checks_app="", checks_settle=60
+        "app", "kulmin/app", "primary", "main", "", True, named, checks_app="".join(app), checks_settle=60
     )
     judged, said = ci.judge(checks, repo, datetime.datetime.fromisoformat(T0).timestamp())
     assert judged == state and (why is None) == (said == ()), said

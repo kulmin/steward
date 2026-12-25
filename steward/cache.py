@@ -68,9 +68,10 @@ CREATE TABLE attachments(id TEXT PRIMARY KEY, report_id TEXT, name TEXT, mime TE
 -- blob has arrived since (`report.arrived`).
 CREATE TABLE unindexed(report_id TEXT, section TEXT);
 -- A mirror `steward watch github` writes on every tick, never projected from the logs (DESIGN §3): a rebuild
--- empties it until the next tick. `checks` holds each check on the head as {name, source, state, started,
--- at}, `gate` the last gate verdict line on the head by the account the watcher polls as. `stale_at`, two of
--- the watcher's intervals after the snapshot (`updated_at`), is when its readers stop trusting it.
+-- empties it until the next tick. `checks` holds each check on the head as {name, source, app, state,
+-- started, at}, `gate` the last gate verdict line on the head by the account the watcher polls as.
+-- `stale_at`, two of the watcher's intervals after the snapshot (`updated_at`), is when its readers stop
+-- trusting it.
 CREATE TABLE prs(repo_id TEXT, number INTEGER, title TEXT, state TEXT, head TEXT, checks TEXT, gate TEXT,
     updated_at TEXT, stale_at TEXT, PRIMARY KEY(repo_id, number));
 -- One row per lease, from the event that took it (`event`), which places it in log order (`UNDER`).

@@ -40,7 +40,8 @@ head GitHub names now:
    project.toml names succeeded, was skipped or was neutral; with no `checks`, every check seen did and none
    appeared or completed in the last `checks_settle` seconds (60), by GitHub's times, so a check that starts
    after that window is missed. With the repo's `checks_app`, a commit status or another app's run under a
-   name in `checks` is as if it were not there.
+   name in `checks` is as if it were not there; every workflow of the repository runs as the same app,
+   `github-actions`, on any branch, so one that may write checks can still make a run of that name.
 3. **No conflict:** the PR is up to date with its base, or no path changed on both sides since their merge
    base, a rename counting as both its paths, as GitHub's compare API lists them, never the checkout's git
    data, which a lane may write. A shared path means the PR is updated and gated again, because a clean

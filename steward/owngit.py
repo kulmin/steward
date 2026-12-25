@@ -279,16 +279,16 @@ def lane_written(roots: Iterable[Path], path: Path) -> bool:
         for top in (project / "state", local / "cache", local / "t", dispatch.worktrees_dir(project))
     ]
     keys = [samefile.identity(top) for top in tops]
-    for named in (path, *path.parents):
-        real = Path(samefile.real(named))
-        if any(samefile.identity(up) in keys for up in (real, *real.parents)) or any(
+    return any(
+        identity in keys
+        or (
             os.path.isdir(up / "objects")
             and os.path.lexists(up / "HEAD")
-            and any(samefile.same(below, up / name) for name in linkcheck.GIT_WRITTEN)
-            for below, up in zip((real, *real.parents), real.parents, strict=False)
-        ):
-            return True
-    return False
+            and any(identity == samefile.identity(up / name) for name in linkcheck.GIT_WRITTEN)
+        )
+        for _, real, identity in samefile.passed(path)
+        for up in (Path(real).parent,)
+    )
 
 
 def lane_git(

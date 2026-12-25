@@ -218,6 +218,18 @@ MOVED = """
 (root / "local" / move.MOVED).write_text(long)
 assert resumecode.stale_virtualenvs(root, root / "src") is False
 """
+LEFT = """
+from steward import dispatch, doctorlanes, process
+top = dispatch.worktrees_dir(root)
+process.cwds = lambda: dict.fromkeys(range(5), f"{top}{long} (deleted)") | dict.fromkeys(range(5, 10), long)
+process.usage = lambda folders: dict.fromkeys(folders, ("01:02", 1, "node"))
+assert [line[-1] for line in doctorlanes.left_processes(root, {})] == [f"{top}/a"] * 5
+"""
+WRITTEN = """
+from steward import owngit
+assert owngit.lane_written([root], Path(f"{root}/state{long}"))
+assert not owngit.lane_written([root], Path(long))
+"""
 
 
 @pytest.mark.parametrize(
@@ -230,6 +242,8 @@ assert resumecode.stale_virtualenvs(root, root / "src") is False
         (FOLLOWED, "a/", 1_000_000),
         (MOVING, "a/", 1_000_000),
         (MOVED, "a/", 10_000_000),
+        (LEFT, "a/", 3600),
+        (WRITTEN, "a/", 3600),
     ],
     ids=[
         "4 KB",
@@ -239,12 +253,15 @@ assert resumecode.stale_virtualenvs(root, root / "src") is False
         "in a launch record",
         "in the registry",
         "in local/moved-from",
+        "of a process's deleted directory",
+        "of a git config",
     ],
 )
 def test_a_path_of_any_length_takes_little_memory_and_names_nothing(project, call, part, size):
     # A lane, or anything else on the host, may write a path of any length where steward reads one: each walk
     # over it once took memory by the square of its length, 1.9 GB at 40 KB, and the host with it (#853). One
-    # the system could open, at 4 KB, took 26 s.
+    # the system could open, at 4 KB, took 26 s, and doctor 12 s for each process in one, as it walked each
+    # parent from the top, and the check of a git config over 50 s (#862).
     needs("a heap bound")
     child = subprocess.run(
         [sys.executable, "-c", LIMITED_CALL + call, project, part, str(size)],

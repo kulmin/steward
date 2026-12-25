@@ -201,16 +201,19 @@ def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...
     NAMED largest by memory, then how many more there are. Never by its arguments, which may hold a secret,
     and with no step, as steward cannot tell whose it is. None in a tree that is there, but a retired lane's:
     its folder was made again after its retire, which only Linux tells."""
-    top, folders = dispatch.worktrees_dir(root), {}
+    top, folders = samefile.identity(dispatch.worktrees_dir(root)), {}
     retired = {lane for lane, launch in launches.items() if launch.get("retired")}
     own_by_name = {own.name: own for own in (agenttmp.own_tmp(root, lane) for lane in retired)}
     try:
         for pid, cwd in process.cwds().items():
             gone, at = _gone(cwd), Path(cwd.removesuffix(" (deleted)"))  # as Linux marks one that is gone
+            identities = {named: identity for named, _, identity in samefile.passed(at)}
             for folder in (at, *at.parents):
                 own = own_by_name.get(folder.name)
-                if (own and samefile.same(folder, own)) or (
-                    gone and samefile.same(folder.parent, top) and (folder.name in retired or _gone(folder))
+                if (own and identities.get(str(folder)) == samefile.identity(own)) or (
+                    gone
+                    and identities.get(str(folder.parent)) == top
+                    and (folder.name in retired or _gone(folder))
                 ):
                     folders[pid] = folder
         used = process.usage(folders)

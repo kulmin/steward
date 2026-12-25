@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 # The longest path the system opens by name, in bytes with the NUL that ends it: Linux's 4,096, macOS's 1,024
@@ -72,6 +73,32 @@ def identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     found, parts = _walked(path)
     key, depth = found[-1]
     return key, parts[depth:]
+
+
+def passed(path: Path) -> Iterator[tuple[str, str, tuple[tuple[int, int], tuple[str, ...]]]]:
+    """Each directory the absolute `path` names, from / down, and `path` itself, up to the longest the system
+    opens (`too_long`): its text, its real path (`real`) and its identity (`identity`); before one that is a
+    link, each on the way to where it leads. In one walk, as each name is looked up once, below the real path
+    of the one before: a caller that asks `identity` of each parent walks each from / (#862)."""
+    named, at, key, below = "", "", (0, 0), ()
+    for name in path.parts:
+        named, step = os.path.join(named, name), os.path.join(at, name)
+        if too_long(named):
+            return
+        if name == "..":
+            at = os.path.dirname(at)
+            key, below = (key, below[:-1]) if below else identity(at)
+        elif os.path.islink(step) and (at := real(step)) != step:  # a loop's real path is a link still
+            yield from passed(Path(at))
+            key, below = identity(at)
+        else:
+            at = step
+            try:
+                stat = os.stat(at)
+                key, below = (stat.st_dev, stat.st_ino), ()
+            except OSError:
+                below = (*below, name)
+        yield named, at, (key, below)
 
 
 def _walked(path: Path | str) -> tuple[list[tuple[tuple[int, int], int]], tuple[str, ...]]:

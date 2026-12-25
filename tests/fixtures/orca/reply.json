@@ -1,44 +1,44 @@
 {
-  "id": "4cc6a1bd-9f11-4f73-aa4c-2452e93c9b7a",
+  "id": "a5d2d511-6f35-462b-967d-c1d71e78d212",
   "ok": true,
   "result": {
     "message": {
-      "id": "msg_1e08f444f931",
-      "run_id": "run_529a6f87ea6e",
+      "id": "msg_3b0a0bedca72",
+      "run_id": "run_c11530881db6",
       "delivery_contract": "current_delivery",
-      "from_handle": "run:run_529a6f87ea6e",
-      "to_handle": "dispatch:ctx_3db40d464586",
+      "from_handle": "run:run_c11530881db6",
+      "to_handle": "dispatch:ctx_dedfef768c64",
       "subject": "Re: Question",
-      "body": "a",
+      "body": "c",
       "type": "status",
       "priority": "normal",
-      "thread_id": "msg_86448dc6200f",
+      "thread_id": "msg_c7a6535759f5",
       "payload": null,
-      "created_at": "2026-12-15T06:57:26Z",
+      "created_at": "2026-12-25T03:32:18Z",
       "delivered_at": null
     },
     "question": {
-      "message_id": "msg_86448dc6200f",
-      "run_id": "run_529a6f87ea6e",
-      "dispatch_id": "ctx_3db40d464586",
-      "asker_handle": "term_520c6e5b-877f-409d-8228-a19a7b175adb",
+      "message_id": "msg_c7a6535759f5",
+      "run_id": "run_c11530881db6",
+      "dispatch_id": "ctx_dedfef768c64",
+      "asker_handle": "term_63ff35ef-81ce-4927-b221-923342f776d9",
       "status": "answered",
-      "answer_message_id": "msg_1e08f444f931",
-      "answer_body": "a",
+      "answer_message_id": "msg_3b0a0bedca72",
+      "answer_body": "c",
       "answered_by_generation": 1,
-      "created_at": "2026-12-15T06:56:30Z",
-      "answered_at": "2026-12-15T06:57:26Z",
+      "created_at": "2026-12-25T03:32:12Z",
+      "answered_at": "2026-12-25T03:32:18Z",
       "closed_at": null,
       "told": "unanswered"
     },
     "duplicate": false,
     "next": "Finish the rest of your mail.",
     "mutation": {
-      "requestId": "37b989e8-0a72-40db-8c0b-713c8cd01ea1",
+      "requestId": "6d33e531-f875-4cd4-81b2-59462d2e472f",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

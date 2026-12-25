@@ -516,9 +516,8 @@ takes descriptors.
   `orca`, the one in `$ORCA_CLI_BIN_DIR`, which Orca's terminals set there, else in `/Applications/Orca.app`,
   #610; never a bare `orca`, which may be another program, on Linux the GNOME screen reader) and
   which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite
-  proved (`orca.PROVEN`, orca-ide 1.4.317, whose answers on a scratch serve were compared with the recorded
-  ones, #772), else a WARN naming the
-  version to re-prove (#546); whether it is
+  proved (`orca.PROVEN`, orca-ide 1.4.322, whose answers on a scratch serve are the recorded ones, #841),
+  else a WARN naming the version to re-prove (#546); whether it is
   reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
   (`TMUX`, `STY` and `ZELLIJ` are unset; a tmux, screen or zellij server started from an Orca terminal hands its
@@ -828,10 +827,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   directory is gone, so steward never deletes while Orca's removal may still run (#118): orca-ide 1.4.269
   on answers `worktree rm` only once that removal ended, and steward deletes what is left only after Orca
   answered that it removed the tree (1.4.305 so answers one whose `.git` the lane deleted, all in it left),
-  has no record of it, or ended a removal git refused (`Failed to force delete worktree at …`, as for a
-  `.git` the lane redirected, which git refuses on every retry alike, Orca keeping its record of the tree),
-  and names whatever neither deletion took. Orca-ide 1.4.305 deletes a tree whose `.git` git's removal left
-  (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
+  has no record of it, or ended a removal git refused (`Failed to force delete worktree at …`, as for a file
+  it cannot delete, Orca keeping its record of the tree), and names whatever neither deletion took. A `.git`
+  the lane redirected or made a link, which 1.4.322 refuses at every retry before it ends the tree's
+  terminals, steward first puts back as git made it, so Orca ends them, removes the tree and drops its record
+  (#841): it writes the file in the lane's git directory and renames it over the changed one, so a retire cut
+  off at any step leaves the tree its `.git`, by which the next one checks it for work. Orca-ide 1.4.305 deletes a tree
+  whose `.git` git's removal left (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
   delete, also after steward stopped waiting for it, and so while a later retire deletes. Each time
   steward's deletion finds nothing at the tree's path, steward moves a directory of Orca's names
   (`.orca-trash-<uuid>`, `<name>-orca-restored-<uuid>`) with the device and inode the start recorded for
@@ -1142,7 +1144,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `info/sparse-checkout` (patterns, which `sparse-checkout disable` leaves), `sharedindex.<id>` (a split
   index's shared part, under `core.splitIndex`, kept after it is rewritten until git expires it),
   `fsmonitor--daemon.ipc` (the socket of the
-  `core.fsmonitor` daemon, which outlives the lane's agent), `index`, `commondir`, `gitdir` and
+  `core.fsmonitor` daemon, which outlives the lane's agent), `..git.<hex>` (the tree's `.git` that a retire
+  wrote and was killed before it renamed it into the tree, #841), `index`, `commondir`, `gitdir` and
   `config.worktree`; and what steward refuses on apart, `locked` (a tree git keeps), a stale `index.lock`,
   which no git reads and a detach names, and all below `modules` (submodules, below). A failed `tag -a` leaves
   its message in `TAG_EDITMSG`, which counts. The tree's own refs: `HEAD`, `ORIG_HEAD`, `AUTO_MERGE` (the tree

@@ -1,25 +1,25 @@
 {
-  "id": "e2ae069d-6af5-43b1-bf0d-bbb1b92f465b",
+  "id": "02f2c73b-c909-4f35-a2ec-6f8a4e376a18",
   "ok": true,
   "result": {
-    "runId": "run_529a6f87ea6e",
-    "dispatchId": "ctx_bbe425e84a01",
-    "deliveryId": "delivery_8177f3441b1a",
+    "runId": "run_c11530881db6",
+    "dispatchId": "ctx_dedfef768c64",
+    "deliveryId": "delivery_52764506ad7a",
     "messages": [
       {
-        "id": "msg_547ba436c462",
-        "run_id": "run_529a6f87ea6e",
+        "id": "msg_f5dfe7dee5c8",
+        "run_id": "run_c11530881db6",
         "delivery_contract": "current_delivery",
-        "from_handle": "run:run_529a6f87ea6e",
-        "to_handle": "dispatch:ctx_bbe425e84a01",
+        "from_handle": "run:run_c11530881db6",
+        "to_handle": "dispatch:ctx_dedfef768c64",
         "subject": "Re: Question",
         "body": "Your coordinator stopped without answering your question and has no worker running for it. Decide it yourself and say what you chose when you report. If an answer comes later, it still reaches you.",
         "type": "status",
         "priority": "normal",
-        "thread_id": "msg_a0879cccb9f3",
+        "thread_id": "msg_c7a6535759f5",
         "payload": null,
-        "created_at": "2026-12-15T07:04:16Z",
-        "delivered_at": "2026-12-15T07:04:16Z"
+        "created_at": "2026-12-25T03:32:17Z",
+        "delivered_at": "2026-12-25T03:32:17Z"
       }
     ],
     "count": 1,
@@ -30,11 +30,11 @@
     "cancelled": false,
     "connectionLost": false,
     "mutation": {
-      "requestId": "e5da5168-35de-4643-942f-e209a09d0cef",
+      "requestId": "9687e025-8ccf-47ad-ad41-65b89f3cd05f",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

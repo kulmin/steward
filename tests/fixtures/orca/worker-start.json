@@ -1,11 +1,11 @@
 {
-  "id": "2cd1fc17-dd6f-45fc-b87e-c17caff63a7c",
+  "id": "5fb43110-a716-4c54-a0ce-e9ee27451050",
   "ok": true,
   "result": {
     "state": "ready",
-    "runId": "run_529a6f87ea6e",
-    "taskId": "task_9eb1150433f6",
-    "dispatchId": "ctx_3db40d464586",
+    "runId": "run_c11530881db6",
+    "taskId": "task_2c9305b52aac",
+    "dispatchId": "ctx_e417e8f105cc",
     "stage": "input_accepted",
     "turnStart": "unsupported",
     "setup": {
@@ -39,7 +39,7 @@
       {
         "kind": "worktree",
         "action": "reused",
-        "id": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XVXNC"
+        "id": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4"
       },
       {
         "kind": "setup",
@@ -50,46 +50,46 @@
         "kind": "terminal",
         "role": "agent",
         "action": "reused",
-        "id": "term_520c6e5b-877f-409d-8228-a19a7b175adb"
+        "id": "term_0cf41f56-b8e1-406e-b443-89b562b16dae"
       },
       {
         "kind": "dispatch_input",
         "role": "agent",
-        "id": "term_520c6e5b-877f-409d-8228-a19a7b175adb",
+        "id": "term_0cf41f56-b8e1-406e-b443-89b562b16dae",
         "state": "accepted"
       }
     ],
     "prompt": {
-      "requestId": "7eaa697f-1868-4e6d-86f1-fef74d1cd2ae",
+      "requestId": "b558914d-0eb7-4adc-a813-330bcf311461",
       "stages": [
         "input_accepted"
       ],
       "provider": "unsupported",
       "observation": "unsupported",
-      "processIncarnation": "bfae7b87-6671-461d-91c4-ee45e1303fae",
-      "generation": 2,
+      "processIncarnation": "fbdcee0a-e4de-4181-be27-429b32cd9b42",
+      "generation": 13,
       "baselineWorkingSequence": 0,
       "baselineExplicitWorkingStartedAt": null,
       "baselinePermissionSequence": 0,
       "submit": {
-        "pastedAt": 1797317788542,
-        "enteredAt": 1797317789052
+        "pastedAt": 1798169511578,
+        "enteredAt": 1798169512087
       }
     },
     "residualResources": [],
     "next": "Orca wakes you when workers report; end your turn when you're done.",
     "keepOpenByDefault": false,
     "run": {
-      "id": "run_529a6f87ea6e",
+      "id": "run_c11530881db6",
       "objective": "steward project",
       "created": false
     },
     "mutation": {
-      "requestId": "7eaa697f-1868-4e6d-86f1-fef74d1cd2ae",
+      "requestId": "b558914d-0eb7-4adc-a813-330bcf311461",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

@@ -268,7 +268,7 @@ def lane_written(roots: Iterable[Path], path: Path) -> bool:
     by its real path and its identity (`samefile.identity`), so no link, nor a name in another case or form
     that a filesystem folds, leads past it, where a Codex lane's sandbox grants it writes
     (`plainargv.launch_args`) below each project root of `roots`, those steward runs lanes of on this host
-    (`project.registered`): `state/`, `local/cache`, every lane's tree and a plain lane's temporary directory
+    (`project.registered`): `state/`, `local/cache`, every lane's tree and own folder
     (`local/t`); or, of any git directory, all `lanetree.git_dirs` grants there (`linkcheck.GIT_WRITTEN`). Not
     /tmp nor the TMPDIR it writes too, which every process of the host may write, nor a link of the owner's
     whose target a lane swaps once git read it (DESIGN, known limits)."""

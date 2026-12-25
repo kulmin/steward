@@ -12,11 +12,11 @@ from pathlib import Path
 import orcafixtures
 import pytest
 from helpers import CHECKOUT, TIMEOUT, run, steward
-from lanefixtures import git
+from lanefixtures import git, kept
 from orcafixtures import commands, fake_orca, raw, worker_running
 from wording import STEP
 
-from steward import cli, filesystem, lanerecord, lanewatch, orca, orcarepos, orcatree
+from steward import cli, lanerecord, lanewatch, orca, orcarepos, orcatree
 from steward.orcabackend import OrcaBackend
 
 # The fixtures of the Orca lane tests
@@ -60,7 +60,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     # what steward left there is none.
     (worktree / "notes").write_text("the owner's\n")
     again = steward("lane", "retire", lane, cwd=lab.root)
-    held = f"its worktree kept ({filesystem.disk_use(worktree)}): the worktree {worktree} holds work; "
+    held = f"{kept(lab.root, lane)}: the worktree {worktree} holds work; "
     assert again.returncode == 1 and held in again.stderr and worktree.is_dir()
     assert "the work there (uncommitted changes); " in again.stderr
     (worktree / "notes").unlink()

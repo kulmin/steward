@@ -30,7 +30,7 @@ class OrcaTree:
         tree deletes (`laneremove.remove`), its login a link to the owner's (`codexhome.link_login`)."""
         self._orca(orcarepos.ensure_repo, self.root, source)
         worktree = new_tree(self.root, lane)
-        resolved = os.path.realpath(worktree)  # first, as plain's
+        resolved = str(safefiles.real(self.root, worktree))  # first, as plain's
         lanerecord.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
         add_worktree(source, worktree, target)
         lanerecord.update_record(self.root, lane, identity=_identity(Path(resolved)))  # for `restored`

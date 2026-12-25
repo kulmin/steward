@@ -14,7 +14,7 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from helpers import steward
-from lanefixtures import git
+from lanefixtures import git, kept
 from plainfixtures import STEP, worktree_of
 from systemfixtures import needs
 
@@ -40,13 +40,14 @@ def test_a_stop_for_long_with_the_blob_store_planted_is_recorded_and_its_refusal
     store.rename(store.with_name("elsewhere"))
     store.symlink_to("elsewhere")
     if by == "retire":
-        kept = steward("lane", "retire", lane, cwd=lab.root)
-        told, stop = f"steward lane retire: stopped {lane}, not retired: ", ""
+        refused = steward("lane", "retire", lane, cwd=lab.root)
+        told = f"steward lane retire: stopped {lane}, not retired, {kept(lab.root, lane, tree=False)}: "
+        stop = ""
     else:
-        kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+        refused = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
         told, stop = "steward lane start: ", "stopped for `lane start --resume`, which refused: "
-    assert kept.returncode == 1 and kept.stderr.startswith(told), kept.stderr
-    said = kept.stderr.removeprefix(told).removesuffix("\n")
+    assert refused.returncode == 1 and refused.stderr.startswith(told), refused.stderr
+    said = refused.stderr.removeprefix(told).removesuffix("\n")
     remedy = "; clear that, then " + ("retire the lane" if by == "retire" else "resume it")
     assert said.endswith(f"{remedy}. The link: {gitdir / 'HEAD'}"), said
     reason = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.stopped")["reason"]

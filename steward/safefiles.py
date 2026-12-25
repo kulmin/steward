@@ -43,6 +43,11 @@ def local_dir(root: Path) -> Path:
     return root / "local"
 
 
+def real(root: Path, path: Path) -> Path:
+    """`path`, below `local_dir(root)`, by the real path of that alone, never through a lane's link (#842)."""
+    return Path(os.path.realpath(local_dir(root)), path.relative_to(local_dir(root)))
+
+
 def beneath(top: Path, directory: Path, *, make: bool = False) -> int:
     """A descriptor of `directory`, at or below `top`, a directory no lane can replace (the root, its
     `local/`, steward's config directory), each directory from `top` to it made first when `make`. `top` is

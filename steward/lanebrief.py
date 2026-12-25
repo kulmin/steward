@@ -37,18 +37,20 @@ def preamble(
     kind: str,
     repo: Repo,
     worktree: Path,
+    scratch: Path,
     target: dispatch.Target,
     *,
+    temporary: bool,
     issue: int | None,
     pr: int | None,
     sandboxed: bool,
     taken: str = "",
 ) -> str:
-    """The project preamble: who and where the lane is, and the setup it runs first, as written, in a fence
-    longer than any run of backticks it holds, what of its work was `taken` back from GitHub
-    (`dispatch.Adopted`), and, in Codex's sandbox (`sandboxed`), what that setup may
-    write (`plainargv.launch_args`) and how the lane clears the git state its sandbox keeps git from
-    deleting."""
+    """The project preamble: who and where the lane is, its own folder, `scratch` (`agenttmp.own_tmp`), and
+    whether that is its commands' temporary directory (`temporary`), the setup it runs first, as written, in a
+    fence longer than any run of backticks it holds, what of its work was `taken` back from GitHub
+    (`dispatch.Adopted`), and, in Codex's sandbox (`sandboxed`), what that setup may write
+    (`plainargv.launch_args`) and how the lane clears the git state its sandbox keeps git from deleting."""
     if target.mode == "detached":
         checkout = f"{target.sha} (detached, on no branch: PR #{pr}'s exact head)"
     elif target.mode == "pr-branch":
@@ -63,6 +65,12 @@ def preamble(
         f"- Lane: {lane}, kind {kind}",
         f"- Repo: {repo.slug}, worktree {worktree}",
         f"- Checkout: {checkout}",
+        f"- Scratch: {scratch}, for all you make outside the worktree; your retire deletes it. "
+        + (
+            "It is `$TMPDIR`, so temporary files go there by themselves"
+            if temporary
+            else "It is not `$TMPDIR`, as its path leaves a socket's no room, so name it to your commands"
+        ),
     ]
     lines += [f"- Issue: #{issue}"] if issue else []
     lines += [f"- PR: #{pr}"] if pr else []
@@ -88,10 +96,10 @@ def preamble(
         )
         if sandboxed:
             lines.append(
-                "  Your sandbox lets it write the worktree and, of the repository's git directory, its "
-                "objects, refs, reflogs, LFS store and your own git directory, never the repository's config "
-                "nor anything under HOME: a store or cache it needs goes to a path in the worktree the repo "
-                "ignores"
+                "  Your sandbox lets it write the worktree, `Scratch` and, of the repository's git "
+                "directory, its objects, refs, reflogs, LFS store and your own git directory, never the "
+                "repository's config nor anything else under HOME: a store or cache it needs goes to a path "
+                "in the worktree the repo ignores"
             )
         lines += [fence, repo.setup, fence]
     return "\n".join(lines)

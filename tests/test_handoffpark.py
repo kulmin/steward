@@ -9,9 +9,9 @@ from pathlib import Path
 import handofffixtures
 import pytest
 from handofffixtures import UNTIL_TOLD, drained, logged, park, refused, told, unchanged
-from lanefixtures import git, stop
+from lanefixtures import git, kept, stop
 
-from steward import blobs, cli, filesystem, handoffpark, laneaction, lanerecord, lanes, process, refusals
+from steward import blobs, cli, handoffpark, laneaction, lanerecord, lanes, process, refusals
 from steward.move import PAUSED
 from steward.project import register
 
@@ -62,9 +62,7 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
             said = refused(capsys, "--park")
             assert unchanged(lab)
             assert "lane.parked" not in lab.kinds(lane) and worktree.is_dir()
-            must = (
-                f"lane {lane} is stopped, not parked, its worktree kept ({filesystem.disk_use(worktree)}): "
-            )
+            must = f"lane {lane} is stopped, not parked, {kept(lab.root, lane)}: "
             must = f"steward handoff: {must}origin's branch of lane {lane} must hold its HEAD for a park: "
             assert said.startswith(must)
             assert lab.kinds(lane)[-1] == "lane.stopped"
@@ -283,8 +281,8 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
             )
         else:
             assert said.startswith(
-                f"steward handoff: lane {lane} is stopped, not parked: steward cannot read lane {lane}'s "
-                "HEAD, so it cannot tell whether origin holds it; "
+                f"steward handoff: lane {lane} is stopped, not parked, {kept(lab.root, lane, tree=False)}: "
+                f"steward cannot read lane {lane}'s HEAD, so it cannot tell whether origin holds it; "
             )
     finally:
         stop(lab)

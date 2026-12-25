@@ -23,9 +23,11 @@ from rootfixtures import SAMPLES
 from systemfixtures import write_script
 
 from steward import (
+    agenttmp,
     cache,
     cli,
     dispatch,
+    filesystem,
     lanelock,
     lanerecord,
     lanes,
@@ -44,8 +46,6 @@ HAS_TMUX = shutil.which("tmux") is not None
 WAIT, WAIT_CAP = 30, 60
 COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
 OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the coordinator's
-
-
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "Test",
     "GIT_AUTHOR_EMAIL": "test@example.com",
@@ -380,3 +380,11 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch, made):
     monkeypatch.chdir(project)
     yield lab
     stop(lab)
+
+
+def kept(root, lane, *, tree=True):
+    """What a retire that keeps the lane says it keeps, with their sizes: its worktree, but one that is gone
+    or leads through a link (`tree`), and its own folder."""
+    worktree, folder = Path(lanerecord.owned(root, lane)["worktree"]), agenttmp.own_tmp(root, lane)
+    said = f"its worktree kept ({filesystem.disk_use(worktree)}), " if tree else ""
+    return f"{said}its folder {folder} kept ({filesystem.disk_use(folder)})"

@@ -18,6 +18,7 @@ from systemfixtures import write_script
 from wording import WITHHELD
 
 from steward import (
+    agenttmp,
     blobs,
     cli,
     lanelock,
@@ -75,15 +76,16 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
         assert all(launch[launch.index(switch) - 1] == "-c" for switch in switches)
         assert relaunch[: len(launch)] == launch
         # The shared repo's config and hooks are never writable to the lane, only what a commit writes, and
-        # of steward's root the state and the cache's own directory, never one holding the launch records or
-        # the watchers' check copies.
+        # of steward's root the state, the cache's own directory and the lane's own folder (#842), never one
+        # holding the launch records or the watchers' check copies.
         writable = {
             path for path, access in codex_profile(launch).items() if access == "write" and path[0] == "/"
         }
         common = lab.source / ".git"
         gitdir = lanerecord.owned(lab.root, lane)["gitdir"]
         shared = [str(common / name) for name in ("objects", "refs", "logs", "lfs")]
-        assert writable == {str(lab.root / "state"), str(lab.root / "local" / "cache"), *shared, gitdir}
+        own = str(agenttmp.own_tmp(lab.root, lane))
+        assert writable == {str(lab.root / "state"), str(lab.root / "local" / "cache"), own, *shared, gitdir}
         assert (lab.root / "local" / "cache").is_dir()  # so its `steward heavy` can keep a ticket there
         assert relaunch == [*launch, "resume", "thread-42", "-"]
     assert "go ahead" in lab.call(2)["stdin"]

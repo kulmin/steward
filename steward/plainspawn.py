@@ -203,12 +203,12 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
             ) from None
     if record.get("tmp_env") is None:  # its first spawn, the start's, or a relaunch's of a record before #427
         # What its agent gets, set or unset, which every run of it gets again (`plainsupervise._run`): its own
-        # directory, which the start made, else what `environ` names; and so what a retire deletes (DESIGN §2,
-        # #427)
-        pinned = {name: environ.get(name) for name in TMP_NAMES}
-        if own := record.get("tmp"):
-            pinned |= dict.fromkeys(("CLAUDE_CODE_TMPDIR", "TMPDIR"), own[0])
-        tmp = own or list(map(str, agenttmp.agent_tmp(record, pinned)))
+        # folder, which the start made, else what `environ` names; and so what a retire deletes beside that
+        # folder (DESIGN §2, #427)
+        own, tmp = agenttmp.own_env(record, environ), record.get("tmp") or []
+        pinned = {name: environ.get(name) for name in TMP_NAMES} | own
+        if not record.get("tmp_own"):
+            tmp += map(str, agenttmp.agent_tmp({**record, "tmp": None}, pinned))
         lanerecord.update_record(root, lane, tmp_env=pinned, tmp=tmp)
     try:
         # Opened here on both backends, so a log the supervisor could not open is a refusal while nothing

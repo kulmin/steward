@@ -20,7 +20,6 @@ supervisor's start, state and stop in `plainspawn`, and its runs of the agent, `
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -34,6 +33,7 @@ from steward import (
     plainspawn,
     plaintmux,
     refusals,
+    safefiles,
 )
 from steward.dispatch import DispatchBackend, Target, Work, new_tree, worktrees_dir, written
 from steward.lanes import Lane
@@ -58,7 +58,8 @@ class PlainBackend(DispatchBackend):
         worktree = new_tree(self.root, lane)
         # Recorded first: a failed `worktree add` may leave part of it. With its real path, before any agent
         # runs, which every removal checks it still leads to (`linkcheck.followed`).
-        lanerecord.update_record(self.root, lane, worktree=str(worktree), resolved=os.path.realpath(worktree))
+        resolved = str(safefiles.real(self.root, worktree))
+        lanerecord.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
         add_worktree(source, worktree, target)
         return worktree
 

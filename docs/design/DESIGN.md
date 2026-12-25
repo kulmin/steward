@@ -4196,15 +4196,18 @@ writing the URL as the password.
   steward's form, so no line there makes doctor tell the owner to remove the vault or `project.toml` (#451).
   And it WARNs for each file or directory it cannot read, by its path. What it found in each file it keeps in
   `local/secret-scan.json`, whose entries it reads as untrusted, dropping one without every key and reading its
-  file again, and it reads a file again only once its size, mtime or inode changed, or the scrub's patterns or
-  view did: a whole scan of some 2 GB takes over a minute, and doctor runs at every wake of the coordinator.
+  file again, and it reads a file again only once its size, mtime or inode changed, the scrub's patterns or
+  view did, or whether it is read as JSON text did, as for a Codex lane's log first scanned before its launch
+  record was there (#847): a whole scan of some 2 GB takes over a minute, and doctor runs at every wake of the
+  coordinator.
   It writes that file every 2 seconds of a scan (`KEEP_EVERY`) and at its end, so a scan that a signal or a
   time limit cuts off, `SIGKILL` included, loses at most the last 2 seconds and the file it was reading, and the
   next one goes on from there (#839). An entry is the result for one exact state of a file: its path, size, mtime
-  and inode, and the patterns. So a write adds the scan's own entries to those it finds stored, another scan's
-  included, and never weighs two of one file against each other. It drops only entries the scan had started from,
-  once it is past their file and the file no longer matches them or is gone, so the file holds one entry for each
-  file, and a further one only where scans that ran at once saw it in different states, until the next scan.
+  and inode, the patterns, and whether it was read as JSON text. So a write adds the scan's own entries to those
+  it finds stored, another scan's included, and never weighs two of one file against each other. It drops only
+  entries the scan had started from, once it is past their file and the file no longer matches them or is gone,
+  so the file holds one entry for each file, and a further one only where scans that ran at once saw it in
+  different states, until the next scan.
   Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot

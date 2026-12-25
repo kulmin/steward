@@ -61,6 +61,7 @@ FOUND = [
     "a lane log",
     "a colored lane log",
     "a Codex lane log",
+    "a Codex lane log scanned before its launch record",
     "a moved list's blob",
     "a blob of JSON lines",
     "a line cut short",
@@ -103,11 +104,12 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     # A secret-shaped string no write of steward's makes, though a JSON escape's letter stands right before
     # it, by the file and the pattern alone, at every scan, also once the file is read no more; one appended
     # to a file scanned before; one a lane's agent printed into its log, also right after a color or in a
-    # Codex lane's JSON lines; one in a moved list's blob, in a blob of JSON lines, which is no one JSON value
-    # but starts as one, or in a line cut short or behind a duplicate key; one right after a color, ESC or a
-    # C1 in a stored line, as the write path refuses it; one a pattern or a view added since a scan saw the
-    # file clean finds. And a file `get --to-file` of this host made while it is there, however long its
-    # path, by this host's record, which names it by the path it resolves to.
+    # Codex lane's JSON lines, which a scan before its launch record was there read as text; one in a moved
+    # list's blob, in a blob of JSON lines, which is no one JSON value but starts as one, or in a line cut
+    # short or behind a duplicate key; one right after a color, ESC or a C1 in a stored line, as the write
+    # path refuses it; one a pattern or a view added since a scan saw the file clean finds. And a file `get
+    # --to-file` of this host made while it is there, however long its path, by this host's record, which
+    # names it by the path it resolves to.
     if found == "a long path":
         needs("paths past 1024 bytes")
     rotate = "rotate that secret, and remove it there"
@@ -157,15 +159,17 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         with monkeypatch.context() as patched:
             patched.setattr(doctorsecrets, "ESCAPE", re.compile(rb"(?!)"))
             assert clean(project)
-    if found in ("a lane log", "a colored lane log", "a Codex lane log"):
+    if "lane log" in found:
         path = project / "local" / "worktrees" / "lane_x.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"KEY={TOKEN}\n" if found == "a lane log" else f"KEY={ESC}[31m{TOKEN}{ESC}[0m\n")
         why = "which its lane's agent printed"
-    if found == "a Codex lane log":  # `codex exec --json`
-        lanerecord.write_record(project, "lane_x", {"backend": "plain", "agent": "codex"})
+    if "Codex" in found:  # `codex exec --json`
         printed = {"type": "item.completed", "item": {"aggregated_output": f"# deploy token\n{TOKEN}\n"}}
         path.write_text(json.dumps(printed) + "\n")
+        if found == "a Codex lane log scanned before its launch record":
+            assert clean(project)
+        lanerecord.write_record(project, "lane_x", {"backend": "plain", "agent": "codex"})
     if found not in ("a file left", "a long path", "a path through a link"):
         named = {"a new pattern": "new key", "an escaped letter after a token": "AWS access key id"}
         pattern = named.get(found, "GitHub token")

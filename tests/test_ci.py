@@ -10,7 +10,7 @@ import os
 import prfixtures
 import pytest
 from helpers import steward
-from prfixtures import OLD, RUNNING, check, github_runs, pull, ready, slug
+from prfixtures import OLD, RUNNING, check, github_runs, pull, ready
 
 from steward import ci, config, githubwatch
 
@@ -86,22 +86,12 @@ def test_ci_passes_by_the_named_checks_or_once_every_check_seen_has_settled(case
     assert why is None or why in "".join(said), said
 
 
-def rest(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request", app=15368):
-    """What `check` makes, as GitHub's REST API reports it: a check run names no workflow, the workflow run
-    of its check suite does, and a status is listed apart."""
-    if app is None:
-        return {"context": name, "state": state, "created_at": at}
-    done = state not in RUNNING
-    run = {"name": name, "status": "completed" if done else state, "conclusion": state if done else None}
-    run |= {"app": {"id": app, "slug": slug(app)}, "check_suite": {"id": suite}}
-    return run | {"started_at": at, "completed_at": at if done else None}
-
-
 LATER = "2026-01-02T00:00:00Z"  # a re-run's start, after OLD and long before the window ends
 FAILED = "CI has not passed on the head. The checks: {} (failure)"
 NAMED = 'checks = ["test"]\n'
 BY_ACTIONS = NAMED + 'checks_app = "github-actions"\n'
 ELSEWHERE = "CI has not passed on the head. The checks: test (not seen from github-actions, only from {})"
+DISPATCHED = ("test", "success", OLD, 2, 2, "workflow_dispatch")
 # The checks on the head, each as `check` takes it, what both commands then say of CI at T0, and `pr wait`'s
 # exit code; then what project.toml says of the repo's checks, when it does.
 AGREED = {
@@ -173,6 +163,62 @@ AGREED = {
         0,
         BY_ACTIONS,
     ),
+    # The rollup leaves these runs' checks out
+    "a named check of a dispatched run passed": ([("lint",), DISPATCHED], "READY", 0, BY_ACTIONS),
+    "a named check of a dispatched run failed": (
+        [("lint",), ("test", "failure", *DISPATCHED[2:])],
+        FAILED.format("test"),
+        4,
+        BY_ACTIONS,
+    ),
+    "a named check of a dispatched run still runs": (
+        [("lint",), ("test", "in_progress", *DISPATCHED[2:])],
+        "CI has not passed on the head. The checks: test (in_progress)",
+        8,
+        BY_ACTIONS,
+    ),
+    "a named check of a dispatched run has not started": (
+        [("lint",), ("prepare", "in_progress", *DISPATCHED[2:])],
+        "CI has not passed on the head. The checks: test (not seen)",
+        8,
+        BY_ACTIONS,
+    ),
+    "only a dispatched run, no list": ([DISPATCHED], "READY", 0),
+    "a dispatched run within the settle window, no list": (
+        [("lint",), ("test", "success", at(10), *DISPATCHED[3:])],
+        "checks_settle",
+        8,
+    ),
+    "a check no list names of a run GitHub started itself failed": (
+        [("test",), ("review", "failure", OLD, 2, 2, "dynamic")],
+        FAILED.format("review"),
+        4,
+        NAMED,
+    ),
+    "a failed dispatched run, then the workflow dispatched again": (
+        [("test", "failure", *DISPATCHED[2:]), ("test", "success", LATER, 2, 3, "workflow_dispatch")],
+        "READY",
+        0,
+        NAMED,
+    ),
+    "a failure past the first 100 checks of a dispatched run": (
+        [*((f"test{each}", *DISPATCHED[1:]) for each in range(100)), ("late", "failure", *DISPATCHED[2:])],
+        FAILED.format("late"),
+        4,
+    ),
+    "a failure past the first 100 dispatched runs": (
+        [
+            *((f"test{n}", "success", OLD, n, n, "workflow_dispatch") for n in range(1, 101)),
+            ("late", "failure", OLD, 101, 101, "workflow_dispatch"),
+        ],
+        FAILED.format("late"),
+        4,
+    ),
+    "a dispatched run behind 100 later check suites": (
+        [("test", "failure", *DISPATCHED[2:]), *((f"lint{n}", "success", OLD, n, n) for n in range(3, 103))],
+        FAILED.format("test"),
+        4,
+    ),
     "the app's failed run beside a passing status": (
         [("test", "failure"), ("test", "success", LATER, None, 1, "", None)],
         FAILED.format("test"),
@@ -183,25 +229,13 @@ AGREED = {
 
 
 @pytest.mark.parametrize("case", AGREED)
-def test_pr_ready_and_pr_wait_judge_ci_alike_from_gh_and_from_the_cache(lab, case):
+def test_pr_ready_and_pr_wait_judge_ci_alike_from_github_and_from_the_cache(lab, case):
     specs, said, code, *named = AGREED[case]
     toml = lab.root / "project.toml"
     watched = "".join(['slug = "kulmin/app"\nwatch = true\n', *named])
     toml.write_text(toml.read_text().replace('slug = "kulmin/app"\n', watched))
     env = {"STEWARD_CLOCK": T0}
-    checks, listed = [check(*spec) for spec in specs], [rest(*spec) for spec in specs]
-    workflows = [
-        {"check_suite_id": each["checkSuite"]["databaseId"], "event": run["event"]}
-        | {"workflow_id": run["workflow"]["databaseId"]}
-        for each in checks
-        if "checkSuite" in each and (run := each["checkSuite"]["workflowRun"])
-    ]
-    lab.served |= {
-        "runs": [{"workflow_runs": workflows}],
-        "check-runs": [{"check_runs": [each for each in listed if "name" in each]}],
-        "statuses": [[each for each in listed if "context" in each]],
-        "pulls": [pull(lab.head, *checks)],
-    }
+    lab.served["pulls"] = [pull(lab.head, *(check(*spec) for spec in specs))]
     direct = ready(lab, env)
     assert said in direct.stdout and direct.stdout.startswith("READY") == (code == 0), (
         direct.stdout + direct.stderr
@@ -232,13 +266,10 @@ def test_pr_ready_reads_ci_from_github_and_pr_wait_trusts_only_a_fresh_mirror_of
     toml = lab.root / "project.toml"
     watched = toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nwatch = true\n')
     toml.write_text(watched)
-    lab.served |= {
-        "check-runs": [{"check_runs": [rest("test", "failure")]}],
-        "statuses": [[]],
-        "pulls": [pull(head or lab.head, check("test", at=ran))],
-    }
+    lab.served["pulls"] = [pull(head or lab.head, check("test", at=ran))]
     lab.gh.write_text(json.dumps(lab.served))
     githubwatch._tick(lab.root, {**os.environ, "STEWARD_CLOCK": T0}, interval)
+    lab.served["pulls"] = [pull(lab.head, check("test", "failure"))]
     if not stays:
         toml.write_text(watched.replace("watch = true\n", ""))
     env = {"STEWARD_CLOCK": at(-later)}

@@ -2117,7 +2117,7 @@ scripts move to the project skill and plugins.
 | `drain.py`, `show_msgs.py` | `steward inbox drain [--ack <delivery>]` |
 | `lane_stall_monitor.py` (+ the unpushed-commit check from `lane_watch.py`) | `steward watch lanes` |
 | `expect.sh`, `expect_watch.py`, `expectations.done` | `steward expect add\|close\|list`, `steward watch expectations` |
-| `gh_snapshot.py` (the only poller) | `steward watch github` (below): one batched GraphQL request a tick for every `watch = true` repo, so no REST and no ETag, writing the cache's `prs` mirror, with transitions written as events |
+| `gh_snapshot.py` (the only poller) | `steward watch github` (below): one batched GraphQL request a tick for every `watch = true` repo, and one more for the checks it leaves out, so no REST and no ETag, writing the cache's `prs` mirror, with transitions written as events |
 | `pr_monitor.py` | `steward watch prs`: the same SNAPSHOT/CHANGED/ALERT lines, including HOST-MEMORY |
 | `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (0 for yes; each other answer has its own code, never a refusal's 1 or a usage error's 2) |
 | `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pr ready <N>` (#359): one shared gate/Codex/CI classifier (the inventory found 3 to 4 copies that diverge) |
@@ -2620,13 +2620,22 @@ and never repeats an unchanged state:
   machines comes with the lease (B9). Every `--interval` (60 s by default for it) it polls, in one GraphQL
   request through `gh`, the first 100 open PRs of every repo whose `[[repos]]` entry in `project.toml` says
   `watch = true` (default false), and each PR its events leave open, by number, which is how it learns of a
-  merge or a close. It uses no REST, so it needs no ETag. A rate-limited answer (gh's words `rate limit`,
-  for the primary and the secondary limit), to the poll or to the read of a PR's checks or reviews past the
-  first 100, backs it off, twice as long each time in a row from twice the interval, up to an hour, said in
-  one line on stderr, and the tick reads no more; the first tick with no such answer ends the run. A part
-  of an answer GitHub gives an error for instead (a PR, a repo) is skipped and the error said once on
-  stderr, while every other PR and repo is written as ever; a PR asked for by number that GitHub does not
-  find is written `CLOSED` and asked for no more. A PR number past GraphQL's 32-bit `Int` is never asked.
+  merge or a close. It uses no REST, so it needs no ETag. GitHub leaves the checks of some Actions runs out
+  of the rollup that request reads: those a `workflow_dispatch` started, and those of events such as
+  `dynamic`, `workflow_run`, `schedule` and `issue_comment`. The request also lists each head's check suites,
+  so the tick reads the check runs of each Actions suite the rollup holds nothing of, whatever its event, in
+  one more request for all heads together (one per 100 such suites, and one per 100 check runs of a suite with
+  more than 100), and not again once the suite completed, until it changes; when that read fails, no PR that
+  needs it is judged that tick (#868). Of each PR the request holds the first 100 checks, the last 50 check
+  suites and the last 50 reviews; a PR with more of one has all of that one read apart, 100 at a time.
+  GitHub's 500,000 nodes a request and 5,000 points an hour bound the poll; each watched repo and each known
+  open PR adds to both. A rate-limited answer (gh's words `rate limit`, for the primary and the secondary
+  limit), to the poll, to that read or to the read of a PR's checks or reviews past the first page, backs it
+  off, twice as long each time in a row from twice the interval, up to an hour, said in one line on stderr,
+  and the tick reads no more; the first tick with no such answer ends the run. A part of an answer GitHub
+  gives an error for instead (a PR, a repo) is skipped and the error said once on stderr, while every other PR
+  and repo is written as ever; a PR asked for by number that GitHub does not find is written `CLOSED` and
+  asked for no more. A PR number past GraphQL's 32-bit `Int` is never asked.
 - It prints `HEAD <repo>#<N> <sha>` for a PR seen open the first time, again, or at a new head; `REVIEW`
   for each review submitted on the head, with its state, author and first line; `CI` when CI on the head
   changes from pending to passed or failed, or back; `MERGED` and `CLOSED`. Each is an event of
@@ -2634,13 +2643,13 @@ and never repeats an unchanged state:
   watcher reads what it already wrote from those events, folded in the log's order, never from the mirror,
   so a restart or a cache rebuild writes no transition twice.
 - Each tick also writes the cache's `prs` mirror (§3): per PR its title, state, head, every check on the head
-  (paged past the first 100) and the last gate verdict line on the head by the account it polls as, among
-  all the PR's reviews (paged too, when there are more than 100), with
-  the snapshot's time and the time it goes stale, two intervals later. `steward now` shows each open PR of
-  the watched repos from it, with its head, CI and gate verdict (as `pr ready` reads verdicts: GitHub's and
+  and the last gate verdict line on the head by the account it polls as, among all the PR's reviews, with the
+  snapshot's time and the time it goes stale, two intervals later. `steward now` shows each open PR of the
+  watched repos from it, with its head, CI and gate verdict (as `pr ready` reads verdicts: GitHub's and
   `gate record`'s), and its title, withheld when it holds a secret-shaped string, and calls no GitHub; a PR
   whose snapshot is no longer fresh says `stale, read <age> ago` beside them.
-- **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`: of each check only the latest
+- **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`, over the same checks, as the
+  watcher and `pr ready` read them from GitHub with the same code (`ci`): of each check only the latest
   attempt counts, a check being a status's context, a GitHub Actions check run's name, workflow id and
   event, or any other check run's name and app. That key is at least as fine as the one `gh pr checks`
   keeps, which takes a workflow by its name and reads no app, so steward never merges two checks gh keeps
@@ -4184,16 +4193,14 @@ writing the URL as the password.
   it shows one, each through the write path's `scrub.found`, so the scan and the scrub cannot drift: the text
   as stored, and in JSON text the text with each JSON escape read as the character it stands for, as its
   writer's scrub read its strings. That view also reads a line cut short and every value of a duplicate key,
-  and walks no parse, so no depth stops doctor. JSON text is a day file's, a lane's log unless its launch
-  record names an agent other than Codex (`codex exec --json`), and a blob whose first byte past JSON
-  whitespace is `[` or `{`, as a moved field's that is no text does, told without building a parse; a Claude
-  lane's log and every other blob are text, where a backslash is just a backslash. So a lane's log whose
-  launch record is missing or cannot be read is never taken for text alone, and one that quotes JSON may FAIL
-  until that record can be read (#847). No byte tells a moved list's blob from a text blob that is
-  itself such JSON or only starts like it (JSON lines, a TOML table's `[name]`), so a token-shaped word right
-  after an escape in that text FAILs though its write passed, and stays a FAIL, as a blob is never removed: a
-  FAIL asks the owner to look, the cheaper error than a token unseen. `scrub.found` reads a text in three
-  views, and finds a token any of them shows: as it is; as a terminal shows it, a color (SGR), the erase to
+  and walks no parse, so no depth stops doctor. JSON text is a day file's, every lane's log, as any agent
+  may print JSON (#852), and a blob whose first byte past JSON whitespace is `[` or `{`, as a moved field's
+  that is no text does, told without building a parse; every other blob is text, where a backslash is just a
+  backslash. No byte tells a moved list's blob from a text blob that is itself such JSON or only starts like it
+  (JSON lines, a TOML table's `[name]`), so a token-shaped word right after an escape in that text, or in a
+  lane's log of plain text, FAILs, and in a blob stays a FAIL, as a blob is never removed: a FAIL asks the
+  owner to look, the cheaper error than a token unseen. `scrub.found` reads a text in three views, and finds a
+  token any of them shows: as it is; as a terminal shows it, a color (SGR), the erase to
   its right that grep prints after one and an OSC (a hyperlink's included) as nothing, so a color's final
   letter right before a token hides it from no left guard, and a color or a link inside a word still reads as
   that word, every other string (a DCS, an SOS, a PM or an APC) as its payload between line breaks, so the
@@ -4228,9 +4235,8 @@ writing the URL as the password.
   And it WARNs for each file or directory it cannot read, by its path. What it found in each file it keeps in
   `local/secret-scan.json`, whose entries it reads as untrusted, dropping one without every key and reading its
   file again, and it reads a file again only once its size, mtime or inode changed, the scrub's patterns or
-  view did, or whether it is read as JSON text did, as for a Claude lane's log first scanned before its launch
-  record was there: a whole scan of some 2 GB takes over a minute, and doctor runs at every wake of the
-  coordinator.
+  view did, or whether it is read as JSON text did: a whole scan of some 2 GB takes over a minute, and doctor
+  runs at every wake of the coordinator.
   It writes that file every 2 seconds of a scan (`KEEP_EVERY`) and at its end, so a scan that a signal or a
   time limit cuts off, `SIGKILL` included, loses at most the last 2 seconds and the file it was reading, and the
   next one goes on from there (#839). An entry is the result for one exact state of a file: its path, size, mtime

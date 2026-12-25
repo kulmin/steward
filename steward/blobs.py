@@ -78,36 +78,22 @@ def put(root: Path, content: bytes) -> str:
                 return PREFIX + sha
         except (BlobError, OSError):  # missing, refused or unreadable: write the right bytes over it
             pass
-        # A new name (O_EXCL) no lane can predict, so no FIFO or link a lane plants there takes the write.
+        # A name no lane can predict, so no FIFO or link a lane plants there stops the write.
         staging = f".{sha[:12]}.{os.urandom(8).hex()}.tmp"
         try:
-            descriptor = os.open(
-                staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fan_out
+            safefiles.write_and_rename(
+                content, staging, sha, src_dir_fd=fan_out, dst_dir_fd=fan_out, mode=0o644
             )
-        except FileNotFoundError:  # the opened fan-out directory was removed, so nothing can land in it
-            raise _removed(store / sha[:2]) from None
-        except OSError as error:
-            raise _unusable(store / sha[:2] / staging, error) from None
-        try:
-            try:
-                with os.fdopen(descriptor, "wb") as file:
-                    file.write(content)
-                    file.flush()
-                    os.fsync(file.fileno())
-                    os.fchmod(file.fileno(), 0o644)
-                os.replace(staging, sha, src_dir_fd=fan_out, dst_dir_fd=fan_out)
-            except BaseException:
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(staging, dir_fd=fan_out)
-                raise
         except IsADirectoryError:  # the rename, onto a directory under the hash
             raise safefiles.planted(store / sha[:2] / sha) from None
-        except FileNotFoundError:  # the rename, of a staging file a lane removed
-            raise BlobError(
+        except FileNotFoundError as error:
+            if error.filename2 is None:  # the open: the fan-out was removed, so nothing can land in it
+                raise _removed(store / sha[:2]) from None
+            raise BlobError(  # the rename, of a staging file a lane removed
                 f"{store / sha[:2] / staging} was removed before it was renamed to {sha}, so the blob is not"
                 " stored: run the command again"
             ) from None
-        except OSError as error:  # the write or the rename, for want of space, say
+        except OSError as error:  # any step, for want of access or space, say
             raise _unusable(store / sha[:2] / staging, error) from None
     finally:
         for descriptor in descriptors:

@@ -243,35 +243,54 @@ def contents(
 
 
 def replace(path: Path, text: str | bytes, *, top: Path, aside: Path | None = None) -> None:
-    """Make `text`, as UTF-8 or its bytes, the whole of the file at `path`, by a staging file beside it, or in
-    the directory `aside` on its filesystem, and a rename, in its directory as reached from `top` (`beneath`),
-    made first. The staging file is new, at a name no lane can predict (O_EXCL, O_NOFOLLOW), so no FIFO or
-    link a lane plants beside `path` hangs the write or sends it elsewhere (#208). An interrupt reaches the
-    caller as itself, never as the OSError of a clean-up, and leaves no staging file (#848)."""
-    left = memoryview(text.encode() if isinstance(text, str) else text)
+    """Make `text`, as UTF-8 or its bytes, the whole of the file at `path` (`write_and_rename`), by a staging
+    file beside it, or in the directory `aside` on its filesystem, in its directory as reached from `top`
+    (`beneath`), made first. No lane can predict the staging file's name, so no FIFO or link a lane plants
+    beside `path` stops the write (#208)."""
+    content = text.encode() if isinstance(text, str) else text
     directory = beneath(top, path.parent, make=True)
     staging = f".{path.name}.{os.urandom(8).hex()}"
     try:
         staged = beneath(aside.parent, aside) if aside else os.dup(directory)
         try:
             with named((aside or path.parent) / staging, path):
-                try:
-                    descriptor = os.open(
-                        staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=staged
-                    )
-                    # Unbuffered, as a buffer's flush at the close may fail in place of an interrupt
-                    with os.fdopen(descriptor, "wb", buffering=0) as file:
-                        while left:
-                            left = left[file.write(left) :]
-                    os.replace(staging, path.name, src_dir_fd=staged, dst_dir_fd=directory)
-                except BaseException:
-                    # No `suppress`: a Ctrl-C in its own code would skip the unlink
-                    try:  # noqa: SIM105
-                        os.unlink(staging, dir_fd=staged)
-                    except OSError:  # gone, as after the rename, or the lesser error
-                        pass
-                    raise
+                write_and_rename(content, staging, path.name, src_dir_fd=staged, dst_dir_fd=directory)
         finally:
             os.close(staged)
     finally:
         os.close(directory)
+
+
+def write_and_rename(
+    content: bytes,
+    staging: str | Path,
+    path: str | Path,
+    *,
+    src_dir_fd: int | None = None,
+    dst_dir_fd: int | None = None,
+    mode: int | None = None,
+) -> None:
+    """Write `content` to `staging`, a new file (O_EXCL, O_NOFOLLOW), and rename it to `path`, each relative
+    to its directory's descriptor as `os.replace` takes them. A file others read has a `mode`: it gets that,
+    and is on the disk before it is renamed; any other is steward's user's alone. An interrupt reaches the
+    caller as itself, never as the OSError of a clean-up, and leaves no staging file (#848)."""
+    left = memoryview(content)
+    try:
+        descriptor = os.open(
+            staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=src_dir_fd
+        )
+        # Unbuffered, as a buffer's flush at the close may fail in place of an interrupt
+        with os.fdopen(descriptor, "wb", buffering=0) as file:
+            while left:
+                left = left[file.write(left) :]
+            if mode is not None:
+                os.fchmod(file.fileno(), mode)
+                os.fsync(file.fileno())
+        os.replace(staging, path, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+    except BaseException:
+        # No `suppress`: a Ctrl-C in its own code would skip the unlink
+        try:  # noqa: SIM105
+            os.unlink(staging, dir_fd=src_dir_fd)
+        except OSError:  # gone, as after the rename, or the lesser error
+            pass
+        raise

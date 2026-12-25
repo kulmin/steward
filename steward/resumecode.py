@@ -43,7 +43,7 @@ def stale_virtualenvs(root: Path, checkout: Path) -> bool:
     # Where `checkout` was, as a whole path: never `/p/src/app` in `/home/u/p/src/app`, a root that moved
     # there from `/p`, nor `<old>` in the root's own paths, where `old` is above or below the root
     was = os.fsencode(old / checkout.relative_to(root))
-    if len(was) >= samefile.PATH_MAX:  # the system opens none that long: no virtualenv was made there (#853)
+    if samefile.too_long(was):  # the system opens none that long: no virtualenv was made there (#853)
         return False
     named = re.compile(rb"(?<![^\s!\"'=])" + re.escape(was) + rb"(?![^/\s\"')])")
 

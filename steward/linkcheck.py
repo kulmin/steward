@@ -246,7 +246,8 @@ def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | Non
         paths = dispatch.resolved(launch)
         if link := linked(paths):
             return (f"{link} is a link{FOUND}",)
-        now = samefile.real(launch["worktree"])  # where a lane's link leads
+        # where a lane's link leads; one longer than the system opens leads nowhere (#853)
+        now = named if samefile.too_long(named := launch["worktree"]) else os.path.realpath(named)
         if not samefile.same(now, paths[0]):
             astray = f"{launch['worktree']} leads elsewhere than to {paths[0]}, as at its start"
             return Marked((astray,)).marked("It leads to", Written(now))

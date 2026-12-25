@@ -22,12 +22,12 @@ def real(path: Path | str) -> str:
     never the chain's own directory. Under a cwd with no name, as a removed one, `path` as it is (#247): an
     absolute one needs no cwd, as `realpath` reads none for it, and a relative one still runs through the
     chain, so it names nothing for the same reason. The removed directory is not that reason: a `..` from
-    it still reaches its old parent. So does a path longer than the system opens (`_too_long`) come back,
+    it still reaches its old parent. So does a path longer than the system opens (`too_long`) come back,
     which `realpath` walks in time that grows with the square of its length (#853). For every path a record,
     the environment or a flag names, none of which holds a NUL; a symlink loop resolves, as `realpath`
     resolves it."""
     with contextlib.suppress(RecursionError):
-        if not _too_long(path):
+        if not too_long(path):
             return os.path.realpath(path)
     try:
         return os.path.join(os.getcwd(), path)
@@ -54,7 +54,7 @@ def identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     stat, and the names below it, as text: a path compared before it is made or after it is gone is the same
     as another only where the names that do not exist yet, or no longer do, are the same text below one
     directory. So it never equals a path that exists, and an unreadable one compares no looser than its
-    text did. One longer than the system opens (`_too_long`) is below no directory: only its own text equals
+    text did. One longer than the system opens (`too_long`) is below no directory: only its own text equals
     it. A path that resolves now is its file's own, as the kernel follows its links at this call, with
     no names below: what its real path's stat gives, without the walk of every name `realpath` makes in
     Python, which every `safefiles.planted` check runs (#416)."""
@@ -71,7 +71,7 @@ def _walked(path: Path | str) -> tuple[list[tuple[tuple[int, int], int]], tuple[
     steward can stat, from / down, each with how many of the path's parts lead to it, after a (0, 0) that no
     file has; and those parts. In one walk, which ends where the system takes no longer path, as a short
     path's links may lead to a real one of any length."""
-    if _too_long(path):
+    if too_long(path):
         return [((0, 0), 0)], (os.fspath(path),)
     parts = Path(real(path)).parts
     found, up = [((0, 0), 0)], ""
@@ -87,6 +87,6 @@ def _walked(path: Path | str) -> tuple[list[tuple[tuple[int, int], int]], tuple[
     return found, parts
 
 
-def _too_long(path: Path | str) -> bool:
+def too_long(path: Path | str | bytes) -> bool:
     """Whether `path`, as given, is longer than the system opens by name (`PATH_MAX`), so it names nothing."""
     return len(os.fsencode(path)) >= PATH_MAX

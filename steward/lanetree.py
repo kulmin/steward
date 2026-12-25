@@ -100,9 +100,9 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     paths (`dispatch.resolved`), never git, which deletes by name, and deletes nothing through a link nor
     anything that was not in the two (#214). The git directory stays while git records it at another tree that
     is there, as a prune judges it, never by a path git reads from a file the lane may write; a locked tree,
-    which git keeps, never comes here (`laneremove.remove`). Returns what of the two is still there, one cause
-    at a time, a link that keeps it first (`linkcheck.linked`), with the remedy that clears it; a link a
-    process the lane left swaps in meanwhile may go unnamed. Never raises."""
+    which git keeps, never comes here (`locked`). Returns what of the two is still there, one cause at a
+    time, a link that keeps it first (`linkcheck.linked`), with the remedy that clears it; a link a process
+    the lane left swaps in meanwhile may go unnamed. Never raises."""
     tree, *rest = paths = dispatch.resolved(launch)
     path, gitdir = Path(launch["worktree"]), rest[0] if rest else None
     there, at = None, linkcheck.linked(paths)
@@ -145,6 +145,14 @@ def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear 
     else:
         state = "its git link gone" if gitdir is not None else "no git directory on record"
     return Marked((f"the worktree {worktree}, {state}: ", *cause)).then(f"; {remedy}, then retire the lane")
+
+
+def locked(worktree: Path, gitdir: Path | None) -> list[tuple[str, ...]]:
+    """The worktree as its refusal names it (`left`) while git keeps it locked (`git worktree lock`), which
+    neither git, Orca nor steward removes; else none."""
+    if gitdir and os.path.lexists(lock := gitdir / "locked"):
+        return [left(worktree, gitdir, f"git keeps it locked ({lock})")]
+    return []
 
 
 def whole(worktree: Path, gitdir: Path | None) -> bool:

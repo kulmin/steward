@@ -853,7 +853,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`removing`, as an Orca before 1.4.269 answers at once), which steward does not read, names the Orca it
   reads; 1.4.305's answer that it kept the tree as git lists a checkout at its path, or it could not ask git
   (`replacementCheckoutAtPath`, exit 1), and any other failure, what to clear. A tree git keeps locked (`git worktree lock`) is removed by
-  neither backend, and the refusal names the lock. A retire holds the lane's lock while Orca's `worktree rm`
+  neither backend, also when it was locked only while Orca was removing it, and the refusal names the lock. A retire holds the lane's lock while Orca's `worktree rm`
   runs, up to `orca.CALL_TIMEOUT`, which no watcher refuses on: `watch lanes`
   leaves the lane to a later tick and the inbox watcher holds its batch (below, #127). The
   lane's branch is kept, and named in the receipt, on every path: it holds either nothing the base lacks,

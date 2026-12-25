@@ -81,11 +81,11 @@ Each rule carries its reason and, where there is one, the owner's words.
   container, and anything you made elsewhere. A stack that was up before you stays, its data too. A copy of a
   database or of customers' data goes as soon as its check is done. Never make another git worktree, by the
   command, a tool or a sub-agent's isolation: the project's checkout lists it even after your retire. Another
-  commit is a clone in `Scratch`, there only to run it and deleted once its run has ended:
-  `git clone -q --no-checkout <your worktree's origin URL> <Scratch>/<name>`, then
-  `git -C <Scratch>/<name> checkout -q <full SHA>`. Commit, push and take SHAs in your worktree alone. Never
-  delete unsaved work (unpushed commits, uncommitted changes, unreported results), what is not yours, or a
-  file git tracks with `rm`; write every path out in full, never from a variable (empty, `"$dir"/*` deletes
+  commit, fetched in your worktree first, is a clone, there only to run it, then deleted:
+  `git clone -q --shared --no-checkout -o local -c remote.origin.promisor=true -c remote.origin.url=<origin URL> <worktree> <Scratch>/<name>`,
+  then `git -C <Scratch>/<name> checkout -q <full SHA>`. Commit, push and take SHAs in your worktree alone.
+  Never delete unsaved work (unpushed commits, uncommitted changes, unreported results), what is not yours, or
+  a file git tracks with `rm`; write every path out in full, never from a variable (empty, `"$dir"/*` deletes
   from the root) or a command's output. "do not keep data for the sake of keeping data, clean up after
   yourself"
 - **Run only the tests of the code you changed,** naming their files; never a whole suite, a repeat loop or

@@ -73,11 +73,11 @@ def role(
     (`lanerecord.at`); every lane's worktree is under the root's `local/`, so that lookup comes first, and the
     rest of `local/` is never the coordinator's: a lane may cd up out of its worktree. The cwd is physical
     (getcwd), and `local/`, the root and the worktrees compare by identity past every link
-    (`samefile.within`), so a symlinked `local/` never moves a cwd out of its lane or `local/`, nor a lane out
-    of the worktree `$ORCA_WORKTREE_ID` names, in whatever case git recorded it. A linked
-    git worktree that `$ORCA_WORKTREE_ID` names is a lane's whatever root owns it or a command targets
-    (`_linked`, #136). A lane that clears the variable may init a root, and #124 still leaves Orca alone. A
-    lane a variable names in another case is its record's own name (`lanerecord.named`, #482)."""
+    (`samefile.cwd_within`), so a symlinked `local/` never moves a cwd out of its lane or `local/`, nor a lane
+    out of the worktree `$ORCA_WORKTREE_ID` names, in whatever case git recorded it. A linked git worktree
+    that `$ORCA_WORKTREE_ID` names is a lane's whatever root owns it or a command targets (`_linked`, #136). A
+    lane that clears the variable may init a root, and #124 still leaves Orca alone. A lane a variable names
+    in another case is its record's own name (`lanerecord.named`, #482)."""
     if environ.get("STEWARD_LANE"):
         lane = lanerecord.named(launches, environ["STEWARD_LANE"])
         return "lane", lane, ("STEWARD_LANE=", Written(environ["STEWARD_LANE"]))
@@ -97,7 +97,7 @@ def role(
         return "lane", lane, (f"the cwd is the worktree of {lane}",)
     if root is not None and in_local(cwd, root):
         return "unknown", None, (f"the cwd is under {root / 'local'}, in no live lane's worktree",)
-    if root is not None and samefile.within(cwd, root):
+    if root is not None and samefile.cwd_within(cwd, root):
         return "coordinator", None, ("the cwd is at or below the project root",)
     return "unknown", None, ("not a lane, and the cwd is outside the project root",)
 
@@ -115,9 +115,9 @@ def _linked(worktree: Path) -> bool:
 
 
 def in_local(cwd: Path, root: Path) -> bool:
-    """Whether the (physical) cwd is under the root's `local/`, by identity (`samefile.within`): only a lane
-    process is there."""
-    return samefile.within(cwd, root / "local")
+    """Whether the (physical) cwd is under the root's `local/`, by identity (`samefile.cwd_within`): only a
+    lane process is there."""
+    return samefile.cwd_within(cwd, root / "local")
 
 
 def backend(configured: str, terminal: tuple[bool, tuple[str, ...]]) -> tuple[str, tuple[str, ...]]:

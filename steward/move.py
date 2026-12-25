@@ -6,6 +6,7 @@ moves from (`moving`), and what init moves or removes of what still leads there 
 from __future__ import annotations
 
 import contextlib
+import errno
 import itertools
 import os
 import unicodedata
@@ -103,12 +104,15 @@ def pause(root: Path, environ: Mapping[str, str], *, check: bool = False) -> lis
 
 
 def paused(root: Path) -> list[str]:
-    """The folders `pause` paused for a move of `root` that `unpause` has not resumed."""
+    """The folders `pause` paused for a move of `root` that `unpause` has not resumed; none for a path the
+    registry names that is longer than the system opens (#853)."""
     local = safefiles.local_dir(root)
     try:
         return safefiles.contents(local / PAUSED, whose="steward", top=local).decode().splitlines()
-    except FileNotFoundError:
-        return []
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENAMETOOLONG):
+            return []
+        raise
 
 
 def _moving(root: Path, environ: Mapping[str, str]) -> Path | None:

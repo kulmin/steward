@@ -14,11 +14,12 @@ from types import SimpleNamespace
 
 import plainfixtures
 import pytest
+from faketools import ORCA_FAKES
 from gitfixtures import FOUND
 from helpers import CHECKOUT, TIMEOUT, steward
 from lanefixtures import git, kept
 from plainfixtures import AS_STEP, worktree_of
-from systemfixtures import needs
+from systemfixtures import needs, write_script
 
 from steward import agenttmp, cli, filesystem, lanerecord, laneremove, lanes, linkcheck
 
@@ -347,15 +348,30 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
                 at = at.parent
 
 
-@pytest.mark.parametrize("directory", ["there", "gone"])
-def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, directory):
+@pytest.mark.parametrize(
+    ("either_lab", "directory"),
+    [
+        *((backend, directory) for backend in ("plain", "orca") for directory in ("there", "gone")),
+        ("orca", "locked, a file gone, as Orca removes it"),
+    ],
+    indirect=["either_lab"],
+)
+def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, fake_bin, directory):
     # Git refuses to remove a locked tree, as Orca does, and so does steward: the retire keeps all of it, the
     # lock, its git directory and HEAD, and names the lock, which once the owner lifts it, the retire removes.
+    # So too when the lock comes, and a file goes, only once Orca was asked to remove the tree (#846).
     lab = either_lab
     lane = lab.worked("--kind", "author")
     launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
-    git("worktree", "lock", str(worktree), cwd=lab.source)
+    late, tracked = directory.startswith("locked"), worktree / "README"
+    if late:
+        git("checkout", "--quiet", "--detach", cwd=worktree)  # as the retire does before it asks Orca
+        locks = f"git -C '{lab.source}' worktree lock '{worktree}'; rm '{tracked}'"
+        asked = f'case "$*" in *"worktree rm"*) {locks};; esac'
+        write_script(fake_bin / "orca-ide", f"{asked}\n{ORCA_FAKES['stateful']}")
+    else:
+        git("worktree", "lock", str(worktree), cwd=lab.source)
     head = (gitdir / "HEAD").read_text()
     if directory == "gone":
         shutil.rmtree(worktree)
@@ -363,7 +379,11 @@ def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, 
     kept = steward("lane", "retire", lane, cwd=lab.root)
     locked = f"git keeps it locked ({gitdir / 'locked'}); clear that, then retire the lane\n"
     assert kept.returncode == 1 and locked in kept.stderr, kept.stderr
-    assert (gitdir / "HEAD").read_text() == head and worktree.exists() == (directory == "there")
+    assert (gitdir / "HEAD").read_text() == head and worktree.exists() == (directory != "gone")
     git("worktree", "unlock", str(worktree), cwd=lab.source)
+    if late:
+        assert not tracked.exists()
+        git("checkout", "--", tracked.name, cwd=worktree)  # missing, it counts as the lane's work
+        write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and not gitdir.exists() and not worktree.exists(), retired.stderr

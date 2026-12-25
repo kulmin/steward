@@ -13,7 +13,7 @@ from pathlib import Path
 
 from steward import codexhome, lanerecord, orca, orcarepos, safefiles
 from steward.dispatch import Target, new_tree, resolved
-from steward.lanetree import add_worktree, counts_as_worktrees, left, remove_worktree
+from steward.lanetree import add_worktree, counts_as_worktrees, left, locked, remove_worktree
 from steward.owngit import lane_git
 from steward.refusals import Marked, Refused, Written, parts
 
@@ -113,6 +113,8 @@ class OrcaTree:
                 if error.code != orca.NOT_FOUND and not (error.said or "").startswith(orca.REFUSED):
                     failed = Marked(("Orca's `worktree rm` failed (", *orca.said(error))).then(")")
                     return [left(worktree, gitdir, *failed, remedy=_retried(error))]
+            if held := locked(worktree, gitdir):  # since the look before this removal, so Orca refused it
+                return held
         # An Orca removal a retire stopped waiting for may still run. It moves the lane's tree at most twice:
         # aside, only while the tree is at its path with its `.git`, then, when its look after that move
         # fails (as once steward's deletion took that `.git` in the tree it moved), back to the path, or

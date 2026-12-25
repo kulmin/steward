@@ -18,7 +18,7 @@ from steward.refusals import Marked, Written
 
 # What the secret scan found in each file, in `local/`, which a file whose size, mtime and inode are unchanged
 # reuses while the scrub's patterns are too: a rescan of every log and blob takes over a minute once they hold
-# some 2 GB
+# some 2 GB. The keys before `found`, the last, are the exact state of the file that it is the result for
 SCANNED = "secret-scan.json"
 SCAN = {"path": str, "size": int, "mtime": int, "inode": int, "scrub": str, "found": str}
 # Seconds of a scan after which it keeps what it has found so far, so one that is cut off, by a signal or its
@@ -59,20 +59,24 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     this host's record of them in `local/` alone (`secretrequest.left`), never a path a lane may write into
     the log (#451). A file is read again only once it or the scrub's patterns changed since the last scan
     (SCANNED), whose entries are untrusted: one without every key is dropped, and its file read again. A scan
-    keeps its entries as it goes (KEEP_EVERY), so the next one goes on from where a cut one ended, and beside
-    them those it finds stored by then, another scan's too: of a file both hold, the one with the later mtime.
-    A place that cannot be read is a WARN by its path."""
+    saves as it goes (KEEP_EVERY), so the next one goes on from where a cut one ended. An entry is for one
+    exact state of a file, so a save adds the scan's own to those stored by then, another scan's too, and
+    drops only those it started from that no file it has reached matches and none ahead of it can. A place
+    that cannot be read is a WARN by its path."""
     local = safefiles.local_dir(root)
 
-    def remembered() -> dict[str, dict]:
+    def remembered() -> dict[tuple, str | None]:
         entries = shapes.stored(local / SCANNED, [SCAN], top=local) or []
-        return {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
+        rows = ([entry[name] for name in SCAN] for entry in entries if entry.keys() >= SCAN.keys())
+        return {tuple(state): shown for *state, shown in rows}
 
     memo, found, kept, saved = remembered(), [], {}, time.monotonic()
 
-    def keep(entries: dict[str, dict]) -> None:
+    def keep() -> None:
+        others = {each: was for each, was in remembered().items() if each not in memo or each[0] in ahead}
+        entries = [dict(zip(SCAN, (*each, was), strict=True)) for each, was in (others | kept).items()]
         with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
-            safefiles.replace(local / SCANNED, json.dumps([*entries.values()]), top=local)
+            safefiles.replace(local / SCANNED, json.dumps(entries), top=local)
 
     # As `eventread.log_files` lists them, each unreadable directory a WARN
     hosts = [
@@ -97,32 +101,26 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
         *((blob, made, None) for blob in stored),
         *((tee, agents, tee.name in codex) for tee in printed),
     ]
+    ahead = {str(path) for path, _, _ in files}  # those the scan has yet to reach
     for path, why, decoded in files:
+        ahead.remove(str(path))
         try:
             status = os.lstat(path)  # before the read, so a write after it is read at the next scan
-            key = {"path": str(path), "size": status.st_size}
-            key.update(mtime=status.st_mtime_ns, inode=status.st_ino, scrub=version)
-            entry = memo.get(str(path), {})
-            if any(entry.get(name) != value for name, value in key.items()):
-                content = safefiles.contents(path)
-                entry = {**key, "found": _scanned(content, decoded)}
+            state = (str(path), status.st_size, status.st_mtime_ns, status.st_ino, version)
+            shown = memo[state] if state in memo else _scanned(safefiles.contents(path), decoded)
         except OSError as error:
             found.append(
                 ("WARN", f"{path} cannot be scanned for secrets: {getattr(error, 'strerror', None) or error}")
             )
             continue
-        kept[str(path)] = entry
-        if entry is not memo.get(str(path)) and time.monotonic() - saved >= KEEP_EVERY:
-            # With the entries of the files it has yet to reach, and another scan's newer one of a file that
-            # changed after this one read it
-            now = remembered()
-            own = {name: each for name, each in kept.items() if now.get(name, each)["mtime"] <= each["mtime"]}
-            keep(now | own)
+        kept[state] = shown
+        if state not in memo and time.monotonic() - saved >= KEEP_EVERY:
+            keep()
             saved = time.monotonic()
-        if entry.get("found"):
+        if shown:
             rotate = "rotate that secret, and remove it there"
-            found.append(("FAIL", f"{path} holds a secret-shaped string ({entry['found']}), {why}: {rotate}"))
-    keep(kept)
+            found.append(("FAIL", f"{path} holds a secret-shaped string ({shown}), {why}: {rotate}"))
+    keep()
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
     found += [
         ("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in secretrequest.left(root)

@@ -198,7 +198,8 @@ def test_a_scan_cut_off_part_of_the_way_keeps_what_it_read_and_the_next_goes_on_
 ):
     # At the third of four blobs, by what a signal raises: neither a first scan nor one after a blob changed
     # makes the next one read again a blob that was done, before the cut, by a scan before it or by one that
-    # ran while it did, which also read one that changed after the cut scan had
+    # ran while it did, which also read one that changed after the first scan had, cut or whole. Nor is one
+    # whose time went back read twice, and the outdated entries of blobs that change do not pile up
     blobs = [project / "state" / "blobs" / "ab" / ("ab" + f"{number:062}") for number in range(4)]
     blobs[0].parent.mkdir(parents=True)
     for blob in blobs:
@@ -235,10 +236,20 @@ def test_a_scan_cut_off_part_of_the_way_keeps_what_it_read_and_the_next_goes_on_
         blob.write_text("changed since\n")
     assert reads(cut=blobs[2]) == [blobs[1]]
     assert reads() == [blobs[2]]
-    for blob in blobs[1:]:
-        blob.write_text("changed again\n")
-    assert reads(cut=blobs[2], meanwhile=blobs[1]) == [blobs[1]]
-    assert reads() == []
+    for cut, read in ((blobs[2], [blobs[1]]), (None, blobs[1:])):
+        for blob in blobs[1:]:
+            blob.write_text(f"changed again, then cut at {cut}\n")
+        assert reads(cut=cut, meanwhile=blobs[1]) == read
+        assert reads() == []
+    for blob in blobs:
+        os.utime(blob, (0, 0))
+    assert reads(cut=blobs[2]) == blobs[:2]
+    assert reads(cut=blobs[3]) == [blobs[2]]
+    for length in range(1, 4):
+        for blob in blobs[:2]:
+            blob.write_text(f"KEY={TOKEN}\n" + "x" * length)
+        assert reads(cut=blobs[1]) == [blobs[0]]
+    assert len(json.loads((project / "local" / doctorsecrets.SCANNED).read_text())) == len(blobs)
 
 
 @pytest.mark.parametrize(
@@ -316,10 +327,11 @@ def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, p
     ],
 )
 def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read(
-    vault, project, tmp_path, case
+    vault, project, tmp_path, monkeypatch, case
 ):
-    # A line with a lone surrogate's escape is scanned past; a memo entry without every key is dropped and its
-    # file read again; a directory doctor cannot read is a WARN by its path. None stops doctor.
+    # A line with a lone surrogate's escape is scanned past; a memo entry without every key, or with a null or
+    # a wrong value, is no result, and its file is read again; a directory doctor cannot read is a WARN by its
+    # path. None stops doctor.
     own = eventread.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
     own.parent.mkdir(parents=True, exist_ok=True)
     why = "which no write of steward's makes: rotate that secret, and remove it there"
@@ -331,11 +343,18 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
         return
     if case == "a malformed memo":
         own.write_text(json.dumps({"kind": "note", "data": {"text": TOKEN}}) + "\n")
+        monkeypatch.setattr(doctorsecrets, "KEEP_EVERY", 0)
         assert scanned(project) == [flagged]
         memo = project / "local" / doctorsecrets.SCANNED
         [entry] = json.loads(memo.read_text())
-        memo.write_text(json.dumps([{}, {key: entry[key] for key in entry if key != "found"}]))
-        assert scanned(project) == [flagged]
+        clean_entry = {**entry, "found": None}
+        for wrong in (
+            [{}, {key: entry[key] for key in entry if key != "found"}],
+            [{**clean_entry, "mtime": None}],
+            [{**clean_entry, "mtime": str(entry["mtime"])}],
+        ):
+            memo.write_text(json.dumps(wrong))
+            assert scanned(project) == [flagged]
         return
     if os.geteuid() == 0:
         pytest.skip("root reads a mode-000 directory")

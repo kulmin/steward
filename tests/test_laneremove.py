@@ -232,14 +232,21 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     assert not os.path.lexists(worktree) and not os.path.lexists(gitdir)
 
 
-def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(either_lab):
-    # Git refuses to remove a tree whose `.git` points elsewhere, and so Orca's removal fails, as Orca answers
-    # once it ended it; steward then removes the tree and its own registration, so no list of git's (nor
+@pytest.mark.parametrize("now", ["naming another", "a link to its own"])
+def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(either_lab, now):
+    # Git refuses to remove a tree whose `.git` points elsewhere, and Orca one whose `.git` is a link too
+    # (#841), at every retry; steward then removes the tree and its own registration, so no list of git's (nor
     # Orca's, which reads it) shows a retired lane's tree.
     lab = either_lab
     lane = lab.worked("--kind", "author")
     worktree = worktree_of(lab, lane)
-    Path(worktree, ".git").write_text("gitdir: /nowhere\n")
+    link = Path(worktree, ".git")
+    gitdir = link.read_text().strip().removeprefix("gitdir: ")
+    link.unlink()
+    if now == "naming another":
+        link.write_text("gitdir: /nowhere\n")
+    else:
+        link.symlink_to(gitdir)
 
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr

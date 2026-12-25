@@ -1,22 +1,22 @@
 {
-  "id": "e84aa13e-da55-4643-a7b6-c8dec5ce27b1",
+  "id": "1cfaa7d2-5404-4856-b165-73a39d339483",
   "ok": true,
   "result": {
     "run": {
-      "id": "run_529a6f87ea6e",
+      "id": "run_c11530881db6",
       "objective": "steward project",
-      "coordinator_handle": "term_e73c18ce-dad4-4500-ac56-bdca100a69cc",
+      "coordinator_handle": "term_6ee0fe89-1ced-44c3-a14d-d3e458aac674",
       "consumer_generation": 1,
       "legacy": 0,
-      "created_at": "2026-12-15T06:56:27Z",
-      "updated_at": "2026-12-15T06:56:27Z"
+      "created_at": "2026-12-25T03:31:50Z",
+      "updated_at": "2026-12-25T03:31:50Z"
     },
     "mutation": {
-      "requestId": "1b078371-503f-42c1-8313-f1423bb4939a",
+      "requestId": "aaf24766-1eca-488e-8b21-a806775875d8",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

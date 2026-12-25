@@ -1,13 +1,13 @@
 {
-  "id": "b30276aa-dd76-4add-8e15-86098e92a043",
+  "id": "f64710b2-ef18-465b-8f4b-56752fabe0ff",
   "ok": true,
   "result": {
     "repo": {
-      "id": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e",
+      "id": "4f055ef1-5c56-4fd0-867d-3eab5f365587",
       "path": "/Projects/project/src/app",
       "displayName": "app",
       "badgeColor": "#737373",
-      "addedAt": 1797317737123,
+      "addedAt": 1798169375230,
       "kind": "git",
       "externalWorktreeVisibilityLegacy": false,
       "externalWorktreeVisibility": "show",
@@ -25,6 +25,6 @@
     }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

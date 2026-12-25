@@ -1,11 +1,14 @@
 {
-  "id": "ca8c2714-5e46-4082-b9e7-18726fc17ad1",
+  "id": "23c9ba40-ac03-4b2c-8868-3db9fd30b071",
   "ok": false,
   "error": {
     "code": "runtime_error",
-    "message": "Failed to force delete worktree at /Projects/project/local/worktrees/probe_b. /Projects/project/local/worktrees/.orca-trash-98f855c8-45fb-4810-8245-376369cd25e3/.git could not be deleted: you do not have permission to change /Projects/project/local/worktrees/.orca-trash-98f855c8-45fb-4810-8245-376369cd25e3 (it may be owned by another user). Change its owner or permissions, then delete again."
+    "message": "Failed to force delete worktree at /Projects/project/local/worktrees/probe_b. /Projects/project/local/worktrees/.orca-trash-431bba0a-1015-4155-ae82-1808f906808e/.git could not be deleted: you do not have permission to change /Projects/project/local/worktrees/.orca-trash-431bba0a-1015-4155-ae82-1808f906808e (it may be owned by another user). Change its owner or permissions, then delete again.",
+    "data": {
+      "branchCleanupRetired": true
+    }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

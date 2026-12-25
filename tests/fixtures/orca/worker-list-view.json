@@ -3,46 +3,53 @@
   "result": {
     "workers": [
       {
-        "dispatchId": "ctx_bbe425e84a01",
-        "taskId": "task_3fac8c29c09d",
+        "dispatchId": "ctx_3bb4468c73a5",
+        "taskId": "task_b4e64376baf1",
+        "state": "starting",
+        "outcome": "in_progress",
+        "liveness": "live",
+        "agent": "claude",
+        "terminal": "term_08b20808-db0c-4ee0-a1c7-7045e2607e41",
+        "terminalState": "retained",
+        "workspace": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/src/app",
+        "host": "local",
+        "next": "orca-ide orchestration worker-show --dispatch ctx_3bb4468c73a5"
+      },
+      {
+        "dispatchId": "ctx_dedfef768c64",
+        "taskId": "task_5ec85ca32420",
         "state": "ready",
         "outcome": "in_progress",
         "liveness": "live",
         "agent": "claude",
-        "terminal": "term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc",
+        "terminal": "term_63ff35ef-81ce-4927-b221-923342f776d9",
         "terminalState": "retained",
-        "workspace": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XHCDB",
+        "workspace": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM3179GKVH4722D0AVQYM8",
         "host": "local"
       },
       {
-        "dispatchId": "ctx_0fdf80b3a42d",
-        "taskId": "task_421a54843e2f",
+        "dispatchId": "ctx_73b02daa9cff",
+        "taskId": "task_86084c402263",
         "state": "succeeded",
-        "liveness": "unverifiable",
-        "terminal": "term_063a1578-6eef-4fa3-b441-994a1df53649",
-        "terminalState": "retained",
-        "workspace": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01X8SFY",
-        "host": "local",
-        "attention": [
-          "unverifiable"
-        ]
+        "liveness": "exited",
+        "terminal": "term_a424b3ad-56e6-4a60-85f5-1119b5fb3569",
+        "terminalState": "released",
+        "workspace": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04",
+        "host": "local"
       },
       {
-        "dispatchId": "ctx_3db40d464586",
-        "taskId": "task_9eb1150433f6",
+        "dispatchId": "ctx_e417e8f105cc",
+        "taskId": "task_2c9305b52aac",
         "state": "succeeded",
-        "liveness": "unverifiable",
-        "terminal": "term_520c6e5b-877f-409d-8228-a19a7b175adb",
-        "terminalState": "retained",
-        "workspace": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XVXNC",
-        "host": "local",
-        "attention": [
-          "unverifiable"
-        ]
+        "liveness": "exited",
+        "terminal": "term_0cf41f56-b8e1-406e-b443-89b562b16dae",
+        "terminalState": "released",
+        "workspace": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4",
+        "host": "local"
       }
     ],
     "scope": {
-      "run": "run_529a6f87ea6e",
+      "run": "run_c11530881db6",
       "source": "bound"
     }
   }

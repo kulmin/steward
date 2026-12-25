@@ -62,13 +62,14 @@ class OrcaTree:
         and without `gitdir` git neither lists it nor keeps it. Orca's `worktree rm` answers once its removal
         is done (`orcarepos.remove_worktree`), so steward's deletion never runs while Orca's git still could
         find no such tree, as once steward's took it, and prune every tree of the repo whose directory is gone
-        (#118). Orca answers a removal git refused (a `.git` the lane redirected, a file it cannot delete) as
-        an error once it ended it, and a retry of it alike, and one of a tree whose `.git` is gone as done,
-        what is in it left: so steward then deletes what is left, and names whatever neither deletion took,
-        as when a lane's read-only build stopped them (#275), at the tree's path, where `restored` puts back a
-        tree Orca moved aside to delete, after every deletion that found nothing there, whether or not Orca
-        is asked: an earlier removal Orca went on with after steward stopped waiting may have moved it, and
-        taken its git directory, before or while steward deletes."""
+        (#118). Orca answers a removal it or git refused (a `.git` the lane redirected, a file it cannot
+        delete) as an error once it ended it, and a retry of it alike, and one of a tree whose `.git`
+        is gone as done, what is in it left: so steward then deletes what is left, and names whatever
+        neither deletion took, as when a lane's read-only build stopped them (#275), at the tree's
+        path, where `restored` puts back a tree Orca moved aside to delete, after every deletion that
+        found nothing there, whether or not Orca is asked: an earlier removal Orca went on with after
+        steward stopped waiting may have moved it, and taken its git directory, before or while
+        steward deletes."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
         tree = resolved(launch)[0]
         identity, seen = launch.get("identity"), _identity(tree)  # before Orca may move the tree aside

@@ -16,11 +16,12 @@ from steward import cache, ci, githubwatch, locks, safefiles
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
 # as gh fails on a later page. The watcher's poll is answered from the PRs `pulls` holds, open or not, for the
-# one repo it names, each PR it asks for by number too, the first 100 checks on each head and the last 100
-# reviews of each PR, as GitHub answers: a number `pulls` lacks is an error beside the rest, which fails gh,
-# and a string fails it all. A head's rollup holds no check of an Actions run on an event `rolled_up` leaves
-# out, as GitHub's; its check suites hold the runs of all, read by the suites' ids, and `pr ready` reads the
-# head's commit alone. Each repo's issues come from `issues`, by its slug, 100 at a time in the order of
+# first repo it names, any other having none, each PR it asks for by number too, with as many checks, suites
+# and reviews as it asks for, as GitHub answers: a number `pulls` lacks is an error beside the rest, which
+# fails gh, and a string, or a poll for more than 500,000 nodes, fails it all.
+# A head's rollup holds no check of an Actions run on an event `rolled_up` leaves out, as GitHub's; its check
+# suites hold the runs of all, read by the suites' ids, and `pr ready` reads the head's commit alone.
+# Each repo's issues come from `issues`, by its slug, 100 at a time in the order of
 # their last change and number, which its cursors hold, as GitHub's do: an issue whose title is null cannot be
 # read, and a cursor of another form, or a string for the issues, is an error in their place. The checks on a
 # head and the reviews of a PR are paged too, and a check or a review that is a string fails that read with
@@ -58,18 +59,24 @@ def suite(id, runs):
     at = max(run["completedAt"] or run["startedAt"] for run in runs)
     run = runs[0]["checkSuite"]["workflowRun"] and {"id": f"WFR_{id}"}
     return {"id": id, "status": "COMPLETED" if done else "QUEUED", "updatedAt": at, "workflowRun": run}
+def page_of(connection):
+    size = re.search(connection + r"\\((?:first|last): (\\d+)\\)", args[-1])
+    return int(size[1]) if size else 0
 def first(pull):
     pull = json.loads(json.dumps(pull))
     commit = pull["commits"]["nodes"][0]["commit"]
     listed = [suite(id, runs) for id, runs in suites(pull).items()]
-    commit["checkSuites"] = {"pageInfo": {"hasPreviousPage": len(listed) > 100}, "nodes": listed[-100:]}
+    page = page_of("checkSuites")
+    commit["checkSuites"] = {"pageInfo": {"hasPreviousPage": len(listed) > page}, "nodes": listed[-page:]}
     nodes = [node for node in on_head(pull) if rolled_up(node)]
-    contexts = {"pageInfo": {"hasNextPage": len(nodes) > 100}, "nodes": nodes[:100]}
+    page = page_of("contexts")
+    contexts = {"pageInfo": {"hasNextPage": len(nodes) > page}, "nodes": nodes[:page]}
     commit["statusCheckRollup"]["contexts"] = contexts
     if not nodes:
         commit["statusCheckRollup"] = None
     reviews = pull["reviews"]["nodes"]
-    pull["reviews"] = {"pageInfo": {"hasPreviousPage": len(reviews) > 100}, "nodes": reviews[-100:]}
+    page = page_of("reviews")
+    pull["reviews"] = {"pageInfo": {"hasPreviousPage": len(reviews) > page}, "nodes": reviews[-page:]}
     return pull
 def paged(nodes, connection):
     for node in nodes:
@@ -83,6 +90,10 @@ node = next((arg.removeprefix("id=") for arg in args if arg.startswith("id=")), 
 if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
     if isinstance(served["pulls"], str):
         sys.exit(served["pulls"])
+    # A repo's 100 PRs, each with its head and these pages, and 100 issues, each with one item of its timeline
+    repos = args[-1].count("pulls: pullRequests(")
+    if repos * 100 * (4 + sum(map(page_of, ("checkSuites", "contexts", "reviews")))) > 500_000:
+        sys.exit("gh: the query exceeds the maximum limit of 500,000 nodes")
     pulls = {pull["number"]: pull for pull in served["pulls"]}
     numbers = [int(n) for n in re.findall(r"p(\\d+): pullRequest", args[-1])]
     repo = {"pulls": {"nodes": [first(pull) for pull in pulls.values() if pull["state"] == "OPEN"]}}
@@ -93,6 +104,7 @@ if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
         if n not in pulls
     ]
     answer = {"data": {"viewer": {"login": served["login"]}, "r0": repo}}
+    answer["data"] |= {f"r{index}": {"pulls": {"nodes": []}} for index in range(1, repos)}
     asked = r'(i\\d+): repository\\(owner: "(.+?)", name: "(.+?)"\\) { issues\\(states: OPEN, '
     asked += r"(last|first): 100(?:, after: (.+?))?, orderBy"
     for alias, owner, name, end, after in re.findall(asked, args[-1]):

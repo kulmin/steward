@@ -1,6 +1,6 @@
 """gh, GitHub's command line, as steward runs it: one call, bounded in time, that refuses with what gh said
 (`gh`), the JSON pages `gh api --paginate` prints (`pages`, `items`), and a GraphQL connection past its
-first 100 items (`every`)."""
+first page (`every`)."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def items(text: str) -> list:
 
 
 def every(node: dict, connection: str, kind: str, fields: str) -> list[dict]:
-    """Every item of `connection` on `node`, a `kind` read with its id and at most 100 of them: those, or,
+    """Every item of `connection` on `node`, a `kind` read with its id and a first page of them: those, or,
     when GitHub says there are more, all of them read again, `fields` of each, one request per 100."""
     if not any(node[connection]["pageInfo"].values()):
         return node[connection]["nodes"]

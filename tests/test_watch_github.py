@@ -267,6 +267,15 @@ def test_pr_wait_takes_only_a_full_sha_as_its_head(watched):
     assert result.returncode == 2 and "not a commit's full SHA of 40 hex digits: aaaaaaa" in result.stderr
 
 
+def test_one_poll_takes_24_watched_repos_within_the_size_github_answers(watched):
+    toml = watched.root / "project.toml"
+    more = (f'\n[[repos]]\nname = "r{n}"\nslug = "kulmin/r{n}"\nwatch = true\n' for n in range(23))
+    toml.write_text(toml.read_text() + "".join(more))
+    watched.tick([pull(FIRST)])
+    with contextlib.closing(cache.refresh(watched.root)) as connection:
+        assert list(githubwatch._history(connection)) == [("app", 7)]
+
+
 def test_a_rate_limited_poll_backs_off_twice_as_long_each_time_in_a_row_and_says_so(watched, capsys):
     primary, secondary = (
         "GraphQL: API rate limit exceeded",

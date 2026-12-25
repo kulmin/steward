@@ -2619,19 +2619,23 @@ and never repeats an unchanged state:
   machines comes with the lease (B9). Every `--interval` (60 s by default for it) it polls, in one GraphQL
   request through `gh`, the first 100 open PRs of every repo whose `[[repos]]` entry in `project.toml` says
   `watch = true` (default false), and each PR its events leave open, by number, which is how it learns of a
-  merge or a close. It uses no REST, so it needs no ETag. GitHub leaves the checks of some Actions
-  runs out of the rollup that request reads: those a `workflow_dispatch` started, and those of events such as
-  `dynamic`, `workflow_run`, `schedule` and `issue_comment`. The request also lists each head's check suites
-  (paged past the last 100), so the tick reads the check runs of each Actions suite the rollup holds nothing of, whatever its event, in
+  merge or a close. It uses no REST, so it needs no ETag. GitHub leaves the checks of some Actions runs out
+  of the rollup that request reads: those a `workflow_dispatch` started, and those of events such as
+  `dynamic`, `workflow_run`, `schedule` and `issue_comment`. The request also lists each head's check suites,
+  so the tick reads the check runs of each Actions suite the rollup holds nothing of, whatever its event, in
   one more request for all heads together (one per 100 such suites, and one per 100 check runs of a suite with
   more than 100), and not again once the suite completed, until it changes; when that read fails, no PR that
-  needs it is judged that tick (#868). A rate-limited answer (gh's words `rate limit`,
-  for the primary and the secondary limit), to the poll, to that read or to the read of a PR's checks or
-  reviews past the first 100, backs it off, twice as long each time in a row from twice the interval, up to
-  an hour, said in one line on stderr, and the tick reads no more; the first tick with no such answer ends the run. A part
-  of an answer GitHub gives an error for instead (a PR, a repo) is skipped and the error said once on
-  stderr, while every other PR and repo is written as ever; a PR asked for by number that GitHub does not
-  find is written `CLOSED` and asked for no more. A PR number past GraphQL's 32-bit `Int` is never asked.
+  needs it is judged that tick (#868). Of each PR the request holds the first 100 checks, the last 50 check
+  suites and the last 50 reviews; a PR with more of one has all of that one read apart, 100 at a time. So one
+  request takes 24 watched repos: GitHub refuses one for more than 500,000 nodes, and a repo is 20,400. Each
+  costs 5 points of the 5,000 an hour GitHub gives, so at 60 s they last for 16 repos. A rate-limited answer
+  (gh's words `rate limit`, for the primary and the secondary limit), to the poll, to that read or to the read
+  of a PR's checks or reviews past the first page, backs it off, twice as long each time in a row from twice
+  the interval, up to an hour, said in one line on stderr, and the tick reads no more; the first tick with no
+  such answer ends the run. A part of an answer GitHub gives an error for instead (a PR, a repo) is skipped
+  and the error said once on stderr, while every other PR and repo is written as ever; a PR asked for by
+  number that GitHub does not find is written `CLOSED` and asked for no more. A PR number past GraphQL's
+  32-bit `Int` is never asked.
 - It prints `HEAD <repo>#<N> <sha>` for a PR seen open the first time, again, or at a new head; `REVIEW`
   for each review submitted on the head, with its state, author and first line; `CI` when CI on the head
   changes from pending to passed or failed, or back; `MERGED` and `CLOSED`. Each is an event of
@@ -2639,10 +2643,9 @@ and never repeats an unchanged state:
   watcher reads what it already wrote from those events, folded in the log's order, never from the mirror,
   so a restart or a cache rebuild writes no transition twice.
 - Each tick also writes the cache's `prs` mirror (§3): per PR its title, state, head, every check on the head
-  (paged past the first 100) and the last gate verdict line on the head by the account it polls as, among
-  all the PR's reviews (paged too, when there are more than 100), with
-  the snapshot's time and the time it goes stale, two intervals later. `steward now` shows each open PR of
-  the watched repos from it, with its head, CI and gate verdict (as `pr ready` reads verdicts: GitHub's and
+  and the last gate verdict line on the head by the account it polls as, among all the PR's reviews, with the
+  snapshot's time and the time it goes stale, two intervals later. `steward now` shows each open PR of the
+  watched repos from it, with its head, CI and gate verdict (as `pr ready` reads verdicts: GitHub's and
   `gate record`'s), and its title, withheld when it holds a secret-shaped string, and calls no GitHub; a PR
   whose snapshot is no longer fresh says `stale, read <age> ago` beside them.
 - **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`, over the same checks, as the

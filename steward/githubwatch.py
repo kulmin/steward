@@ -24,11 +24,11 @@ BACKOFF = 3600.0  # the most seconds the watcher waits after a rate-limited answ
 POLL = 1.0  # seconds between `pr wait`'s reads of the cache
 GITHUB = ("github.head", "github.ci", "github.review", "github.merged", "github.closed")
 # What the watcher reads of each review on a PR and, in one request for every watched repo (`_query`), of
-# each PR; of what there is more than 100 of, the rest is read apart (`github.every`)
+# each PR; of what does not fit the first page, all is read apart (`github.every`)
 REVIEW = "id state body submittedAt author { login } commit { oid }"
 PULL = f"""id number title state headRefOid mergeCommit {{ oid }}
   commits(last: 1) {{ nodes {{ commit {{ {ci.HEAD} }} }} }}
-  reviews(last: 100) {{ pageInfo {{ hasPreviousPage }} nodes {{ {REVIEW} }} }}"""
+  reviews(last: 50) {{ pageInfo {{ hasPreviousPage }} nodes {{ {REVIEW} }} }}"""
 INT = 2**31  # GraphQL's Int is 32 bits: a PR number at or past it cannot be asked for
 # The rate-limited answers in a row, and the monotonic time to wait for
 _LIMITED = renewal.KEPT.setdefault("limited", {"times": 0, "until": 0.0})
@@ -40,11 +40,11 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
     request; write each transition the events do not hold yet, and the mirror, each row fresh for two
     intervals. The check runs the heads' rollups leave out are read in one request more for them all, when
     there are any it has not read yet (`ci.runs`). A rate-limited answer, to the poll, to that read or to one
-    of a PR's checks or reviews past the first 100, backs off, twice as long each time in a row up to BACKOFF,
-    said in one line, and the tick reads no more, keeping the PRs it read. A part of the answer GitHub gives
-    an error for instead, a PR or a repo, is skipped and the error said once, and a PR asked for by number
-    that GitHub does not find is closed; every other PR is written as ever. The issues come last, so nothing
-    their read meets costs a PR its events."""
+    of a PR's checks or reviews past the first page, backs off, twice as long each time in a row up to
+    BACKOFF, said in one line, and the tick reads no more, keeping the PRs it read. A part of the answer
+    GitHub gives an error for instead, a PR or a repo, is skipped and the error said once, and a PR asked for
+    by number that GitHub does not find is closed; every other PR is written as ever. The issues come last,
+    so nothing their read meets costs a PR its events."""
     if time.monotonic() < _LIMITED["until"]:
         return
     repos = [repo for repo in config.load(root).repos if repo.watch]
@@ -98,7 +98,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
             try:
                 nodes, left = ci.rolled(commits[0]["commit"]) if commits else ([], [])
                 pull["reviews"] = github.every(pull, "reviews", "PullRequest", REVIEW)
-            except Refusal as error:  # the read of its checks or reviews past the first 100 failed
+            except Refusal as error:  # the read of its checks or reviews past the first page failed
                 if held := limited(error):
                     break
                 _say(f"skipped {repo.name}#{number}: ", *parts(error))

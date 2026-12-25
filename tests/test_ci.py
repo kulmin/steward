@@ -206,6 +206,14 @@ AGREED = {
         FAILED.format("late"),
         4,
     ),
+    "a failure past the first 100 dispatched runs": (
+        [
+            *((f"test{n}", "success", OLD, n, n, "workflow_dispatch") for n in range(1, 101)),
+            ("late", "failure", OLD, 101, 101, "workflow_dispatch"),
+        ],
+        FAILED.format("late"),
+        4,
+    ),
     "a dispatched run behind 100 later check suites": (
         [("test", "failure", *DISPATCHED[2:]), *((f"lint{n}", "success", OLD, n, n) for n in range(3, 103))],
         FAILED.format("test"),

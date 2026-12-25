@@ -20,8 +20,10 @@ CHECK = f"__typename ... on CheckRun {{ {RUN} }} ... on StatusContext {{ context
 SUITE = "id status updatedAt workflowRun { id }"
 # What is read of a head's commit. GitHub's rollup leaves out the checks of the Actions runs of some events
 # (`workflow_dispatch`, `dynamic`, `workflow_run`, `schedule`, `issue_comment`, ...), so the head's check
-# suites tell which it lacks (`rolled`), whatever their event (#868).
-HEAD = f"""id checkSuites(last: 100) {{ pageInfo {{ hasPreviousPage }} nodes {{ {SUITE} }} }}
+# suites tell which it lacks (`rolled`), whatever their event (#868). The suites on the first page and the
+# reviews on theirs (`githubwatch.PULL`) are 100 a PR together, not 100 each: GitHub refuses a request for
+# more than 500,000 nodes, and the watcher's one poll holds every watched repo.
+HEAD = f"""id checkSuites(last: 50) {{ pageInfo {{ hasPreviousPage }} nodes {{ {SUITE} }} }}
   statusCheckRollup {{ id contexts(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ {CHECK} }} }} }}"""
 # The suites `runs` read last, each as it was then and its check runs, by its id
 _READ: dict[str, tuple[dict, list[dict]]] = {}
@@ -40,11 +42,15 @@ def rolled(commit: dict) -> tuple[list[dict], list[dict]]:
 
 def runs(suites: list[dict]) -> dict[str, list[dict]]:
     """The check runs of each of `suites`, by its id, in one request per 100 suites, and one more per 100 runs
-    of a suite that has more than 100. A suite that had completed when it was read last, and has not changed
-    since, is not read again."""
-    ended = [each for each in suites if each["status"] == "COMPLETED"]
-    read = {id: _READ[id] for each in ended if (id := each["id"]) in _READ and _READ[id][0] == each}
-    wanted = {each["id"]: each for each in suites if each["id"] not in read}
+    of a suite that has more than 100. A suite that had completed when it was read last, its runs too, and has
+    not changed since, is not read again."""
+    listed = {each["id"]: each for each in suites}
+    read = {
+        id: (suite, found)
+        for id, (suite, found) in _READ.items()
+        if listed.get(id) == suite and all(each["status"] == "COMPLETED" for each in (suite, *found))
+    }
+    wanted = {id: suite for id, suite in listed.items() if id not in read}
     for at in range(0, len(wanted), 100):
         ids = json.dumps(list(wanted)[at : at + 100])
         query = f"""{{ nodes(ids: {ids}) {{ ... on CheckSuite {{

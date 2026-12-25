@@ -9,17 +9,17 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import plainfixtures
 import pytest
 from gitfixtures import FOUND
 from helpers import CHECKOUT, TIMEOUT, steward
-from lanefixtures import git
-from orcafixtures import commands
+from lanefixtures import git, kept
 from plainfixtures import AS_STEP, worktree_of
-from systemfixtures import disk_at, needs
+from systemfixtures import needs
 
-from steward import agenttmp, cli, filesystem, lanerecord, linkcheck
+from steward import agenttmp, cli, filesystem, lanerecord, laneremove, linkcheck
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -85,38 +85,31 @@ def test_a_removal_deletes_nothing_through_a_link_swapped_in_after_its_check(
 def test_a_retire_deletes_nothing_on_a_disk_mounted_in_the_tree_or_the_lanes_folder_and_ends_once_it_is_gone(
     either_lab, monkeypatch, capsys
 ):
-    # A mount a lane made in its tree, where git ignores it, or in its own folder may outlive its agent. The
-    # retire deletes nothing on it, names it and what stays, and retires the lane once it is unmounted. Orca,
-    # whose git would delete what is on it, is not asked to remove the tree meanwhile (#842).
+    # A mount a lane made in its tree or its own folder may outlive its agent. The retire deletes nothing of
+    # the lane meanwhile, takes nothing on it for the lane's work, names it, and retires the lane once it is
+    # unmounted. Orca, whose git would delete what is on it, is not asked to remove the tree (#842).
     lab = either_lab
-    lab.ignore("cache/")
-    lane = lab.worked("--kind", "author", did="mkdir -p cache/disk && echo kept > cache/disk/file")
+    lane = lab.worked("--kind", "author")
     worktree, own = Path(worktree_of(lab, lane)), agenttmp.own_tmp(lab.root, lane)
-    (own / "disk").mkdir()
-    for path in (own / "disk" / "file", own / "scratch"):
-        path.write_text("kept\n")
     monkeypatch.chdir(lab.root)
-    with disk_at(own / "disk"):
-        with disk_at(worktree / "cache" / "disk"):
+    for disk in (worktree / "disk", own / "disk"):
+        disk.mkdir()
+        (disk / "file").write_text("kept\n")
+        held = str(disk), OSError(filesystem.MOUNTED)
+        with monkeypatch.context() as patched:  # as a real mount needs root
+            patched.setattr(
+                filesystem, "mounted", lambda top, held=held: held[0].startswith(str(top)) and held
+            )
             assert cli.main(["lane", "retire", lane]) == 1
-        said = capsys.readouterr().err
-        assert f"could not remove the worktree {worktree}, " in said and filesystem.MOUNTED in said
-        assert said.endswith(f": {worktree / 'cache' / 'disk'}\n"), said
-        assert (worktree / "cache" / "disk" / "file").read_text() == "kept\n" and (own / "scratch").exists()
-        if hasattr(lab, "orca"):
-            assert "worktree rm" not in commands(lab) and (worktree / ".git").exists()
-        else:
-            assert os.listdir(worktree) == ["cache"]
-
-        assert cli.main(["lane", "retire", lane]) == 1
-        said = capsys.readouterr().err
-        assert f", its folder {own} kept (" in said and said.endswith(
-            f"its agent's temporary directory {own}: steward could not delete all of it "
-            f"({filesystem.MOUNTED}); make what is left deletable, then retire the lane. "
-            f"The first entry left: {own / 'disk'}\n"
-        ), said
-        assert not worktree.exists() and os.listdir(own) == ["disk"] and lab.status(lane) == "stopped"
-        assert (own / "disk" / "file").read_text() == "kept\n"
+            assert capsys.readouterr().err.endswith(
+                f"{kept(lab.root, lane)}: the worktree {worktree}: steward deletes nothing of the lane "
+                f"({filesystem.MOUNTED}); clear that, then retire the lane. The first entry left: {disk}\n"
+            )
+            # Nor does the removal alone, as a refused start makes it with no check of a retire's before
+            launch, backend = lanerecord.owned(lab.root, lane), SimpleNamespace(environ=os.environ)
+            (left,) = laneremove.remove(lab.root, lane, backend, launch, None)
+            assert filesystem.MOUNTED in "".join(left) and (worktree / ".git").exists()
+        shutil.rmtree(disk)
     assert cli.main(["lane", "retire", lane]) == 0
     assert lab.status(lane) == "retired" and not own.exists()
 

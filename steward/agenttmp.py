@@ -70,10 +70,13 @@ def own_tmp(root: Path, lane: str) -> Path:
     return safefiles.local_dir(root) / "t" / lane[-8:]
 
 
-def own_env(launch: Mapping) -> dict[str, str]:
+def own_env(launch: Mapping, environ: Mapping[str, str]) -> dict[str, str]:
     """What puts the temporary files of the lane's agent and its commands in its own folder (`own_tmp`), by
-    its launch record: nothing where that is too long for a socket's path, or an older steward made none."""
-    return dict.fromkeys(dispatch.TMP_NAMES[:2], launch["tmp"][0]) if launch.get("tmp_own") else {}
+    its launch record, save where that is too long for a socket's path, or an older steward made none; and
+    what stops a git of theirs outside any repository at the root's `local/`, below the root's own (#842)."""
+    above = [str(Path(launch["worktree"]).parents[1]), environ.get("GIT_CEILING_DIRECTORIES")]
+    env = {"GIT_CEILING_DIRECTORIES": os.pathsep.join(filter(None, above))}
+    return env | (dict.fromkeys(dispatch.TMP_NAMES[:2], launch["tmp"][0]) if launch.get("tmp_own") else {})
 
 
 def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False) -> list[Path]:

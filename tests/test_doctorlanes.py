@@ -103,9 +103,8 @@ def test_doctor_names_what_a_retired_lane_left_outside_the_root_by_the_lane_id_i
     project, tmp_path, monkeypatch
 ):
     # #842: a finished lane's folder in ~/.cache or the temporary directory, whatever else its name holds and
-    # in whatever case, with its size and the step. Never one with the id of a lane that is not retired, or
-    # that this host has no record of, one a process works in, any while the processes cannot be listed, nor
-    # through a link. What takes long to count is counted in part.
+    # in whatever case, with its size, in part when that takes long, and the step. Never one with the id of
+    # any other lane, one a process works in, any while the processes cannot be listed, nor through a link.
     over, stopped, unknown = (f"lane_{digit * 26}" for digit in "012")
     for lane, more in ((over, {"retired": True}), (stopped, {})):
         lanerecord.write_record(project, lane, {"backend": "orca", "kind": "author", **more})
@@ -129,14 +128,10 @@ def test_doctor_names_what_a_retired_lane_left_outside_the_root_by_the_lane_id_i
                 said = warned()
                 assert len(said) == len(named), said
                 for folder, line in zip(named, said, strict=True):
-                    size = most + filesystem.disk_use(folder)
-                    assert line.startswith(
-                        f"a folder in {folder.parent} with the id of {over}, retired, takes {size}, "
-                    )
+                    takes = f"{over}, retired, takes {most}{filesystem.disk_use(folder)}, "
+                    assert line.startswith(f"a folder in {folder.parent} with the id of {takes}")
                     assert "remove it: check that " in line and line.endswith(f". The folder: {folder.name}")
-            monkeypatch.setattr(
-                process, "resident", lambda tops: (_ for _ in ()).throw(process.Unlisted("no"))
-            )
+            monkeypatch.setattr(process, "resident", lambda tops: os.listdir(tmp_path / "gone"))
             assert warned() == []
         finally:
             working.kill()

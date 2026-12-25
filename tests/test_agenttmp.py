@@ -18,7 +18,7 @@ from helpers import steward
 from lanefixtures import orca_lab, plain_lab
 from plainfixtures import at_depth, supervise
 
-from steward import agenttmp, cli, doctor, lanerecord, laneremove, lanes, plainrelaunch
+from steward import agenttmp, cli, doctor, filesystem, lanerecord, laneremove, lanes, plainrelaunch
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -42,10 +42,11 @@ def test_a_lanes_commands_put_their_temporary_files_in_its_own_folder_which_its_
     # the root (#842), its agent's temporary directory, which its brief names and its retire deletes, a
     # subtree a test left at mode 000 or 500 too, and never a live lane's, and `doctor` names neither. At a
     # root as deep as the owner's, the longest socket path found under one, Claude Code's sandbox's, binds
-    # there, and fits macOS's 104 bytes too.
+    # there, and fits macOS's 104 bytes too. A git there, outside any repository, never finds the root's.
     lab = owners_lab
     lab.set_behaviour(
         'mkdir -p "$TMPDIR/sealed/deeper" "$TMPDIR/read-only" && echo x > "$TMPDIR/sealed/deeper/file" && '
+        '(cd "$TMPDIR/read-only" && ! git rev-parse --git-dir) && '
         'echo x > "$TMPDIR/read-only/file" && chmod 500 "$TMPDIR/read-only" && '
         'chmod 0 "$TMPDIR/sealed/deeper" "$TMPDIR/sealed" && touch "$TMPDIR/made"; exec sleep 60'
     )
@@ -83,32 +84,46 @@ def test_a_start_refuses_a_link_planted_at_the_lanes_folder_and_leaves_what_it_l
     # Another lane sees the new one's id in `local/worktrees/` while its tree is still being made, so it may
     # put a link where the start then makes the lane's folder: followed, the retire would delete what it leads
     # to as the lane's (#842).
-    lab, new_id = owners_lab, lanes.new_id
+    lab, new_id, folders = owners_lab, lanes.new_id, owners_lab.root / "local" / "t"
+    folders.mkdir()
     (outside := lab.tmp / "outside").mkdir()
     (outside / "file").write_text("kept\n")
-    links = []
 
     def planted(environ):
         lane = new_id(environ)
-        links.append(lab.root / "local" / "t" / lane[-8:])
-        links[0].parent.mkdir(exist_ok=True)
-        links[0].symlink_to(outside)
+        (folders / lane[-8:]).symlink_to(outside)
         return lane
 
     monkeypatch.setattr(lanes, "new_id", planted)
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "start", "--kind", "author", "--spec", __file__]) == 1
-    (link,), said = links, capsys.readouterr().err
-    assert f"File exists: '{os.path.realpath(link.parent)}/{link.name}'" in said, said
+    (link,), said = folders.iterdir(), capsys.readouterr().err
+    assert f"File exists: '{os.path.realpath(folders)}/{link.name}'" in said, said
     assert link.is_symlink() and os.listdir(outside) == ["file"]
+
+
+def test_a_start_records_no_path_a_link_led_to_while_it_looked(owners_lab, monkeypatch):
+    # A lane may have a link above the new lane's tree or folder just while the start finds their real paths:
+    # on record, what it led to would be what the retire deletes (#842).
+    lab, real = owners_lab, os.path.realpath
+    local = real(lab.root / "local")
+
+    def led(path, **how):  # until both are on record
+        recorded = any("tmp_own" in each for each in lanerecord.records(lab.root).values())
+        return real(path, **how) if recorded else real(path, **how).replace(f"{local}/", f"{lab.tmp}/")
+
+    monkeypatch.setattr(os.path, "realpath", led)
+    monkeypatch.chdir(lab.root)
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", __file__]) == 0
+    ((lane, record),) = lanerecord.records(lab.root).items()
+    assert (record["resolved"], record["tmp"][0]) == (f"{local}/worktrees/{lane}", f"{local}/t/{lane[-8:]}")
 
 
 @pytest.mark.parametrize("lab", ["past the bound"], indirect=True)
 def test_at_a_root_too_deep_for_a_sockets_path_a_plain_lanes_agent_keeps_its_default_doctor_names(lab):
     # Never a refused start: where a socket's path under the lane's own folder would be too long
-    # (`agenttmp.TMP_MOST`), its commands get that folder by name alone, and the agent
-    # keeps the one it takes from the environment it gets, Claude Code's own for its tree, which the record
-    # names, `doctor` says so, and the retire deletes both (#427, #842).
+    # (`agenttmp.TMP_MOST`), its commands get that folder by name alone, and the agent keeps Claude Code's own
+    # for its tree, which the record names, `doctor` says so, and the retire deletes both (#427, #842).
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
     tree = os.path.realpath(lanerecord.owned(lab.root, lane)["worktree"])
@@ -264,6 +279,7 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delattr(os, "O_PATH", raising=False)
     monkeypatch.setattr(os, "O_NOFOLLOW_ANY", 0, raising=False)  # Linux has none; the path is real
+    monkeypatch.setattr(filesystem, "mounted", lambda path: None)  # nor a Mac's `mount`
     folders = f"{scratch}/var/folders/zz/T/"
     monkeypatch.setattr(os, "confstr", lambda name: folders if name == 65537 else pytest.fail(name))
     (scratch / "private" / "var" / "folders" / "zz" / "T").mkdir(parents=True)

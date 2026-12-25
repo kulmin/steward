@@ -1,17 +1,18 @@
 """The deletion of a tree and its walk (`filesystem.delete`, `filesystem.directories`): nothing deleted
-through a link or on a disk mounted in it, a tree below a directory the user may only search, all of it
-however deep, past a directory steward cannot search, and no climb out through a directory moved meanwhile."""
+through a link or while something is mounted in it, a tree below a directory the user may only search, all of
+it however deep, past a directory steward cannot search, and no climb out through a directory moved
+meanwhile."""
 
 import contextlib
 import errno
 import os
-import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from gitfixtures import HIDDEN
-from systemfixtures import disk_at
+from systemfixtures import write_script
 
 from steward import filesystem, linkcheck
 
@@ -37,29 +38,34 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     assert filesystem.delete(tree) is None and not os.path.lexists(tree)
 
 
-@pytest.mark.parametrize("mode", [0o500, 0o000], ids=["500", "000"])
-@pytest.mark.parametrize("at", ["disk", "."], ids=["in the tree", "at the tree"])
-def test_a_trees_removal_enters_no_other_file_system_and_names_it_as_what_is_left(tmp_path, at, mode):
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_a_tree_is_kept_whole_while_something_is_mounted_in_it_or_steward_cannot_tell(
+    tmp_path, monkeypatch, system
+):
     # A lane may mount a remote or another disk in its folder or tree, or over it, and the mount may outlive
-    # its agent: the removal deletes all beside it, and of the disk nothing, not even its mode (#842).
-    tree = Path(os.path.realpath(tmp_path)) / "tree"
-    disk = tree / at
-    (disk / "sub").mkdir(parents=True)
-    (disk / "sub" / "file").write_text("kept\n")
-    beside = [] if at == "." else [tree / "a", tree / "z"]
-    for each in beside:
-        each.mkdir()
-        (each / "file").write_text("x\n")
-    disk.chmod(mode)
-    try:
-        with disk_at(disk):
-            path, error = filesystem.delete(tree, restore=True)
-        assert (path, error.strerror) == (str(disk), filesystem.MOUNTED)
-        assert stat.S_IMODE(disk.stat().st_mode) == mode and not any(map(os.path.lexists, beside))
-    finally:
-        disk.chmod(0o700)
-    assert (disk / "sub" / "file").read_text() == "kept\n"
-    assert filesystem.delete(tree) is None and not os.path.lexists(tree)  # once it is unmounted
+    # its agent: by the system's list, as Linux's /proc writes it or a Mac's `mount` prints it, the removal
+    # deletes nothing until it is gone, and its size is not counted (#842). A btrfs subvolume, which has a
+    # device of its own but is no mount, goes as any folder.
+    tree, listing = Path(os.path.realpath(tmp_path)) / "tree", tmp_path / "listing"
+    (disk := tree / "a b").mkdir(parents=True)
+    (disk / "file").write_text("kept\n")
+    row = "36 35 98:0 / {} rw - fuse h:/x rw\n" if system == "linux" else "h:/x on {} (macfuse, nodev)\n"
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(filesystem, "MOUNTINFO", listing)
+    monkeypatch.setattr(filesystem, "MOUNT", write_script(tmp_path / "mount", f"cat {listing}"))
+    for at, why in ((tree, "steward cannot tell"), (tree, filesystem.MOUNTED), (disk, filesystem.MOUNTED)):
+        if why == filesystem.MOUNTED:
+            named = str(at).replace(" ", "\\040") if system == "linux" else at
+            listing.write_text(row.format("/") + row.format(named))
+        path, error = filesystem.delete(tree)
+        assert path == str(at) and error.strerror.startswith(why) and (disk / "file").exists()
+        assert filesystem.disk_use(tree).startswith("an unknown size")
+    listing.write_text(row.format("/") + row.format(f"{tree}2"))
+    look, own = os.fstat, disk.stat().st_ino
+    monkeypatch.setattr(
+        os, "fstat", lambda fd: os.stat_result((*(st := look(fd))[:2], st[2] + (st[1] == own), *st[3:]))
+    )
+    assert filesystem.delete(tree) is None and not os.path.lexists(tree)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")

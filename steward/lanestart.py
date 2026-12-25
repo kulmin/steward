@@ -194,11 +194,9 @@ def start(
             # (`agenttmp.own_env`). An Orca lane's others are its Codex home (`OrcaTree.prepare`) or Claude
             # Code's own for the tree, a plain lane's what its first spawn finds (`plainspawn.spawn`).
             own_tmp = agenttmp.own_tmp(root, lane)
-            # Its parent's real path alone, so a link a lane put at its name is refused below, never followed
-            mine = Path(os.path.realpath(own_tmp.parent), own_tmp.name)
-            others = []
-            if checked.backend.name == "orca":
-                others = agenttmp.agent_tmp(lanerecord.owned(root, lane), environ)
+            mine = safefiles.real(root, own_tmp)
+            orcas = checked.backend.name == "orca"
+            others = agenttmp.agent_tmp(lanerecord.owned(root, lane), environ) if orcas else []
             descriptor = safefiles.beneath(safefiles.local_dir(root), own_tmp.parent, make=True)
             try:
                 with safefiles.named(mine):

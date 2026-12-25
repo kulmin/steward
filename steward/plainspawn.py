@@ -205,9 +205,9 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         # What its agent gets, set or unset, which every run of it gets again (`plainsupervise._run`): its own
         # folder, which the start made, else what `environ` names; and so what a retire deletes beside that
         # folder (DESIGN §2, #427)
-        own, tmp = agenttmp.own_env(record), record.get("tmp") or []
+        own, tmp = agenttmp.own_env(record, environ), record.get("tmp") or []
         pinned = {name: environ.get(name) for name in TMP_NAMES} | own
-        if not own:
+        if not record.get("tmp_own"):
             tmp += map(str, agenttmp.agent_tmp({**record, "tmp": None}, pinned))
         lanerecord.update_record(root, lane, tmp_env=pinned, tmp=tmp)
     try:

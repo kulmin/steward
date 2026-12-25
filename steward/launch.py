@@ -85,7 +85,7 @@ def run(args: argparse.Namespace) -> int:
         argv = record["argv"]
         home = codexhome.codex_home(root, lane)
         given = NO_IDE if record["agent"] == "claude" else codexhome.codex_env(os.environ, home)
-        os.execvpe(argv[0], argv, {**os.environ, **given, **agenttmp.own_env(record)})
+        os.execvpe(argv[0], argv, {**os.environ, **given, **agenttmp.own_env(record, os.environ)})
     except log.ERRORS as error:
         print(log.inert(f"steward launch: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1

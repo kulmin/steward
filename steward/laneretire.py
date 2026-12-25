@@ -214,6 +214,9 @@ def retire(
         # than at its start, is never read, as no git of steward's runs there (`lane_git`): its removal
         # refuses, naming why (`laneremove.remove`).
         followed = worktree is not None and linkcheck.followed(launch) is not None
+        # Before any walk of the tree, as a mount in it may be slow and holds no work of the lane's (#842)
+        if not reasons and worktree and not followed:
+            reasons += laneremove.mounted(launch, environ)
         # What of the shared store git reads and the owner cannot, after the stop above and before any git of
         # the retire's, as a resume (#104)
         if (

@@ -48,6 +48,16 @@ def completed(root: Path, lane: str, launch: dict) -> dict:
     return launch
 
 
+def mounted(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
+    """Why nothing of the lane is deleted, by steward or Orca, while something is mounted in what its retire
+    deletes, or steward cannot tell (`filesystem.mounted`, #842); else none."""
+    for path in [*dispatch.resolved(launch), *agenttmp.agent_tmp(launch, environ)]:
+        if held := filesystem.mounted(path):
+            said = f"the worktree {launch['worktree']}: steward deletes nothing of the lane"
+            return [lanetree.undeleted(said, held).then("; clear that, then retire the lane")]
+    return []
+
+
 def remove(
     root: Path, lane: str, backend: dispatch.DispatchBackend, launch: dict, head: str | None
 ) -> list[tuple[str, ...]]:
@@ -66,6 +76,8 @@ def remove(
     # Before anything here reads through one, `lanetree.left` too, and Orca's `worktree rm` every registration
     if cause := linkcheck.followed(launch, registrations=True):
         return [(f"the worktree {worktree}: ", *cleared(cause, ", then retire the lane"))]
+    if held := mounted(launch, backend.environ):
+        return held
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [lanetree.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
     lanerecord.update_record(root, lane, removing=head)

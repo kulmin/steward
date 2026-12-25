@@ -76,11 +76,10 @@ def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, st
     """Each live lane whose agent runs (`launched`) with its temporary files outside the lane's own folder
     (`agenttmp.own_tmp`), by what its record shows (`tmp_own`): the root is too deep for a socket's path under
     it (`agenttmp.TMP_MOST`), or an older steward started it and made none, with what it uses instead once
-    that is on record; and
-    each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`), whose
-    agent's temporary directory (`agenttmp.agent_tmp`) or a scratchpad of its sessions'
-    (`agenttmp.scratchpads`) is still there, as a retire before #427 or #589 or one that could not delete all
-    of it left it, with the retire that removes it, or why steward cannot tell."""
+    that is on record; and each lane this host retired, or stopped once a removal of steward's took its
+    worktree (`removing`), whose agent's temporary directory (`agenttmp.agent_tmp`) or a scratchpad of its
+    sessions' (`agenttmp.scratchpads`) is still there, as a retire before #427 or #589 or one that could not
+    delete all of it left it, with the retire that removes it, or why steward cannot tell."""
     found: list[tuple[str, ...]] = []
     for lane, launch in launches.items():
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
@@ -179,12 +178,10 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
 
 def outside_folders(launches: dict[str, dict], environ: Mapping[str, str]) -> list[tuple[str, ...]]:
     """Each folder of this user's in `~/.cache` and the temporary directories whose name carries the id of a
-    lane this host retired, which that lane left where no retire looks (#842), with what it takes on disk,
-    counted for MEASURED seconds at most in all, and the step that removes it. Never one whose name carries
-    the id of a lane that is not retired or that this host has no record of, one a process works in, nor
-    any while steward cannot list the processes, nor a link."""
-    home = Path(environ.get("HOME") or Path.home())
-    tops = [home / ".cache", Path(environ.get("TMPDIR") or "/tmp"), Path("/tmp")]
+    lane this host retired, which no retire looks for (#842), with what it takes on disk, counted for MEASURED
+    seconds at most in all, and the step that removes it. Never one with the id of any other lane, one a
+    process works in, nor any while steward cannot list the processes, nor a link."""
+    tops = [Path(environ.get("HOME") or Path.home(), ".cache"), environ.get("TMPDIR") or "/tmp", "/tmp"]
     folders: dict[Path, list[str]] = {}
     for top in dict.fromkeys(map(os.path.realpath, tops)):
         with contextlib.suppress(OSError):  # none there, or one this user cannot read
@@ -201,11 +198,11 @@ def outside_folders(launches: dict[str, dict], environ: Mapping[str, str]) -> li
         busy = process.resident(map(str, folders)) if folders else {}
     except (OSError, refusals.Refused):  # as in `unlive_folders`, what steward cannot tell counts as live
         return []
-    left = {folder: ids for folder, ids in sorted(folders.items()) if str(folder) not in busy}
+    left = [folder for folder in sorted(folders) if str(folder) not in busy]
     found: list[tuple[str, ...]] = []
-    for folder, ids in left.items():
+    for folder in left:
         said = (
-            f"a folder in {folder.parent} with the id of {', '.join(ids)}, retired, takes "
+            f"a folder in {folder.parent} with the id of {', '.join(folders[folder])}, retired, takes "
             f"{filesystem.disk_use(folder, MEASURED / len(left))}, and no retire looks there; once nothing "
             f"in it is still needed, remove it: {lanetree.removal(['the folder named below'])}"
         )

@@ -498,11 +498,11 @@ then, and go by path after it, where a link swapped in after the walk still lead
 - SQLite, which opens the cache's database, its journal, WAL and shm in `local/cache` by path
   (`cache.connect`);
 - git, which `lane start` runs in `local/worktrees/<lane>` and `local/git/<repo>`, and `lane start`'s own
-  steps there: the record's real path of the new tree (`os.path.realpath`), and in `local/git` the partial
-  common directory's `mkdtemp`, the `git config --file` into it, its `info` directory, its links to the
-  shared git directory, its rename into place, the check, when that rename fails, that another steward made
-  it first (`is_dir`), and the partial's removal at the end of every first start (`shutil.rmtree`), all in
-  `owngit.own_common`; `linkcheck.planted` checks `local/git` again before every git through those links.
+  steps in `local/git`: the partial common directory's `mkdtemp`, the `git config --file` into it, its `info`
+  directory, its links to the shared git directory, its rename into place, the check, when that rename fails,
+  that another steward made it first (`is_dir`), and the partial's removal at the end of every first start
+  (`shutil.rmtree`), all in `owngit.own_common`; `linkcheck.planted` checks `local/git` again before every git
+  through those links.
   And the work check's scratch in `local/git` (`changes.changed`): its directory and that directory's
   removal (`tempfile.TemporaryDirectory`), the `common` directory and its `info` directory in it, their links
   to steward's own common directory, the `info/attributes` written there, and the index of HEAD's tree git
@@ -635,9 +635,8 @@ takes descriptors.
   `/tmp` whose name carries, in any case, the id of a lane this host's record says is retired. Never one with
   the id of any other lane, stopped ones too, as it may be resumed, or of one this host has no record of,
   which it cannot tell about; nor one a process works in, any while the processes cannot be listed, or a link.
-  It counts what they take for 5 seconds in all, shared evenly, and past that says `at least`. Its step has
-  the reader make sure that nothing in it is still needed, as steward cannot tell what it holds. Doctor names
-  no docker container or volume: the lane contract has a lane remove its own, and steward deletes none, as an
+  It counts what they take for 5 seconds in all, shared evenly, and past that says `at least`. Doctor names no
+  docker container or volume: the lane contract has a lane remove its own, and steward deletes none, as an
   unused volume may hold the only copy of something.
 - **Left processes** (`lane.process`): the coordinator's `doctor` warns about each process of this user's whose
   working directory is a deleted folder in `local/worktrees/`, or was below one, by PID, program, age and
@@ -903,37 +902,37 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   that was not in that tree or git directory (#214). A
   file a lane left at either path, a FIFO too, it deletes as the rest; a link it finds there it names and
   never deletes, though one swapped in between its look and its unlink it may delete, the link alone (#275).
-  Nor does any deletion through `filesystem.delete` enter another file system, one mounted at or in what it
-  deletes, as a directory's device tells: that stays whole, its mode too, the rest goes, and a retire names
-  the mount, and a later one finishes once it is unmounted (#842). A bind mount of the same disk has the same
-  device, so it is not told apart. The git of Orca's removal deletes what is on such a mount, so steward
-  looks for one first (`filesystem.mounted`) and, on finding it, asks Orca nothing and keeps the whole tree.
+  Nor does it delete anything while the system's list of mounts has one at or below it, a bind mount too, or
+  cannot be read (`filesystem.mounted`, #842): before it looks at the tree or asks Orca, whose git deletes
+  what a mount holds, a retire then keeps all of the lane and names the mount, and one finishes once it is
+  gone. One made after that look is not seen. Nor is a size counted there.
   It opens no directory above the two to read, so one the user may search but not read, as a shared /srv or
   a /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the parent of each
   (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
   one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason), and
-  for one it could not delete all of, why and the first entry left; a
-  link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
-  plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
-  removes what is left once that is cleared; a retire that cannot remove it all stops the lane
-  (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
+  for one it could not delete all of, why and the first entry left; a link a process the lane left swaps in
+  during the removal is never followed either, but may go unnamed. A plain `lane retire`, which the launch
+  record lets act even on a start refused before `lane.started`, removes what is left once that is cleared; a
+  retire that cannot remove it all stops the lane (`lane.stopped`, naming what is left), so `watch lanes`
+  never takes the lane its owner stopped for dead.
   Once the tree is gone, the same removal deletes the lane's own folder and its agent's temporary directories,
   which its launch record names (`tmp`), and nothing else, as nothing of steward's lives outside the root
   (#427; 547 retired lanes' held about 610,000 inodes of a shared /tmp); a retire that keeps the lane keeps
   them, and names the folder and what it takes. Every lane, on either backend, Claude or Codex, gets the
   folder at its start, made anew, `<root>/local/t/<the lane id's last 8 characters>/` (`agenttmp.own_tmp`,
   #842), for all it makes outside its worktree; its brief names it (`Scratch`), and a start that cannot make
-  it refuses, as where a lane put a link at that name, which it never follows. It is the agent's `CLAUDE_CODE_TMPDIR` and `TMPDIR` too (`agenttmp.own_env`), so what its
+  it refuses, as where a lane put a link at that name; the start follows none below `local/`
+  (`safefiles.real`). It is the agent's `CLAUDE_CODE_TMPDIR` and `TMPDIR` too (`agenttmp.own_env`), so what its
   commands write to a temporary directory lands there by itself: a plain lane's by its spawn, and an Orca
-  lane's by `steward launch`, which execs its agent, as Orca's `worker-start` passes no environment. A command
+  lane's by `steward launch`, which execs its agent, as Orca's `worker-start` passes no environment. With them
+  goes `GIT_CEILING_DIRECTORIES`, `local/`, so a git there, in no repository, never finds the root's. A command
   that names a path of its own, `/tmp/x` or `~/.cache`, or a tool with a cache of its own, goes there only as
   the contract asks. It is their temporary directory where its path is at most 58 bytes (`agenttmp.TMP_MOST`),
   47 at a 30-byte root: so the longest socket path found under a `TMPDIR` fits macOS's 104-byte AF_UNIX path
   with its NUL (Linux's is 108). Each socket maker found, with the bytes it binds past the directory:
-  Chromium's ProcessSingleton,
-  `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45, where a longer path aborts Playwright's and
-  Puppeteer's full Chromium (`Socket path too long`, build 1248: a 62-byte `TMPDIR` works, 63 aborts); Claude
-  Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
+  Chromium's ProcessSingleton, `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45, where a longer path aborts
+  Playwright's and Puppeteer's full Chromium (`Socket path too long`, build 1248: a 62-byte `TMPDIR` works, 63
+  aborts); Claude Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
   `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`local/tmux/`, `~/.ssh/agent/`).
   Where it is longer, the lane has the folder by name alone, a Codex sandbox's grant too, and the agent keeps
   what it takes from its environment, Claude's own directory for the tree (below), Codex's none, which
@@ -1393,8 +1392,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
-  Codex's writable roots are, as the legacy sandbox's were, `/tmp`, the agent's `TMPDIR`, the worktree, the
-  lane's own folder,
+  Codex's writable roots are, as the legacy sandbox's were, `/tmp`, `TMPDIR`, the worktree, the lane's own folder,
   `<project>/state`, `<project>/local/cache` (its heavy runs' tickets too, §2), the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
   the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,

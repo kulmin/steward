@@ -80,10 +80,14 @@ Each rule carries its reason and, where there is one, the owner's words.
   made (your dev stack with its volumes; `docker run` gets `--rm`), what a container wrote as another user
   into your worktree or `Scratch`, through a container, and anything you made elsewhere. A stack that was up
   before you stays, its data too. A copy of a database or of customers' data goes as soon as its check is
-  done. Never delete unsaved work (unpushed commits, uncommitted changes, unreported results), what is not
-  yours, or a file git tracks with `rm`; write every path out in full, never from a variable (empty,
-  `"$dir"/*` deletes from the root) or a command's output. "do not keep data for the sake of keeping data,
-  clean up after yourself"
+  done. Never run `git worktree add`: the project's checkout lists that copy even after your retire. Another
+  commit beside your tree is a clone, deleted as soon as its run has ended:
+  `git clone -q --shared --no-checkout <your worktree> <Scratch>/<name>`, then
+  `git -C <Scratch>/<name> checkout -q <full SHA>`. A push from it lands in the project's checkout until you
+  run `git -C <Scratch>/<name> remote set-url origin <your worktree's origin URL>`. Never delete unsaved work
+  (unpushed commits, uncommitted changes, unreported results), what is not yours, or a file git tracks with
+  `rm`; write every path out in full, never from a variable (empty, `"$dir"/*` deletes from the root) or a
+  command's output. "do not keep data for the sake of keeping data, clean up after yourself"
 - **Run only the tests of the code you changed,** naming their files; never a whole suite, a repeat loop or
   a mutation batch locally: the host runs other lanes, and CI runs everything. The project's rules name the
   runner and its limits. "why dont you just run the actual tests for the area you touch and let our test

@@ -51,9 +51,10 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 7. **Rule every finding REAL or THEORETICAL.** REAL: you can name the input or state that produces the wrong
    result, or the rule the diff breaks. THEORETICAL: it needs a state the code cannot reach, or it is a
    preference. Then rule each REAL finding by one test: it is **pre-existing** when the same input fails the
-   same way on the base branch (show it by running it there) and the PR neither makes it worse nor relies on
-   it; every other REAL finding is **new**. Every new REAL finding at any severity is fixed before merge (by
-   an author round, not by you), and only the owner defers one; a pre-existing one blocks nothing and goes
+   same way on the base branch (show it by running it there, in a clone: lane contract, **Clean up after
+   yourself**) and the PR neither makes it worse nor relies on it; every other REAL finding is **new**. Every
+   new REAL finding at any severity is fixed before merge (by an author round, not by you), and only the owner
+   defers one; a pre-existing one blocks nothing and goes
    under its own heading, for the coordinator to file (owner, 2026-12-19), or as "known: #N" when it matches
    an open issue your brief names. A REAL finding names its class, not just the line: look for the other
    instances and list them, so the author fixes the class in one round. "every valid finding from now on, we

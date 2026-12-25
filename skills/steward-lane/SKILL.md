@@ -74,20 +74,20 @@ Each rule carries its reason and, where there is one, the owner's words.
   owner's whole desktop session.
 - **Clean up after yourself.** What you make outside your worktree goes into your brief's `Scratch` folder,
   never `~/.cache` or `/tmp`: scripts, copies, test runs, caches; a tool's shared cache in `~/.cache` stays as
-  it is. Your retire deletes both, so push what a clone in `Scratch` holds, and put what else must outlive you
-  into your report or a place the brief names; leave the folder itself. Once your work is pushed and reported,
-  remove the rest before `lane done`, which says how much that freed: the containers, networks and volumes you
-  made (your dev stack with its volumes; `docker run` gets `--rm`), what a container wrote as another user
-  into your worktree or `Scratch`, through a container, and anything you made elsewhere. A stack that was up
-  before you stays, its data too. A copy of a database or of customers' data goes as soon as its check is
-  done. Never run `git worktree add`: the project's checkout lists that copy even after your retire. Another
-  commit beside your tree is a clone, deleted as soon as its run has ended:
-  `git clone -q --shared --no-checkout <your worktree> <Scratch>/<name>`, then
-  `git -C <Scratch>/<name> checkout -q <full SHA>`. A push from it lands in the project's checkout until you
-  run `git -C <Scratch>/<name> remote set-url origin <your worktree's origin URL>`. Never delete unsaved work
-  (unpushed commits, uncommitted changes, unreported results), what is not yours, or a file git tracks with
-  `rm`; write every path out in full, never from a variable (empty, `"$dir"/*` deletes from the root) or a
-  command's output. "do not keep data for the sake of keeping data, clean up after yourself"
+  it is. Your retire deletes both, so put what must outlive you into your report or a place the brief names;
+  leave the folder itself. Once your work is pushed and reported, remove the rest before `lane done`, which
+  says how much that freed: the containers, networks and volumes you made (your dev stack with its volumes;
+  `docker run` gets `--rm`), what a container wrote as another user into your worktree or `Scratch`, through a
+  container, and anything you made elsewhere. A stack that was up before you stays, its data too. A copy of a
+  database or of customers' data goes as soon as its check is done. Never make another git worktree, by the
+  command, a tool or a sub-agent's isolation: the project's checkout lists it even after your retire. Another
+  commit is a clone in `Scratch`, there only to run it and deleted once its run has ended:
+  `git clone -q --no-checkout <your worktree's origin URL> <Scratch>/<name>`, then
+  `git -C <Scratch>/<name> checkout -q <full SHA>`. Commit, push and take SHAs in your worktree alone. Never
+  delete unsaved work (unpushed commits, uncommitted changes, unreported results), what is not yours, or a
+  file git tracks with `rm`; write every path out in full, never from a variable (empty, `"$dir"/*` deletes
+  from the root) or a command's output. "do not keep data for the sake of keeping data, clean up after
+  yourself"
 - **Run only the tests of the code you changed,** naming their files; never a whole suite, a repeat loop or
   a mutation batch locally: the host runs other lanes, and CI runs everything. The project's rules name the
   runner and its limits. "why dont you just run the actual tests for the area you touch and let our test

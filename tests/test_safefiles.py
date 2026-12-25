@@ -1,8 +1,10 @@
+import contextlib
 import errno
 import fcntl
 import itertools
 import json
 import os
+import resource
 import sqlite3
 import threading
 from pathlib import Path
@@ -132,6 +134,44 @@ def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recover
     now = [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"]
     assert now == noted + (["after"] if kind == "data" else [])
     assert other.read_bytes() == held
+
+
+@pytest.mark.parametrize(("call", "held"), [("open", "old"), ("replace", "new")])
+def test_an_interrupt_right_after_a_step_of_a_replace_reaches_the_caller_and_leaves_no_staging_file(
+    tmp_path, monkeypatch, call, held
+):
+    # Main's clean-up failed on a staging file already renamed, so a caller that suppresses OSError lost the
+    # Ctrl-C, and one right after the open left the staging file behind (#848).
+    path, step = tmp_path / "local" / "kept.json", getattr(os, call)
+    path.parent.mkdir()
+    path.write_text("old")
+
+    def interrupted(name, *args, **options):
+        done = step(name, *args, **options)
+        if str(name).startswith(f".{path.name}."):
+            raise KeyboardInterrupt
+        return done
+
+    monkeypatch.setattr(os, call, interrupted)
+    with pytest.raises(KeyboardInterrupt), contextlib.suppress(OSError):
+        safefiles.replace(path, "new", top=path.parent)
+    assert {file.name: file.read_text() for file in path.parent.iterdir()} == {path.name: held}
+
+
+def test_a_replace_on_a_disk_that_fills_up_part_of_the_way_fails_and_keeps_the_old_file(tmp_path):
+    # The system takes the first 10 bytes and reports no error until the next write (the file size limit
+    # stands in for a full disk), so a replace that wrote once would put those 10 in the old file's place.
+    path = tmp_path / "local" / "kept.json"
+    path.parent.mkdir()
+    path.write_text("old")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (10, hard))
+    try:
+        with pytest.raises(OSError, match="File too large"):
+            safefiles.replace(path, "n" * 100, top=path.parent)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    assert {file.name: file.read_text() for file in path.parent.iterdir()} == {path.name: "old"}
 
 
 @pytest.mark.parametrize("planted", ["fifo", "link"])

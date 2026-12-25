@@ -11,9 +11,12 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
+from faketools import ORCA_FAKES
+from gitfixtures import removed_as_told
 from helpers import CHECKOUT, TIMEOUT, run, steward
 from lanefixtures import git, kept
 from orcafixtures import commands, fake_orca, raw, worker_running
+from systemfixtures import write_script
 from wording import STEP
 
 from steward import cli, lanerecord, lanewatch, orca, orcarepos, orcatree
@@ -27,15 +30,20 @@ MEMORY = 400_000
 LARGE = 2**30
 
 
-@pytest.mark.parametrize("removal", ["refused start", "retire"])
-def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkeypatch, removal):
+@pytest.mark.parametrize("removal", ["refused start", "retire", "retire, its `.git` lost meanwhile"])
+def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkeypatch, fake_bin, removal):
     # Orca refuses `worktree rm`, and the worktree stays whole. The refusal (its `worker-start` failed) or the
     # retire names it, the lane waits, stopped if its worker was, and once Orca lets go a plain `lane retire`
     # removes it, and a start on the same branch again reuses the branch it kept.
+    lost = removal.endswith("lost meanwhile")
     monkeypatch.setenv("FAKE_ORCA_FAILS", f"worktree rm: {STEP}")
     lab.set_behaviour("exec sleep 60")
-    if removal == "retire":
+    if removal != "refused start":
         lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
+        if lost:
+            link = Path(lanerecord.owned(lab.root, lane)["worktree"], ".git")
+            asked = f'case "$*" in *"worktree rm"*) rm "{link}";; esac'
+            write_script(fake_bin / "orca-ide", f"{asked}\n{ORCA_FAKES['stateful']}")
         result = steward("lane", "retire", lane, cwd=lab.root)
         named = "could not remove the "
         assert lab.status(lane) == "stopped"  # its worker is, so it is never taken for dead
@@ -50,20 +58,26 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
         named = f"left for `steward lane retire {lane}`: the "
     worktree = Path(lanerecord.owned(lab.root, lane)["worktree"])
     # Orca's words, last, behind their marker (#322)
-    whole = f"{named}worktree {worktree}, its git link whole: Orca's `worktree rm` failed (worktree rm); "
-    assert result.returncode == 1 and f"{whole}clear that, then retire the lane." in result.stderr
+    state = f"its git link {'gone' if lost else 'whole'}"
+    failed = f"{named}worktree {worktree}, {state}: Orca's `worktree rm` failed (worktree rm); "
+    assert result.returncode == 1 and f"{failed}clear that, then retire the lane." in result.stderr
     assert result.stderr.endswith(f". Orca said: fake_failure: {STEP}\n"), result.stderr
     assert "lane.retired" not in lab.kinds(lane) and worktree.is_dir()
 
     monkeypatch.delenv("FAKE_ORCA_FAILS")
-    # The tree Orca kept whole is checked, launched or not, so work the owner added since is kept (#70);
-    # what steward left there is none.
+    # The tree Orca kept is checked, launched or not, so work the owner added since is kept (#70), its `.git`
+    # lost too, which then leaves the removal to the owner (#864); what steward left there is none.
     (worktree / "notes").write_text("the owner's\n")
     again = steward("lane", "retire", lane, cwd=lab.root)
-    held = f"{kept(lab.root, lane)}: the worktree {worktree} holds work; "
+    why = "lost its git link" if lost else "holds work"
+    held = f"{kept(lab.root, lane)}: the worktree {worktree} {why}; "
     assert again.returncode == 1 and held in again.stderr and worktree.is_dir()
-    assert "the work there (uncommitted changes); " in again.stderr
-    (worktree / "notes").unlink()
+    assert "the work there (uncommitted changes); keep what you need; " in again.stderr
+    assert (worktree / "notes").read_text() == "the owner's\n"
+    if lost:
+        assert removed_as_told(again.stderr)
+    else:
+        (worktree / "notes").unlink()
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"

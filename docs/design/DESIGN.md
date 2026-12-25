@@ -989,9 +989,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the tree's git link, whatever is at the tree's path without that link or a git directory steward counts as
   no worktree's, while the launch record holds that removal's receipt (`removing`, which only a retire whose
   checks found the tree clean and pushed, or a refused start before any agent ran there, first writes, and a
-  removal that leaves the link whole clears). Anything else with a git directory is checked again, launched
-  or not, so work its owner added since is kept, and whatever is at the tree's path without its link, or
-  with none on record, is refused without that receipt, since only the receipt says it holds no work.
+  removal that leaves a git directory steward counts as a worktree's clears, the tree's `.git` lost or not,
+  #864). Anything else with a git directory is checked again, launched or not, so work its owner added since
+  is kept, and whatever is at the tree's path without its link, or with none on record, is refused
+  without that receipt, since only the receipt says it holds no work.
   Steward looks first, before anything is removed (`followed`): a link a lane made at or on the
   way to the tree or its git directory, or in that git directory where git can reach it, which a sandboxed
   lane writes, keeps all of both, and the refusal names it, or what keeps steward from telling, and says

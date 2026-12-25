@@ -76,8 +76,8 @@ def remove(
     every retire. A tree git keeps locked (`git worktree lock`) stays, all of it,
     and so does one a lane made a link on the way to, which a removal by name would follow (`followed`). The
     record holds the tree's `head` as `removing` while the removal runs, and after it only once the removal
-    took the tree's git link, so a retire trusts a lost link only when a removal took it. `launch` and
-    `backend` are the caller's, which holds the lane's lock."""
+    took the tree's git directory, by which a later retire else checks a tree that was kept, its `.git` lost
+    or not (#864). `launch` and `backend` are the caller's, which holds the lane's lock."""
     worktree = launch.get("worktree")
     if not worktree:
         return []
@@ -89,7 +89,7 @@ def remove(
         return held
     lanerecord.update_record(root, lane, removing=head)
     left = backend.remove(lane, root / "src" / launch["repo"], launch)
-    if left and lanetree.whole(Path(worktree), gitdir):
+    if left and lanetree.counts_as_worktrees(gitdir):
         lanerecord.update_record(root, lane, removing=None)
     if not left:  # the MCP config steward rendered beside it (`mcp.arguments`), no lane's work
         with contextlib.suppress(OSError):

@@ -81,8 +81,9 @@ Each rule carries its reason and, where there is one, the owner's words.
   container, and anything you made elsewhere. A stack that was up before you stays, its data too. A copy of a
   database or of customers' data goes as soon as its check is done. Never make another git worktree, by the
   command, a tool or a sub-agent's isolation: the project's checkout lists it even after your retire. Another
-  commit, fetched in your worktree first, is a clone, there only to run it, then deleted:
-  `git clone -q --shared --no-checkout -o local -c remote.origin.promisor=true -c remote.origin.url=<origin URL> <worktree> <Scratch>/<name>`,
+  commit, fetched in your worktree first, is a clone, there only to run it after a setup of its own (your
+  virtualenv or packages may bring your worktree's code), then deleted:
+  `git clone -q --shared --no-checkout -o local -c remote.origin.promisor=true -c remote.origin.url=<GitHub's URL of the repo, without a password or token> <worktree> <Scratch>/<name>`,
   then `git -C <Scratch>/<name> checkout -q <full SHA>`. Commit, push and take SHAs in your worktree alone.
   Never delete unsaved work (unpushed commits, uncommitted changes, unreported results), what is not yours, or
   a file git tracks with `rm`; write every path out in full, never from a variable (empty, `"$dir"/*` deletes

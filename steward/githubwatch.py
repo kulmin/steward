@@ -1,7 +1,7 @@
 """`steward watch github`: the project's one GitHub poller, one GraphQL request a tick for the open PRs of
-every repo project.toml marks `watch = true`, which writes each PR's transitions as events and fills the
-cache's `prs` mirror, and for its issues (`githubissues`); and the readers of both, never GitHub: `steward
-pr wait <N> --head <sha>` (`wait`) and `steward now` (`view`)."""
+every repo project.toml marks `watch = true`, and one more for checks it leaves out (`ci.runs`), which writes
+each PR's transitions as events and fills the cache's `prs` mirror, and for its issues (`githubissues`); and
+the readers of both, never GitHub: `steward pr wait <N> --head <sha>` (`wait`) and `steward now` (`view`)."""
 
 from __future__ import annotations
 
@@ -23,26 +23,12 @@ LIMITED = re.compile(r"rate limit", re.IGNORECASE)  # gh's words for GitHub's pr
 BACKOFF = 3600.0  # the most seconds the watcher waits after a rate-limited answer
 POLL = 1.0  # seconds between `pr wait`'s reads of the cache
 GITHUB = ("github.head", "github.ci", "github.review", "github.merged", "github.closed")
-# What the watcher reads of each check on a head and of each review on a PR, of each PR in one request for
-# every watched repo (`_query`), and of every check or review once there are more than 100 (`_transitions`).
-CONTEXT = """__typename
-    ... on CheckRun {
-      name status conclusion startedAt completedAt
-      checkSuite { app { databaseId slug } workflowRun { event workflow { databaseId } } }
-    }
-    ... on StatusContext { context state createdAt }"""
+# What the watcher reads of each review on a PR and, in one request for every watched repo (`_query`), of
+# each PR; of what there is more than 100 of, the rest is read apart (`github.every`)
 REVIEW = "id state body submittedAt author { login } commit { oid }"
 PULL = f"""id number title state headRefOid mergeCommit {{ oid }}
-  commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ id contexts(first: 100) {{
-    pageInfo {{ hasNextPage }} nodes {{ {CONTEXT} }}
-  }} }} }} }} }}
+  commits(last: 1) {{ nodes {{ commit {{ {ci.HEAD} }} }} }}
   reviews(last: 100) {{ pageInfo {{ hasPreviousPage }} nodes {{ {REVIEW} }} }}"""
-CONTEXTS = f"""query($id: ID!, $endCursor: String) {{ node(id: $id) {{ ... on StatusCheckRollup {{
-  contexts(first: 100, after: $endCursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {CONTEXT} }} }}
-}} }} }}"""
-REVIEWS = f"""query($id: ID!, $endCursor: String) {{ node(id: $id) {{ ... on PullRequest {{
-  reviews(first: 100, after: $endCursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {REVIEW} }} }}
-}} }} }}"""
 INT = 2**31  # GraphQL's Int is 32 bits: a PR number at or past it cannot be asked for
 # The rate-limited answers in a row, and the monotonic time to wait for
 _LIMITED = renewal.KEPT.setdefault("limited", {"times": 0, "until": 0.0})
@@ -52,11 +38,13 @@ _SAID: set[str] = set()  # the lines the watcher said of a part of a poll it ski
 def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
     """Poll the open PRs of every watched repo, and those the watcher's events leave open, in one GraphQL
     request; write each transition the events do not hold yet, and the mirror, each row fresh for two
-    intervals. A rate-limited answer, to the poll or to a read of a PR's checks or reviews past the first
-    100, backs off, twice as long each time in a row up to BACKOFF, said in one line, and the tick reads no
-    more, keeping the PRs it read. A part of the answer GitHub gives an error for instead, a PR or a repo, is
-    skipped and the error said once, and a PR asked for by number that GitHub does not find is closed; every
-    other PR is written as ever. The issues come last, so nothing their read meets costs a PR its events."""
+    intervals. The check runs the heads' rollups leave out are read in one request more for them all, when
+    there are any it has not read yet (`ci.runs`). A rate-limited answer, to the poll, to that read or to one
+    of a PR's checks or reviews past the first 100, backs off, twice as long each time in a row up to BACKOFF,
+    said in one line, and the tick reads no more, keeping the PRs it read. A part of the answer GitHub gives
+    an error for instead, a PR or a repo, is skipped and the error said once, and a PR asked for by number
+    that GitHub does not find is closed; every other PR is written as ever. The issues come last, so nothing
+    their read meets costs a PR its events."""
     if time.monotonic() < _LIMITED["until"]:
         return
     repos = [repo for repo in config.load(root).repos if repo.watch]
@@ -89,7 +77,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
         _say(*Marked((f"skipped {where}",)).marked("GitHub said", Written(str(error.get("message")))))
     named = [tuple(error.get("path") or ()) for error in errors]
     unfound = {path for path, error in zip(named, errors, strict=True) if error.get("type") == "NOT_FOUND"}
-    moment, rows, gone, held = clock.now(environ), [], [], False
+    moment, read, rows, gone, held = clock.now(environ), [], [], [], False
     stale = clock.iso(moment + datetime.timedelta(seconds=2 * interval))
     for index, repo in enumerate(repos):
         alias, found = f"r{index}", answer["data"][f"r{index}"]
@@ -106,19 +94,31 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
                 gone.append((repo.name, int(path[1].removeprefix("p"))))
                 _write(root, environ, repo, gone[-1][1], "github.closed", "as GitHub finds no such PR")
         for number, pull in pulls.items():
-            prior = history.get((repo.name, number))
+            commits = pull["commits"]["nodes"]
             try:
-                row = _transitions(
-                    root, environ, repo, pull, prior, answer["data"]["viewer"]["login"], moment
-                )
+                nodes, left = ci.rolled(commits[0]["commit"]) if commits else ([], [])
+                pull["reviews"] = github.every(pull, "reviews", "PullRequest", REVIEW)
             except Refusal as error:  # the read of its checks or reviews past the first 100 failed
                 if held := limited(error):
                     break
                 _say(f"skipped {repo.name}#{number}: ", *parts(error))
                 continue
-            rows.append((*row, stale))
+            read.append((repo, pull, nodes, left))
         if held:
             break
+    runs = {}
+    try:
+        if not held:
+            runs = ci.runs([suite for *_, left in read for suite in left])
+    except Refusal as error:  # each PR whose rollup leaves a check out is skipped, never judged without it
+        if not (held := limited(error)):
+            _say("skipped each PR with checks its rollup leaves out: ", *parts(error))
+    login = answer["data"]["viewer"]["login"]
+    for repo, pull, nodes, left in read:
+        if all(suite["id"] in runs for suite in left):
+            checks = ci.checks([*nodes, *(run for suite in left for run in runs[suite["id"]])])
+            prior = history.get((repo.name, pull["number"]))
+            rows.append((*_transitions(root, environ, repo, pull, checks, prior, login, moment), stale))
     if not held:
         _LIMITED["times"] = 0
     with closing(cache.refresh(root)) as connection:
@@ -193,58 +193,19 @@ def _transitions(
     environ: dict[str, str],
     repo: config.Repo,
     pull: dict,
+    checks: list[dict],
     prior: dict | None,
     login: str,
     moment: datetime.datetime,
 ) -> tuple:
-    """Write what changed on `pull` since the events' state of it, `prior`: a new head (a PR seen open the
-    first time, or again), a review on the head, a CI change on it, its merge or close. Its mirror row."""
+    """Write what changed on `pull`, every review of it read and `checks` on its head, since the events' state
+    of it, `prior`: a new head (a PR seen open the first time, or again), a review on the head, a CI change on
+    it, its merge or close. Its mirror row."""
     number, head, state = pull["number"], pull["headRefOid"], pull["state"]
 
     def write(kind: str, text: str, **data) -> None:
         _write(root, environ, repo, number, kind, text, **data)
 
-    commits = pull["commits"]["nodes"]
-    rollup = commits and commits[0]["commit"]["statusCheckRollup"]
-    nodes = rollup["contexts"]["nodes"] if rollup else []
-    if rollup and rollup["contexts"]["pageInfo"]["hasNextPage"]:  # more than 100: every page of them
-        paged = ("api", "graphql", "--paginate", "-f", f"query={CONTEXTS}", "-f", f"id={rollup['id']}")
-        nodes = [
-            node
-            for page in github.pages(github.gh(*paged))
-            for node in page["data"]["node"]["contexts"]["nodes"]
-        ]
-    checks = [
-        {
-            "name": check["name"],
-            "source": ci.source(
-                ((suite := check["checkSuite"])["app"] or {}).get("databaseId"),
-                (run := suite["workflowRun"]) and (run["workflow"]["databaseId"], run["event"]),
-            ),
-            "app": (suite["app"] or {}).get("slug"),
-            "state": (check["conclusion"] or check["status"]).lower(),
-            "started": check["startedAt"],
-            "at": check["completedAt"],
-        }
-        if check["__typename"] == "CheckRun"
-        else {
-            "name": check["context"],
-            "source": None,
-            "app": None,
-            "state": check["state"].lower(),
-            "started": check["createdAt"],
-            "at": check["createdAt"],
-        }
-        for check in nodes
-    ]
-    nodes = pull["reviews"]["nodes"]
-    if pull["reviews"]["pageInfo"]["hasPreviousPage"]:  # more than 100: every page, so the latest gate's too
-        paged = ("api", "graphql", "--paginate", "-f", f"query={REVIEWS}", "-f", f"id={pull['id']}")
-        nodes = [
-            node
-            for page in github.pages(github.gh(*paged))
-            for node in page["data"]["node"]["reviews"]["nodes"]
-        ]
     reviews = [
         (
             node["state"],
@@ -253,13 +214,13 @@ def _transitions(
             node["body"],
             node["submittedAt"],
         )
-        for node in nodes
+        for node in pull["reviews"]
     ]
     if state == "OPEN":
         if prior is None or prior["ended"] or prior["head"] != head:
             write("github.head", head, head=head)
             prior = {"ci": "pending", "reviews": prior["reviews"] if prior else set()}
-        for node, (said, commit, author, body, _) in zip(nodes, reviews, strict=True):
+        for node, (said, commit, author, body, _) in zip(pull["reviews"], reviews, strict=True):
             if said != "PENDING" and commit == head and node["id"] not in prior["reviews"]:
                 line = Written(body.split("\n", 1)[0])
                 text = log.fitted(f"{said} by ", Written(author), f" on {head}: ", line)
@@ -356,7 +317,7 @@ def view(root: Path, connection: sqlite3.Connection, moment: datetime.datetime) 
 
 watch.WATCHERS["github"] = watch.Watcher(
     "HEAD, REVIEW, CI, MERGED and CLOSED for the PRs of each repo project.toml marks `watch = true`, and "
-    "ISSUE for each issue opened or reopened there, polled in one GraphQL request a tick into the cache's "
+    "ISSUE for each issue opened or reopened there, polled with GraphQL each tick into the cache's "
     "prs mirror, which `steward now` and `pr wait` read",
     {
         "github.head": "HEAD",

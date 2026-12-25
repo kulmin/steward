@@ -44,13 +44,15 @@ class Watched:
     def __init__(self, root, served):
         self.root, self.served, self.calls = root, served, served.with_name(f"{served.name}.calls")
 
-    def serve(self, pulls, issues=None):
-        """GitHub's answer: `pulls`, kulmin/app's PRs or a failure, and `issues`, by each repo's slug."""
-        self.served.write_text(json.dumps({"login": LOGIN, "pulls": pulls, "issues": issues or {}}))
+    def serve(self, pulls, issues=None, unread=None):
+        """GitHub's answer: `pulls`, kulmin/app's PRs or a failure, `issues`, by each repo's slug, and
+        `unread`, the failure of a read of check suites, when it fails."""
+        answer = {"login": LOGIN, "pulls": pulls, "issues": issues or {}, "unread": unread}
+        self.served.write_text(json.dumps(answer))
 
-    def tick(self, pulls, issues=None):
-        """One tick of the watcher in this process, GitHub answering `pulls` and `issues` (`serve`)."""
-        self.serve(pulls, issues)
+    def tick(self, pulls, issues=None, unread=None):
+        """One tick of the watcher in this process, GitHub answering `pulls` and the rest (`serve`)."""
+        self.serve(pulls, issues, unread)
         githubwatch._tick(self.root, dict(os.environ), 10.0)
 
     def polls(self):
@@ -301,6 +303,42 @@ def test_a_rate_limited_read_of_checks_past_the_first_100_backs_off_as_a_limited
     githubwatch._LIMITED["until"] = 0.0
     watched.tick(pulls)
     assert (watched.polls(), capsys.readouterr().err) == (4, said.format(40))
+
+
+def dispatched(state="success", suite=2, at=OLD):
+    return check("suite", state, at, 2, suite, "workflow_dispatch")
+
+
+def test_checks_the_rollup_leaves_out_cost_one_request_for_all_heads_and_none_once_they_completed(watched):
+    def requests(*pulls):
+        before = watched.polls()
+        watched.tick(list(pulls))
+        return watched.polls() - before
+
+    rolled, other = pull(FIRST, check("test")), pull(SECOND, dispatched(suite=3), number=8)
+    running = pull(FIRST, check("test"), dispatched("in_progress"))
+    ended, again = pull(FIRST, check("test"), dispatched()), pull(FIRST, check("test"), dispatched(at=LATER))
+    assert requests(rolled) == 1
+    assert [requests(running, other), requests(running, other)] == [2, 2]
+    assert [requests(ended, other), requests(ended, other)] == [2, 1]
+    assert [requests(again, other), requests(again, other)] == [2, 1]  # run again between two ticks
+
+
+UNREAD_SUITES = {
+    "refused": ("HTTP 502: Bad Gateway", "skipped each PR with checks its rollup leaves out: ", 0),
+    "rate-limited": ("GraphQL: API rate limit exceeded", "GitHub limits the rate, so it waits 20 s: ", 1),
+}
+
+
+@pytest.mark.parametrize("case", UNREAD_SUITES)
+def test_a_pr_whose_left_out_checks_cannot_be_read_is_never_judged_without_them(watched, capsys, case):
+    failure, said, limited = UNREAD_SUITES[case]
+    watched.tick([pull(FIRST, check("test"), dispatched("failure")), pull(SECOND, number=8)], unread=failure)
+    line = f"steward watch github: {said}gh api graphql -f failed. Gh said: {failure}\n"
+    assert (capsys.readouterr().err, githubwatch._LIMITED["times"]) == (line, limited)
+    with contextlib.closing(cache.refresh(watched.root)) as connection:
+        assert list(githubwatch._history(connection)) == [("app", 8)]
+        assert [number for (number,) in connection.execute("SELECT number FROM prs")] == [8]
 
 
 def test_the_latest_gate_verdict_counts_behind_100_later_reviews_and_now_withholds_a_secret_title(watched):

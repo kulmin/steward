@@ -1,22 +1,87 @@
-"""CI on a head, by the one expected-checks rule (DESIGN §2) that the github watcher, `steward now`, `pr wait`
-and `pr ready` all judge it by (`judge`), and where a check comes from, half of its identity (`source`)."""
+"""CI on a head: its checks, as the github watcher and `pr ready` both read them from GitHub (`HEAD`,
+`rolled`, `runs`, `checks`), and the one expected-checks rule (DESIGN §2) that they, `steward now` and `pr
+wait` all judge it by (`judge`)."""
 
 from __future__ import annotations
 
 import datetime
+import json
 
-from steward import config
+from steward import config, github
 from steward.refusals import Marked, Written
 
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that let a PR merge
 # The states of a check, a check run's or a commit status's, that has not concluded yet.
 WAITING = {"queued", "in_progress", "pending", "waiting", "requested", "expected"}
 
+RUN = """__typename name status conclusion startedAt completedAt
+    checkSuite { id app { databaseId slug } workflowRun { event workflow { databaseId } } }"""
+CHECK = f"__typename ... on CheckRun {{ {RUN} }} ... on StatusContext {{ context state createdAt }}"
+SUITE = "id status updatedAt workflowRun { id }"
+# What is read of a head's commit. GitHub's rollup leaves out the checks of the Actions runs of some events
+# (`workflow_dispatch`, `dynamic`, `workflow_run`, `schedule`, `issue_comment`, ...), so the head's check
+# suites tell which it lacks (`rolled`), whatever their event (#868).
+HEAD = f"""id checkSuites(last: 100) {{ pageInfo {{ hasPreviousPage }} nodes {{ {SUITE} }} }}
+  statusCheckRollup {{ id contexts(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ {CHECK} }} }} }}"""
+# The suites `runs` read last, each as it was then and its check runs, by its id
+_READ: dict[str, tuple[dict, list[dict]]] = {}
+
+
+def rolled(commit: dict) -> tuple[list[dict], list[dict]]:
+    """The checks in the rollup of `commit`, read as `HEAD`, and the check suites of the Actions runs on it
+    that the rollup holds no check of. Another app's suite is none of them: the rollup holds its checks, and
+    one it holds nothing of is empty, often for good."""
+    rollup = commit["statusCheckRollup"]
+    nodes = github.every(rollup, "contexts", "StatusCheckRollup", CHECK) if rollup else []
+    held = {node["checkSuite"]["id"] for node in nodes if node["__typename"] == "CheckRun"}
+    suites = github.every(commit, "checkSuites", "Commit", SUITE)
+    return nodes, [suite for suite in suites if suite["workflowRun"] and suite["id"] not in held]
+
+
+def runs(suites: list[dict]) -> dict[str, list[dict]]:
+    """The check runs of each of `suites`, by its id, in one request per 100 suites, and one more per 100 runs
+    of a suite that has more than 100. A suite that had completed when it was read last, and has not changed
+    since, is not read again."""
+    ended = [each for each in suites if each["status"] == "COMPLETED"]
+    read = {id: _READ[id] for each in ended if (id := each["id"]) in _READ and _READ[id][0] == each}
+    wanted = {each["id"]: each for each in suites if each["id"] not in read}
+    for at in range(0, len(wanted), 100):
+        ids = json.dumps(list(wanted)[at : at + 100])
+        query = f"""{{ nodes(ids: {ids}) {{ ... on CheckSuite {{
+          id checkRuns(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ {RUN} }} }}
+        }} }} }}"""
+        for suite in json.loads(github.gh("api", "graphql", "-f", f"query={query}"))["data"]["nodes"]:
+            found = github.every(suite, "checkRuns", "CheckSuite", RUN)
+            read[suite["id"]] = (wanted[suite["id"]], found)
+    _READ.clear()
+    _READ.update(read)
+    return {id: found for id, (_, found) in read.items()}
+
+
+def checks(nodes: list[dict]) -> list[dict]:
+    """`nodes`, each read as `CHECK`, as `judge` takes them. A check's source, half of its identity, is None
+    for a commit status, and for a check run the GitHub Actions workflow and event of its run, when it has
+    one, else its app: so a run started again on the head, in a new check suite, supersedes the last, and a
+    namesake in another workflow does not."""
+    listed = []
+    for node in nodes:
+        if node["__typename"] == "CheckRun":
+            app, run = node["checkSuite"]["app"] or {}, node["checkSuite"]["workflowRun"]
+            made = f"workflow {run['workflow']['databaseId']} on {run['event']}" if run else None
+            check = {"name": node["name"], "source": made or f"app {app.get('databaseId')}"}
+            check |= {"app": app.get("slug"), "state": (node["conclusion"] or node["status"]).lower()}
+            check |= {"started": node["startedAt"], "at": node["completedAt"]}
+        else:
+            check = {"name": node["context"], "source": None, "app": None, "state": node["state"].lower()}
+            check |= {"started": node["createdAt"], "at": node["createdAt"]}
+        listed.append(check)
+    return listed
+
 
 def judge(checks: list[dict], repo: config.Repo, now: float) -> tuple[str, tuple[str, ...]]:
     """CI on a head by the expected-checks rule (DESIGN §2), from its checks as {name, source, app, state,
     started, at}, of which only the latest attempt of each check counts, a check being its name and source
-    (`source`), a key at least as fine as `gh pr checks`'s, which takes a workflow by its name and reads no
+    (`checks`), a key at least as fine as `gh pr checks`'s, which takes a workflow by its name and reads no
     app, so it never merges two checks gh keeps apart: an attempt drops only for one of the same check that
     started later or has not started yet. `failed` once a check completed otherwise than PASSED; `passed`
     once every check `repo` names completed in PASSED, or, when it names none, once every check seen did and
@@ -60,10 +125,3 @@ def judge(checks: list[dict], repo: config.Repo, now: float) -> tuple[str, tuple
         settling = f"a check appeared or completed on the head within its last {repo.checks_settle} s"
         return "pending", (f"CI may still start a check: {settling} (checks_settle)",)
     return "passed", ()
-
-
-def source(app: int | None, run: tuple[int, str] | None) -> str:
-    """Where a check run comes from, half of its identity (`judge`): the GitHub Actions workflow and event of
-    its `run`, when it has one, else its app; so a run started again on the head, in a new check suite,
-    supersedes the last, and a namesake in another workflow does not."""
-    return f"workflow {run[0]} on {run[1]}" if run else f"app {app}"

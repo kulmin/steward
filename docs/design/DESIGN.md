@@ -2116,7 +2116,7 @@ scripts move to the project skill and plugins.
 | `drain.py`, `show_msgs.py` | `steward inbox drain [--ack <delivery>]` |
 | `lane_stall_monitor.py` (+ the unpushed-commit check from `lane_watch.py`) | `steward watch lanes` |
 | `expect.sh`, `expect_watch.py`, `expectations.done` | `steward expect add\|close\|list`, `steward watch expectations` |
-| `gh_snapshot.py` (the only poller) | `steward watch github` (below): one batched GraphQL request a tick for every `watch = true` repo, so no REST and no ETag, writing the cache's `prs` mirror, with transitions written as events |
+| `gh_snapshot.py` (the only poller) | `steward watch github` (below): one batched GraphQL request a tick for every `watch = true` repo, and one more for the checks it leaves out, so no REST and no ETag, writing the cache's `prs` mirror, with transitions written as events |
 | `pr_monitor.py` | `steward watch prs`: the same SNAPSHOT/CHANGED/ALERT lines, including HOST-MEMORY |
 | `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (0 for yes; each other answer has its own code, never a refusal's 1 or a usage error's 2) |
 | `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pr ready <N>` (#359): one shared gate/Codex/CI classifier (the inventory found 3 to 4 copies that diverge) |
@@ -2619,10 +2619,16 @@ and never repeats an unchanged state:
   machines comes with the lease (B9). Every `--interval` (60 s by default for it) it polls, in one GraphQL
   request through `gh`, the first 100 open PRs of every repo whose `[[repos]]` entry in `project.toml` says
   `watch = true` (default false), and each PR its events leave open, by number, which is how it learns of a
-  merge or a close. It uses no REST, so it needs no ETag. A rate-limited answer (gh's words `rate limit`,
-  for the primary and the secondary limit), to the poll or to the read of a PR's checks or reviews past the
-  first 100, backs it off, twice as long each time in a row from twice the interval, up to an hour, said in
-  one line on stderr, and the tick reads no more; the first tick with no such answer ends the run. A part
+  merge or a close. It uses no REST, so it needs no ETag. GitHub leaves the checks of some Actions
+  runs out of the rollup that request reads: those a `workflow_dispatch` started, and those of events such as
+  `dynamic`, `workflow_run`, `schedule` and `issue_comment`. The request also lists each head's check suites
+  (paged past the last 100), so the tick reads the check runs of each Actions suite the rollup holds nothing of, whatever its event, in
+  one more request for all heads together (one per 100 such suites, and one per 100 check runs of a suite with
+  more than 100), and not again once the suite completed, until it changes; when that read fails, no PR that
+  needs it is judged that tick (#868). A rate-limited answer (gh's words `rate limit`,
+  for the primary and the secondary limit), to the poll, to that read or to the read of a PR's checks or
+  reviews past the first 100, backs it off, twice as long each time in a row from twice the interval, up to
+  an hour, said in one line on stderr, and the tick reads no more; the first tick with no such answer ends the run. A part
   of an answer GitHub gives an error for instead (a PR, a repo) is skipped and the error said once on
   stderr, while every other PR and repo is written as ever; a PR asked for by number that GitHub does not
   find is written `CLOSED` and asked for no more. A PR number past GraphQL's 32-bit `Int` is never asked.
@@ -2639,7 +2645,8 @@ and never repeats an unchanged state:
   the watched repos from it, with its head, CI and gate verdict (as `pr ready` reads verdicts: GitHub's and
   `gate record`'s), and its title, withheld when it holds a secret-shaped string, and calls no GitHub; a PR
   whose snapshot is no longer fresh says `stale, read <age> ago` beside them.
-- **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`: of each check only the latest
+- **CI on a head**, one rule for the watcher, `now`, `pr wait` and `pr ready`, over the same checks, as the
+  watcher and `pr ready` read them from GitHub with the same code (`ci`): of each check only the latest
   attempt counts, a check being a status's context, a GitHub Actions check run's name, workflow id and
   event, or any other check run's name and app. That key is at least as fine as the one `gh pr checks`
   keeps, which takes a workflow by its name and reads no app, so steward never merges two checks gh keeps

@@ -18,8 +18,10 @@ SECRETS = {
     "Anthropic API key": "sk-ant-" + "api03-" + "x9" * 20,
     "OpenAI API key": "sk-proj-" + "Ab3" * 10,
     "Stripe secret key": "sk_live_" + "4eC39Hq" * 4,
+    "Stripe restricted key": "rk_live_" + "4eC39Hq" * 4,
     "Slack token": "xoxb-" + "1234567890-abcdef",
     "AWS access key id": "AKIA" + "IOSFODNN7EXAMPLE",
+    "AWS temporary key id": "ASIA" + "IOSFODNN7EXAMPLE",
     "Google API key": "AIza" + "SyD" * 11 + "xy",
     "GitLab token": "glpat-" + "x" * 20,
     "npm token": "npm_" + "a1" * 18,
@@ -49,6 +51,11 @@ HARMLESS = [
 def test_secret_shaped_strings_are_refused(secret):
     with pytest.raises(scrub.SecretError):
         scrub.check(secret)
+
+
+def test_an_anthropic_key_is_named_as_one_though_an_openai_keys_prefix_starts_it():
+    # The name tells the owner which secret to rotate
+    assert scrub.found(SECRETS["Anthropic API key"]) == "Anthropic API key"
 
 
 @pytest.mark.parametrize("text", HARMLESS)

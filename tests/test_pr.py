@@ -171,10 +171,18 @@ def test_a_commit_a_lane_forges_in_the_checkout_hides_no_shared_path(lab):
     assert (result.returncode, result.stdout) == (1, f"BLOCKED: PR #7 at {lab.head}: {shared}\n")
 
 
-def test_a_gh_read_that_fails_refuses_and_prints_no_ready(lab):
-    lab.served["graphql"][1] = "HTTP 502: Bad Gateway"  # after page 1, which gh has printed
+@pytest.mark.parametrize(
+    ("failure", "withheld", "said"),
+    [
+        ("HTTP 502: Bad Gateway", "", "HTTP 502: Bad Gateway"),
+        (f'{{"message": "Bad credentials:\\n{GITHUB_TOKEN}"}}', WITHHELD, "withheld"),
+    ],
+    ids=["text", "JSON with a token right after an escaped line break"],
+)
+def test_a_gh_read_that_fails_refuses_and_prints_no_ready(lab, failure, withheld, said):
+    lab.served["graphql"][1] = failure  # after page 1, which gh has printed
     result = ready(lab)
-    refusal = "steward pr ready: gh api graphql --paginate failed. Gh said: HTTP 502: Bad Gateway\n"
+    refusal = f"steward pr ready: {withheld}gh api graphql --paginate failed. Gh said: {said}\n"
     assert (result.returncode, result.stdout, result.stderr) == (1, "", refusal)
 
 

@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import children, locks, log, orcacoordinator, safefiles
+from steward import children, locks, log, orcacoordinator, safefiles, scrub
 from steward.refusals import Marked, Parted, Written, parts
 
 REACH_TIMEOUT = 5.0
@@ -285,7 +285,7 @@ def _said(out: str, err: str) -> Written | None:
     """What Orca said, for a refusal: its stderr, or its stdout when that is blank, cut to its tail, which
     starts after any token shape the whole lacks (`log.trimmed`, #276), or withheld whole when it holds a
     secret (#185); None when it said nothing."""
-    said = err.strip() or out.strip()
+    said = scrub.exposed((err.strip() or out.strip()).encode()).decode(errors="replace")  # may be JSON
     said = said if log.unrecordable(said) else log.trimmed(said[-500:], True, False)  # never a secret's tail
     return Written(said) if said else None
 

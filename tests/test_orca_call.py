@@ -18,7 +18,7 @@ from faketools import FIXTURES, ORCA_FAKES
 from helpers import TIMEOUT
 from orcafixtures import KEY, KEY_WITHHELD, commands, flag, orca_calls
 from systemfixtures import write_script
-from wording import STEP
+from wording import GITHUB_TOKEN, STEP, WITHHELD
 
 from steward import children, cli, doctor, lanerecord, lanewatch, log, orca, orcaworkers, process
 
@@ -70,6 +70,12 @@ TAIL = "ghp_" + "A1b2" * 9 + " " + "e" * 459  # the last 500 characters, which s
             "",
             KEY_WITHHELD + "worker-start. Orca said: withheld",
         ),
+        # An answer cut short, its token right after an escaped line break, which the cut to 500 splits (#879)
+        (
+            '{"ok": true, "result": {"text": "key:\\n' + GITHUB_TOKEN + " " + "e" * (498 - len(GITHUB_TOKEN)),
+            "",
+            WITHHELD + "worker-start exited 1. Orca said: withheld",
+        ),
         # The key straddles the cut to the last 500 characters, which keeps the tail, not the prefix (#185).
         ("", "e" * 94 + f" {KEY} " + "e" * 465, KEY_WITHHELD + "worker-start exited 1. Orca said: withheld"),
         # The cut drops the `a` that makes it no token, so the tail starts after its `g` instead (#276).
@@ -91,6 +97,7 @@ TAIL = "ghp_" + "A1b2" * 9 + " " + "e" * 459  # the last 500 characters, which s
     ids=[
         "text",
         "json",
+        "json cut short",
         "straddled",
         "tail-starts-a-token",
         "blank stderr",

@@ -8,7 +8,7 @@ import json
 import subprocess
 from contextlib import suppress
 
-from steward import children
+from steward import children, scrub
 from steward.refusals import Marked, Refusal, Written
 
 GH_WAIT = 60  # seconds a gh read may take
@@ -35,7 +35,7 @@ def gh(*args: str, partial: bool = False, wait: int | None = None) -> str:
         with suppress(ValueError, AttributeError):  # no JSON object: gh's own failure
             answered = bool(json.loads(out).get("data"))
     if child.returncode and not answered:
-        said = (err.strip() or out.strip()).decode(errors="replace")
+        said = scrub.exposed(err.strip() or out.strip()).decode(errors="replace")  # may be JSON
         raise Refusal(*Marked((f"gh {named} failed",)).marked("Gh said", Written(said)))
     return out.decode(errors="replace")
 

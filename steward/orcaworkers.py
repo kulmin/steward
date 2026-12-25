@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import orca
+from steward import orca, scrub
 from steward.dispatch import Work
 from steward.refusals import Written
 
@@ -74,7 +74,8 @@ def work(worker: Worker) -> Work | None:
     if wait is not None:
         commands = orca.get(wait, "commands", list, "worker-list: backgroundWait")
         since = orca.get(wait, "since", (int, float), "worker-list: backgroundWait")
-        return Work(since / 1000, ", ".join(map(str, commands)))
+        said = ", ".join(map(str, commands)).encode(errors="surrogatepass")  # may hold JSON
+        return Work(since / 1000, scrub.exposed(said).decode(errors="surrogatepass"))
     activity = orca.get(worker.projection, "stage.activity", str, "worker-list", True)
     at = orca.get(worker.projection, "liveness.observedAt", (int, float), "worker-list", True)
     return Work(at / 1000) if activity in ("working", "done") and at is not None else None

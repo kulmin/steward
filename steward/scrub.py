@@ -5,25 +5,35 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-# Each pattern is a private key header or a token with a known prefix. The left guard keeps a prefix inside
-# a longer word (`task-…`, `risk-…`) from matching.
-_EDGE = rb"(?<![A-Za-z0-9_-])"
+
+def _word(start: bytes, within: bytes = rb"[A-Za-z0-9_-]") -> bytes:
+    """`start`, where no character of `within` stands before it, so a prefix inside a longer word (`task-…`,
+    `risk-…`) does not match. The guard comes after `start`, as `re` jumps to a pattern's leading literal but
+    tries one that leads with a guard at every byte, which took most of a scan's time (#839)."""
+    return start + rb"(?<!" + within + start + rb")"
+
+
+# Each pattern is a private key header or a token with a known prefix, and starts with a literal (`_word`), so
+# prefixes whose first characters differ have a row each
 PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = tuple(
     (name, re.compile(pattern))
     for name, pattern in (
         ("private key header", rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"),
-        ("GitHub token", _EDGE + rb"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
-        ("Anthropic API key", _EDGE + rb"sk-ant-[A-Za-z0-9_-]{20,}"),
-        ("OpenAI API key", _EDGE + rb"sk-[A-Za-z0-9_-]{20,}"),
-        ("Stripe secret key", _EDGE + rb"[sr]k_live_[A-Za-z0-9]{20,}"),
-        ("Slack token", _EDGE + rb"xox[abprs]-[A-Za-z0-9-]{10,}"),
-        ("AWS access key id", _EDGE + rb"(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"),
-        ("Google API key", _EDGE + rb"AIza[0-9A-Za-z_-]{35}"),
-        ("GitLab token", _EDGE + rb"glpat-[A-Za-z0-9_-]{20,}"),
-        ("npm token", _EDGE + rb"npm_[A-Za-z0-9]{36}"),
+        ("GitHub token", _word(rb"gh") + rb"[pousr]_[A-Za-z0-9]{36,}"),
+        ("GitHub token", _word(rb"github_pat_") + rb"[A-Za-z0-9_]{22,}"),
+        ("Anthropic API key", _word(rb"sk-ant-") + rb"[A-Za-z0-9_-]{20,}"),
+        ("OpenAI API key", _word(rb"sk-") + rb"[A-Za-z0-9_-]{20,}"),
+        ("Stripe secret key", _word(rb"sk_live_") + rb"[A-Za-z0-9]{20,}"),
+        ("Stripe secret key", _word(rb"rk_live_") + rb"[A-Za-z0-9]{20,}"),
+        ("Slack token", _word(rb"xox") + rb"[abprs]-[A-Za-z0-9-]{10,}"),
+        ("AWS access key id", _word(rb"A[KS]IA") + rb"[0-9A-Z]{16}(?![0-9A-Z])"),
+        ("Google API key", _word(rb"AIza") + rb"[0-9A-Za-z_-]{35}"),
+        ("GitLab token", _word(rb"glpat-") + rb"[A-Za-z0-9_-]{20,}"),
+        ("npm token", _word(rb"npm_") + rb"[A-Za-z0-9]{36}"),
         (
             "Bitwarden access token",
-            rb"(?<![0-9A-Za-z])0\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9]+:",
+            _word(rb"0\.", rb"[0-9A-Za-z]")
+            + rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9]+:",
         ),
     )
 )
@@ -42,12 +52,17 @@ PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = tuple(
 # group here and in PATTERNS is possessive or one character class, so no match keeps backtrack state for each
 # repetition. Two gaps stay (`found`): a token glued to a word character right before a color is not matched,
 # as without the color; and a token-shaped part of a word that a sequence other than a color or an OSC splits
-# off reads as a word of its own as a terminal shows it, so its write is refused.
+# off reads as a word of its own as a terminal shows it, so its write is refused. The pattern leads with the
+# byte every sequence starts with, ESC or a C1 character's first, as `re` skips to one of a leading set
+# (#839), and each alternative then looks back at which it was: ESC, one after no ESC, or a C1's.
 _TEXT, _END = rb"[^\x07\x1b\n\xc2]++|\xc2(?![\x80-\x9f])", rb"(?:\x07|\x1b\\|\xc2\x9c)"
+_ESC, _LONE_ESC, _C1 = rb"(?<=\x1b)", rb"(?<=\x1b)(?<!\x1b\x1b)", rb"(?<=\xc2)"
+_CSI = rb"(?:%s\[|%s\x9b)" % (_ESC, _C1)
 CONTROL = re.compile(
-    rb"((?:\x1b\[|\xc2\x9b)(?:[0-?]*m|0?K)|(?:(?<!\x1b)\x1b\]|\xc2\x9d)(?:%s)*+%s)"
-    rb"|(?:(?<!\x1b)\x1b[PX^_]|\xc2[\x90\x98\x9e\x9f])((?:%s|\x1b\x1b)*+)%s"
-    rb"|(?:\x1b\[|\xc2\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]" % (_TEXT, _END, _TEXT, _END)
+    rb"[\x1b\xc2](?:"
+    + rb"(%s(?:[0-?]*m|0?K)|(?:%s\]|%s\x9d)(?:%s)*+%s)" % (_CSI, _LONE_ESC, _C1, _TEXT, _END)
+    + rb"|(?:%s[PX^_]|%s[\x90\x98\x9e\x9f])((?:%s|\x1b\x1b)*+)%s" % (_LONE_ESC, _C1, _TEXT, _END)
+    + rb"|%s[0-?]*[ -/]*[@-~]|%s[ -/]*[0-~])" % (_CSI, _ESC)
 )
 
 

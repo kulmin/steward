@@ -4176,7 +4176,10 @@ writing the URL as the password.
   wraps reads as one, and a token after it reads apart; an OSC ends at a doubled ESC, as a terminal ends it.
   No string starts right after an ESC or inside a payload, so the scrub reads each payload at most twice.
   Every repeated group of the scrub is possessive or one character class, so the scrub stays linear in its
-  input. Each view is built in one buffer, never from a list of its pieces, and is no longer than the text, so
+  input. Each pattern starts with its prefix, whose left guard comes after it, and the control sequences'
+  with the byte each starts with, as the regex engine skips to those but tries a pattern that leads with a
+  guard at every byte: a first scan reads some 27 MB a second, where it read 2.4 (#839). Each view is built in
+  one buffer, never from a list of its pieces, and is no longer than the text, so
   the scrub holds at most two copies of it: its traced peak is 0.2 to 2.25 bytes for each byte read on every
   shape measured, where a piece for each match took 9 bytes on a colored `git log -p` and 45 on sequences back
   to back. Doctor's scan of a file holds at most one more copy beside its text, its decoded view, built the
@@ -4194,7 +4197,14 @@ writing the URL as the password.
   And it WARNs for each file or directory it cannot read, by its path. What it found in each file it keeps in
   `local/secret-scan.json`, whose entries it reads as untrusted, dropping one without every key and reading its
   file again, and it reads a file again only once its size, mtime or inode changed, or the scrub's patterns or
-  view did: a whole scan of some tens of MiB takes seconds, and doctor runs at every wake of the coordinator.
+  view did: a whole scan of some 2 GB takes over a minute, and doctor runs at every wake of the coordinator.
+  It writes that file every 2 seconds of a scan (`KEEP_EVERY`) and at its end, so a scan that a signal or a
+  time limit cuts off, `SIGKILL` included, loses at most the last 2 seconds and the file it was reading, and the
+  next one goes on from there (#839). An entry is the result for one exact state of a file: its path, size, mtime
+  and inode, and the patterns. So a write adds the scan's own entries to those it finds stored, another scan's
+  included, and never weighs two of one file against each other. It drops only entries the scan had started from,
+  once it is past their file and the file no longer matches them or is gone, so the file holds one entry for each
+  file, and a further one only where scans that ran at once saw it in different states, until the next scan.
   Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot

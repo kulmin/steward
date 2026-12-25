@@ -540,7 +540,7 @@ takes descriptors.
   Every lane's worktree sits under the root's `local/` (`local/worktrees/`), so the worktree lookup comes
   first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
   may cd up out of its worktree. The cwd is physical, and `local/`, the root and each worktree compare by
-  identity past every link (`samefile.within`), so a symlinked `local/` never moves a cwd out of its lane or
+  identity past every link (`samefile.cwd_within`), so a symlinked `local/` never moves a cwd out of its lane or
   out of `local/`, nor a lane out of the worktree `ORCA_WORKTREE_ID` names, in whatever case git recorded it
   or Orca names it. A linked
   git worktree (its `.git` a file naming a `<common>/worktrees/<name>` git directory) that `ORCA_WORKTREE_ID`

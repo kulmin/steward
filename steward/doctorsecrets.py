@@ -17,8 +17,9 @@ from steward.config import Config
 from steward.refusals import Marked, Written
 
 # What the secret scan found in each file, in `local/`, which a file whose size, mtime and inode are unchanged
-# reuses while the scrub's patterns are too: a rescan of every log and blob takes over a minute once they hold
-# some 2 GB. The keys before `found`, the last, are the exact state of the file that it is the result for
+# reuses while the scrub's patterns and the way it is read are too: a rescan of every log and blob takes over
+# a minute once they hold some 2 GB. The keys before `found`, the last, are the exact state of the file that
+# it is the result for
 SCANNED = "secret-scan.json"
 NUMBER = range(-(2**95), 2**95)  # a file's time in ns, or its inode, may pass 64 bits
 SCAN = {"path": Path, "size": int, "mtime": NUMBER, "inode": NUMBER, "scrub": str, "found": str}
@@ -58,12 +59,12 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's `<lane>.log`,
     its agent's output. And each file a `secret get --to-file` of this host made that is still there, by
     this host's record of them in `local/` alone (`secretrequest.left`), never a path a lane may write into
-    the log (#451). A file is read again only once it or the scrub's patterns changed since the last scan
-    (SCANNED), whose entries are untrusted: one without every key is dropped, and its file read again. A scan
-    saves as it goes (KEEP_EVERY), so the next one goes on from where a cut one ended. An entry is for one
-    exact state of a file, so a save adds the scan's own to those stored by then, another scan's too, and
-    drops only those it started from that no file it has reached matches and none ahead of it can. A place
-    that cannot be read is a WARN by its path."""
+    the log (#451). A file is read again only once it, the scrub's patterns or the way it is read changed
+    since the last scan (SCANNED), whose entries are untrusted: one without every key is dropped, and its file
+    read again. A scan saves as it goes (KEEP_EVERY), so the next one goes on from where a cut one ended. An
+    entry is for one exact state of a file, so a save adds the scan's own to those stored by then, another
+    scan's too, and drops only those it started from that no file it has reached matches and none ahead of it
+    can. A place that cannot be read is a WARN by its path."""
     local = safefiles.local_dir(root)
 
     def remembered() -> dict[tuple, str | None]:
@@ -95,19 +96,21 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     version = hashlib.sha256(repr(patterns).encode()).hexdigest()
     made, agents = "which no write of steward's makes", "which its lane's agent printed"
     # Whether each file's text is JSON (`_scanned`): a day file's and a Codex lane's log are by construction,
-    # and a blob's (None) by its first byte
-    codex = {f"{lane}.log" for lane, launch in launches.items() if launch.get("agent") == "codex"}
+    # and a blob's (None) by its first byte. A lane's log is read as text alone only when a readable launch
+    # record names another agent, as without one it may be Codex's
+    text = {f"{lane}.log" for lane, launch in launches.items() if launch.get("agent") not in (None, "codex")}
     files = [
         *((day, made, True) for day in logs),
         *((blob, made, None) for blob in stored),
-        *((tee, agents, tee.name in codex) for tee in printed),
+        *((tee, agents, tee.name not in text) for tee in printed),
     ]
     ahead = {str(path) for path, _, _ in files}  # those the scan has yet to reach
     for path, why, decoded in files:
         ahead.discard(str(path))
         try:
             status = os.lstat(path)  # before the read, so a write after it is read at the next scan
-            state = (str(path), status.st_size, status.st_mtime_ns, status.st_ino, version)
+            # With how it is read, as a lane's log may be scanned before its launch record is there (#847)
+            state = (str(path), status.st_size, status.st_mtime_ns, status.st_ino, f"{version} {decoded}")
             shown = memo[state] if state in memo else _scanned(safefiles.contents(path), decoded)
         except OSError as error:
             found.append(

@@ -39,7 +39,8 @@ head GitHub names now:
    no app, so it never merges two checks gh keeps apart), and every check the repo's `checks` in
    project.toml names succeeded, was skipped or was neutral; with no `checks`, every check seen did and none
    appeared or completed in the last `checks_settle` seconds (60), by GitHub's times, so a check that starts
-   after that window is missed.
+   after that window is missed. With the repo's `checks_app`, a commit status or another app's run under a
+   name in `checks` is as if it were not there.
 3. **No conflict:** the PR is up to date with its base, or no path changed on both sides since their merge
    base, a rename counting as both its paths, as GitHub's compare API lists them, never the checkout's git
    data, which a lane may write. A shared path means the PR is updated and gated again, because a clean

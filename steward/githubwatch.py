@@ -28,7 +28,7 @@ GITHUB = ("github.head", "github.ci", "github.review", "github.merged", "github.
 CONTEXT = """__typename
     ... on CheckRun {
       name status conclusion startedAt completedAt
-      checkSuite { app { databaseId } workflowRun { event workflow { databaseId } } }
+      checkSuite { app { databaseId slug } workflowRun { event workflow { databaseId } } }
     }
     ... on StatusContext { context state createdAt }"""
 REVIEW = "id state body submittedAt author { login } commit { oid }"
@@ -221,6 +221,7 @@ def _transitions(
                 ((suite := check["checkSuite"])["app"] or {}).get("databaseId"),
                 (run := suite["workflowRun"]) and (run["workflow"]["databaseId"], run["event"]),
             ),
+            "app": (suite["app"] or {}).get("slug"),
             "state": (check["conclusion"] or check["status"]).lower(),
             "started": check["startedAt"],
             "at": check["completedAt"],
@@ -229,6 +230,7 @@ def _transitions(
         else {
             "name": check["context"],
             "source": None,
+            "app": None,
             "state": check["state"].lower(),
             "started": check["createdAt"],
             "at": check["createdAt"],

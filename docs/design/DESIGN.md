@@ -2625,7 +2625,12 @@ and never repeats an unchanged state:
   it, and a namesake in another workflow, or the same workflow's run on another event, is judged too. CI
   has failed once any check seen completed otherwise than success, neutral or skipped. A repo's `checks = [...]` names the checks a
   head must pass, and CI has passed once every named check completed successfully, whatever other checks
-  still run. With no list, it has passed once every check seen completed successfully and none appeared or
+  still run. A repo's `checks_app = "github-actions"` names the one app, by the slug GitHub gives it and shows
+  on each check run it made, whose runs count for the checks `checks` names: a commit status of such a name,
+  which whoever may write to the repository can set by hand, or another app's run of it is as if it were not
+  there, and what waits for the check names who made it instead (#850). Without `checks` it is refused, as it
+  would guard nothing. The limit: any workflow of the repository runs as `github-actions`.
+  With no list, it has passed once every check seen completed successfully and none appeared or
   completed within the last `checks_settle` seconds (60 by default), by GitHub's own times (a check run's
   completion, a status's creation), so the gh read and the cache agree at the same clock. The limit: a check
   that starts after that window is missed; name the checks to close it. A head with no check is pending.

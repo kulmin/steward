@@ -1,10 +1,12 @@
 import errno
 import json
 import os
+import subprocess
+import sys
 
 import pytest
-from helpers import steward
-from systemfixtures import chained
+from helpers import CHECKOUT, TIMEOUT, steward
+from systemfixtures import chained, needs
 from test_events import log_lines
 
 from steward import environment, lanerecord, orcacoordinator, samefile
@@ -47,6 +49,37 @@ def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, wher
     assert noted.returncode == (0 if actor else 1), noted.stderr
     noters = [event["actor"] for event in log_lines(project) if event["kind"] == "note"]
     assert noters == ([actor] if actor else []), noted.stderr
+
+
+@pytest.mark.parametrize("where", ["a lane's worktree", "local", "src"])
+def test_a_cwd_deeper_than_the_system_opens_is_still_below_its_directories(project, monkeypatch, where):
+    # A process gets there one step at a time. Its lane was then taken for root, wrote notes as root and
+    # ran its `init`, and the root's coordinator was taken for nobody (#853).
+    top = project / ("src" if where == "src" else "local/worktrees/lane_01W")
+    top.mkdir(parents=True, exist_ok=True)
+    if where == "a lane's worktree":
+        lanerecord.write_record(
+            project, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(top)}
+        )
+    up = os.path.relpath(project, top)
+    monkeypatch.chdir(top)
+    while len(os.getcwd()) <= samefile.PATH_MAX:
+        os.mkdir("d" * 200)
+        os.chdir("d" * 200)
+        up = os.path.join("..", up)
+    role, actor = {
+        "a lane's worktree": ("lane", "lane:lane_01W"),
+        "local": ("unknown", None),
+        "src": ("coordinator", "root"),
+    }[where]
+    for named in (str(project), up):
+        doctor = steward("doctor", "--json", "--project", named)
+        assert json.loads(doctor.stdout)["role"] == role, doctor.stderr
+        noted = steward("note", "who wrote this", "--project", named)
+        assert noted.returncode == (0 if actor else 1), noted.stderr
+        assert (steward("init", named).returncode == 0) is (role != "lane")
+    noters = [event["actor"] for event in log_lines(project) if event["kind"] == "note"]
+    assert noters == ([actor] * 2 if actor else [])
 
 
 @pytest.mark.parametrize("looping", ["local", "worktree", "local chain", "worktree chain"])
@@ -150,3 +183,113 @@ def test_a_paths_identity_follows_a_link_swapped_on_its_way_since_the_last_look(
     # a name not made yet, below the file it leads to
     assert samefile.same(via / "new", tmp_path / "b" / "new")
     assert not samefile.same(via / "new", tmp_path / "a" / "new")
+
+
+# A Python that takes 400 MB and 10 s of CPU at most, with a path of `size` bytes and `shape` in `long`
+LIMITED_CALL = """
+import os, resource, sys
+from pathlib import Path
+from steward import linkcheck, move, resumecode, samefile
+resource.setrlimit(resource.RLIMIT_AS, (400_000_000, 400_000_000))
+resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
+root, part, size = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+long, environ = "/" + part * (size // len(part)), dict(os.environ)
+"""
+COMPARED = """
+assert samefile.same(long, long) and not samefile.same(long, root) and samefile.real(long)
+assert samefile.within(long, "/") is (size < samefile.PATH_MAX)
+assert not samefile.within(long, root) and not samefile.within(root, long)
+assert not samefile.same(long, long + "b") and samefile.cwd_within(long, "/")
+"""
+FOLLOWED = """
+for key in ("worktree", "resolved", "source"):
+    tree = str(root / "local" / "worktrees" / "lane_01W")
+    source = str(root / "src" / "app")
+    launch = {"repo": "app", "worktree": tree, "resolved": tree, "source": source, key: long}
+    assert " leads elsewhere than to " in linkcheck.followed(launch)[0], key
+"""
+MOVING = """
+registry = Path(environ["XDG_CONFIG_HOME"], "steward", "projects.toml")
+registry.parent.mkdir(parents=True, exist_ok=True)
+registry.write_text(f'[[projects]]\\nroot = "{long}"\\n')
+assert move._moving(root, environ) is None
+"""
+MOVED = """
+(root / "local" / move.MOVED).write_text(long)
+assert resumecode.stale_virtualenvs(root, root / "src") is False
+"""
+
+
+@pytest.mark.parametrize(
+    ("call", "part", "size"),
+    [
+        (COMPARED, "a/", 4000),
+        (COMPARED, "a/", 40_000),
+        (COMPARED, "a/", 60_000_000),
+        (COMPARED, "a", 60_000_000),
+        (FOLLOWED, "a/", 1_000_000),
+        (MOVING, "a/", 1_000_000),
+        (MOVED, "a/", 10_000_000),
+    ],
+    ids=[
+        "4 KB",
+        "40 KB",
+        "60 MB",
+        "60 MB, one name",
+        "in a launch record",
+        "in the registry",
+        "in local/moved-from",
+    ],
+)
+def test_a_path_of_any_length_takes_little_memory_and_names_nothing(project, call, part, size):
+    # A lane, or anything else on the host, may write a path of any length where steward reads one: each walk
+    # over it once took memory by the square of its length, 1.9 GB at 40 KB, and the host with it (#853). One
+    # the system could open, at 4 KB, took 26 s.
+    needs("a heap bound")
+    child = subprocess.run(
+        [sys.executable, "-c", LIMITED_CALL + call, project, part, str(size)],
+        capture_output=True,
+        text=True,
+        cwd=CHECKOUT,
+        timeout=TIMEOUT,
+    )
+    assert child.returncode == 0, child.stderr[-1000:]
+
+
+@pytest.mark.parametrize("platform", ["this system", "darwin"])
+def test_a_path_near_the_longest_the_system_opens_compares_by_its_file(tmp_path, monkeypatch, platform):
+    # macOS opens a path up to 1,024 bytes, and its /tmp leads into /private, so a path it takes may have a
+    # real one longer than it takes: that one still counts as below the directory its link leads to (#853).
+    if platform == "darwin":
+        monkeypatch.setattr(samefile, "PATH_MAX", 1024)
+        for name in ("stat", "lstat"):
+            look = getattr(os, name)
+
+            def looked(path, *args, look=look, **kwargs):
+                if isinstance(path, (str, bytes, os.PathLike)) and len(os.fsencode(path)) >= 1024:
+                    raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), path)
+                return look(path, *args, **kwargs)
+
+            monkeypatch.setattr(os, name, looked)
+    held = tmp_path / "private" / "tmp"
+    held.mkdir(parents=True)
+    for link in ("tmp", "var"):
+        (tmp_path / link).symlink_to(held)
+
+    def longest(top):
+        """A path below `top` of the most bytes the system opens, in names of 100 bytes and a last one."""
+        left = samefile.PATH_MAX - 1 - len(os.fsencode(top))
+        names = ["d" * 100] * ((left - 2) // 101)
+        return top.joinpath(*names, "e" * (left - 1 - 101 * len(names)))
+
+    made = longest(held)
+    made.mkdir(parents=True)
+    linked = tmp_path / "tmp" / made.relative_to(held)
+    assert len(os.fsencode(made)) == samefile.PATH_MAX - 1
+    assert samefile.same(linked, made) and samefile.real(linked) == str(made)
+    assert samefile.within(made, tmp_path / "var") and samefile.within(linked, held)
+    beyond = longest(tmp_path / "tmp")  # not made, and its real path is longer than the system opens
+    other = tmp_path / "var" / beyond.relative_to(tmp_path / "tmp")
+    assert len(os.path.realpath(beyond)) > samefile.PATH_MAX
+    assert samefile.same(beyond, other) and not samefile.same(beyond, linked)
+    assert samefile.within(beyond, held) and samefile.within(beyond, other.parent)

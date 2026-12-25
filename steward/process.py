@@ -108,7 +108,7 @@ def locking(path: Path) -> tuple[int, str] | None:
 
 def inside(top: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
     """Each process of this user's whose working directory is `top` or below it, by identity
-    (`samefile.within`), by its PID and command line, but this one and the shells that ran it; then the
+    (`samefile.cwd_within`), by its PID and command line, but this one and the shells that ran it; then the
     processes above this one it looked at to tell those shells (`_launchers`), the same way, so a refusal says
     what it left out. Unlisted, or any other OSError, when the list cannot be made, never "none": every
     process has a working directory, so a list without this one's is no list."""
@@ -120,7 +120,7 @@ def inside(top: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
     return [
         (pid, command(pid) or "?")
         for pid, cwd in sorted(found.items())
-        if pid not in mine and samefile.within(cwd, top)
+        if pid not in mine and samefile.cwd_within(cwd, top)
     ], launchers
 
 
@@ -136,7 +136,7 @@ def resident(tops: Iterable[str]) -> dict[str, int]:
     def at(pid: int) -> str | None:
         if pid not in listed:
             return None
-        own = (top for top in tops if pid in at_work and samefile.within(at_work[pid], top))
+        own = (top for top in tops if pid in at_work and samefile.cwd_within(at_work[pid], top))
         return next(own, None) or at(listed[pid][0])
 
     for pid, (_, kib) in listed.items():

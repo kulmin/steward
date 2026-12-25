@@ -85,11 +85,11 @@ def named(launches: Mapping[str, dict], lane: str) -> str:
 
 def at(launches: Mapping[str, dict], cwd: Path) -> str | None:
     """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for `environment.role`. The
-    cwd is physical (getcwd), so each worktree compares by identity past every link (`samefile.within`): a
+    cwd is physical (getcwd), so each worktree compares by identity past every link (`samefile.cwd_within`): a
     symlinked `local/`, or a worktree recorded in another case, still finds its lane, and one past a chain of
     links Python cannot resolve holds none (`samefile.real`)."""
     return next(
-        (lane for lane, path in worktrees(launches).items() if samefile.within(cwd, path)),
+        (lane for lane, path in worktrees(launches).items() if samefile.cwd_within(cwd, path)),
         None,
     )
 

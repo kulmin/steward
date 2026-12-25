@@ -540,7 +540,7 @@ takes descriptors.
   Every lane's worktree sits under the root's `local/` (`local/worktrees/`), so the worktree lookup comes
   first, and the rest of `local/` is never the coordinator's, because an Orca lane has no `$STEWARD_LANE` and
   may cd up out of its worktree. The cwd is physical, and `local/`, the root and each worktree compare by
-  identity past every link (`samefile.within`), so a symlinked `local/` never moves a cwd out of its lane or
+  identity past every link (`samefile.cwd_within`), so a symlinked `local/` never moves a cwd out of its lane or
   out of `local/`, nor a lane out of the worktree `ORCA_WORKTREE_ID` names, in whatever case git recorded it
   or Orca names it. A linked
   git worktree (its `.git` a file naming a `<common>/worktrees/<name>` git directory) that `ORCA_WORKTREE_ID`
@@ -635,10 +635,12 @@ takes descriptors.
   container or volume: the lane contract has a lane remove its own, and steward deletes none, as an unused
   volume may hold the only copy of something.
 - **Left processes** (`lane.process`): the coordinator's `doctor` warns about each process of this user's whose
-  working directory is a deleted folder in `local/worktrees/`, or was below one, by PID, program, age and
-  memory, never its arguments: the five largest by memory, then a count of the rest (#776). None in a tree
-  that is there, but a retired lane's, made again since, which only Linux tells. Steward ends none and gives no
-  step to, as it cannot tell whose one is: a finished lane's, a lost worktree's lane's, or the owner's.
+  working directory is, or was below, a deleted folder in `local/worktrees/` (#776) or a retired lane's own
+  folder (`local/t/`), there or gone (#845), by PID, program, age and memory, never its arguments: the five
+  largest by memory, then a count of the rest. None in a tree that is there, but a retired lane's, made
+  again since, which only Linux tells, nor in the own folder of a lane that is not retired. Steward ends none
+  and gives no step to, as it cannot tell whose one is: a finished lane's, a lost worktree's lane's, or the
+  owner's.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and

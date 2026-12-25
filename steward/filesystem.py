@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import math
 import os
 import re
 import stat
@@ -24,6 +23,7 @@ from steward.refusals import Marked, Refusal, Refused, Written, restorable
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
 MOUNTED = "something is mounted there, which steward never deletes in: unmount it first"
 MOUNTINFO, MOUNT = "/proc/self/mountinfo", "/sbin/mount"  # which list Linux's mounts and a Mac's
+MEASURED = 5.0  # seconds `disk_use` counts at most
 SIZE_UNITS = ("bytes", "KiB", "MiB", "GiB", "TiB")  # `disk_use`, each 1024 of the one before
 
 
@@ -223,14 +223,14 @@ def walk(
         stack.extend(os.path.join(at, name) for name in reversed(names) if name in entered)
 
 
-def disk_use(top: Path, seconds: float = math.inf) -> str:
+def disk_use(top: Path) -> str:
     """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), entering no link (`walk`):
     what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0.
-    Past `seconds` it counts no further, and says `at least`; what may lead to a mount, slow and on another
-    disk, it does not count (#842)."""
+    Past MEASURED seconds it counts no further, and says `at least`; what may lead to a mount, slow and on
+    another disk, it does not count (#842)."""
     if mounted(Path(os.path.realpath(top))):
         return "an unknown size, as something may be mounted there"
-    total, most, until = 0, "", time.monotonic() + seconds
+    total, most, until = 0, "", time.monotonic() + MEASURED
     for path in (os.path.join(at, name) for at, names, files in walk(top) for name in (*names, *files)):
         with contextlib.suppress(OSError):
             total += os.lstat(path).st_blocks * 512

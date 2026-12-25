@@ -207,10 +207,7 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
     else:
         # One the removal left its HEAD and `gitdir` in steward counts as the tree's still, and git lists it
         gone, why = (
-            (
-                "its git link gone",
-                "its git directory could not be deleted (Permission denied); make what is left deletable",
-            )
+            ("its git link gone", "its git directory could not be deleted; make what is left deletable")
             if where == "undeletable"
             else (
                 "its directory gone, git still lists it",
@@ -219,9 +216,7 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         )
         gone = f"the worktree {worktree}, {gone}: "
         why += ", then retire the lane" + (
-            f". The first entry left: {gitdir / 'refs' / 'kept' / 'empty'}\n"
-            if where == "undeletable"
-            else f". The directory: {elsewhere}\n"
+            "\n" if where == "undeletable" else f". The directory: {elsewhere}\n"
         )
         assert retired.returncode == 1 and gone + why in retired.stderr and gitdir.is_dir(), retired.stderr
         assert retired.stderr.count(AS_STEP) == (where == "the owner's tree"), retired.stderr

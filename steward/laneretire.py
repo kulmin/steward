@@ -183,8 +183,8 @@ def retire(
         if not by_hand:
             raise Refused(
                 lanerecord.LEGACY.format(lane=lane)
-                + "; stop its agent, unmount whatever is mounted in its worktree and remove that yourself, "
-                f"then `steward lane retire {lane} --by-hand`"
+                + f"; stop its agent and remove its worktree yourself, then "
+                f"`steward lane retire {lane} --by-hand`"
             )
         return by_hand_alone(root, lane, environ)
     backend = laneaction.BACKENDS[launch["backend"]](root, environ)

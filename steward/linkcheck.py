@@ -105,8 +105,8 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             moved = (
                 f"{source / '.git'} leads elsewhere than the links of {own} do: if its owner moved it, check "
                 f"that no lane of {source.name} is live and that no directory above {own}, from / down, is a "
-                f"link, unmount whatever is mounted there, then delete {own} with all it holds, a link there "
-                "alone, never what it leads to; steward makes it again"
+                f"link, then delete {own} with all it holds, a link there alone, never what it leads to; "
+                "steward makes it again"
             )
             return Marked((moved,)).marked("It leads to", Written(common))
         if wrong:

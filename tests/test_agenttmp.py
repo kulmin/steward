@@ -120,10 +120,10 @@ def test_a_start_records_no_path_a_link_led_to_while_it_looked(owners_lab, monke
 
 
 @pytest.mark.parametrize("lab", ["past the bound"], indirect=True)
-def test_at_a_root_too_deep_for_a_sockets_path_a_plain_lanes_agent_keeps_its_default_doctor_names(lab):
+def test_at_a_root_too_deep_for_a_sockets_path_a_plain_lanes_agent_keeps_its_default(lab):
     # Never a refused start: where a socket's path under the lane's own folder would be too long
     # (`agenttmp.TMP_MOST`), its commands get that folder by name alone, and the agent keeps Claude Code's own
-    # for its tree, which the record names, `doctor` says so, and the retire deletes both (#427, #842).
+    # for its tree, which the record names, and the retire deletes both (#427, #842).
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
     tree = os.path.realpath(lanerecord.owned(lab.root, lane)["worktree"])
@@ -133,12 +133,6 @@ def test_at_a_root_too_deep_for_a_sockets_path_a_plain_lanes_agent_keeps_its_def
     assert lanerecord.owned(lab.root, lane)["tmp"] == [own, str(tmp)]
     assert lab.call(1)["env"]["CLAUDE_CODE_TMPDIR"] == os.environ["CLAUDE_CODE_TMPDIR"]
     assert os.path.isdir(own) and len(os.fsencode(own)) > agenttmp.TMP_MOST
-    report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
-    assert [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"] == [
-        f"{lane}'s agent keeps its temporary files outside its own folder, as {own} is "
-        f"{len(os.fsencode(own))} bytes, past the 58 that leave a socket's path under it room: it uses its "
-        f"default, {tmp}, which its retire deletes"
-    ]
     (tmp / "session").mkdir(parents=True)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert not os.path.lexists(tmp) and not os.path.lexists(own)
@@ -195,12 +189,9 @@ def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_na
 
 
 @pytest.mark.parametrize("lab", ["owner"], indirect=True)
-def test_doctor_words_a_lane_started_before_427_as_such_and_its_first_relaunch_records_its_default(
-    lab,
-):
-    # A plain lane a steward before #427 started has no own temporary directory, as no start tried to make
-    # one: its first relaunch since records what its agent uses, which `doctor` names with that cause, never
-    # as one that could not be made (#427).
+def test_the_first_relaunch_of_a_lane_started_before_427_records_its_default(lab):
+    # A plain lane a steward before #427 started has no temporary directory of its own: its first relaunch
+    # since records what its agent uses, which its retire then deletes (#427).
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
     os.rmdir(agenttmp.own_tmp(lab.root, lane))  # as a start before #427 wrote, at the owner's root
@@ -212,11 +203,6 @@ def test_doctor_words_a_lane_started_before_427_as_such_and_its_first_relaunch_r
     assert sent.returncode == 0, sent.stderr
     lab.wait_unlocked(lane, "lane.exited", 2)
     assert lanerecord.owned(lab.root, lane)["tmp"] == [str(tmp)]
-    report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
-    assert [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"] == [
-        f"{lane}'s agent has no folder of its own, as an older steward started it: it uses its default, "
-        f"{tmp}, which its retire deletes"
-    ]
 
 
 @pytest.mark.parametrize("lab", ["owner"], indirect=True)

@@ -79,8 +79,8 @@ def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_l
     moved = f"{lab.source / '.git'} leads elsewhere than the links of {own} do: "
     remedy = (
         "if its owner moved it, check that no lane of app is live and that no directory above "
-        f"{own}, from / down, is a link, unmount whatever is mounted there, then delete {own} with all it "
-        "holds, a link there alone, never what it leads to; steward makes it again. It leads to: withheld"
+        f"{own}, from / down, is a link, then delete {own} with all it holds, a link there alone, never "
+        "what it leads to; steward makes it again. It leads to: withheld"
     )
     if place == "local/git/app/refs":
         shutil.copytree(os.path.realpath(lab.source / ".git"), other, symlinks=True)

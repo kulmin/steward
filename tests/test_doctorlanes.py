@@ -34,23 +34,21 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     # Doctor names, with the retire that removes it, the agent's temporary directory a retire left: Claude
     # Code's own for a lane retired before #427, whose record names none, and that of a lane stopped once a
     # retire removed its worktree (`removing`), where no work was lost (#427). Never a Codex lane's: it keeps
-    # none. A live lane an older steward started, with no folder of its own on record, is named with what it
-    # uses, on either backend (#842); never one whose start has not launched its agent yet (`launched`). And a
-    # retired lane's session's scratchpad, which its transcript still names (#589), never a live lane's, nor
-    # a lane with nothing left there, under a link too; and once, why steward could not look them up.
+    # none. And a retired lane's session's scratchpad, which its transcript still names (#589), never a live
+    # lane's, nor a lane with nothing left there, under a link too; and once, why steward could not look them
+    # up.
     top = Path(os.environ["CLAUDE_CODE_TMPDIR"], f"claude-{os.getuid()}")
     tmp = project / "local" / "lanes" / "lane_01S.tmp"
     claude = {
         lane: top / re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(tmp_path / "worktrees" / lane))
-        for lane in ("lane_01R", "lane_01L", "lane_01C", "lane_01S", "lane_01M", "lane_01U")
+        for lane in ("lane_01R", "lane_01L", "lane_01C", "lane_01S", "lane_01M")
     }
     for lane, agent, more in (
         ("lane_01R", "claude", {"retired": True}),
         ("lane_01L", "claude", {}),
         ("lane_01C", "codex", {"retired": True}),
         ("lane_01S", "claude", {"tmp": [str(tmp)], "removing": "0" * 40}),
-        ("lane_01M", "claude", {"tmp": [str(claude["lane_01M"])], "tmp_own": False}),
-        ("lane_01U", "claude", {"launched": False}),
+        ("lane_01M", "claude", {"tmp": [str(claude["lane_01M"])]}),
     ):
         tree = tmp_path / "worktrees" / lane
         record = {"backend": "plain", "kind": "author", "agent": agent, "worktree": str(tree), **more}
@@ -77,9 +75,6 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     warned = [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"]
     then = "is still there: make it deletable, then run `steward lane retire {}`, which removes it"
     assert warned == [
-        "lane_01L's agent has no folder of its own, as an older steward started it: it uses its default",
-        "lane_01M's agent has no folder of its own, as an older steward started it: it uses its default, "
-        f"{claude['lane_01M']}, which its retire deletes",
         *(
             f"lane_01R is retired, but its agent's temporary directory {each} {then.format('lane_01R')}"
             for each in (scratchpads["lane_01R"], left)
@@ -128,11 +123,13 @@ def test_doctor_names_what_a_retired_lane_left_outside_the_root_by_the_lane_id_i
     with subprocess.Popen(["sleep", "300"], cwd=busy) as working:
         try:
             for seconds, most in ((60, ""), (0, "at least ")):
-                monkeypatch.setattr(doctorlanes, "MEASURED", seconds)
+                monkeypatch.setattr(filesystem, "MEASURED", seconds)
                 said = warned()
                 assert len(said) == len(named), said
                 for folder, line in zip(named, said, strict=True):
-                    takes = f"{over}, retired, takes {most}{filesystem.disk_use(folder)}, "
+                    size = filesystem.disk_use(folder)
+                    assert size.startswith(most)
+                    takes = f"{over}, retired, takes {size}, "
                     assert line.startswith(f"a folder in {folder.parent} with the id of {takes}")
                     assert re.search("remove it: check that .*, unmount whatever is mounted ", line)
                     assert line.endswith(f". The folder: {folder.name}")

@@ -90,7 +90,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
     made = "mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d"
     on = git("symbolic-ref", "HEAD", cwd=lab.root)
     deletable = "make what is left deletable, then retire the lane"
-    deleted = f"steward could not delete all of it (Permission denied); {deletable}"
+    deleted = f"steward could not delete all of it; {deletable}"
     if record == "launched":
         lab.ignore("ro/")
         lab.set_behaviour(f"{made} && chmod 555 .; exec sleep 60")
@@ -177,7 +177,7 @@ def test_a_tree_orca_moved_aside_after_steward_stopped_waiting_is_named_until_re
         assert retired.returncode == 1 and named in retired.stderr and f"It is at: {trash}" in retired.stderr
         assert trash.exists() and lab.status(lane) != "retired"
     retired = steward("lane", "retire", lane, cwd=lab.root)
-    deleted = "its git link gone: steward could not delete all of it (Permission denied); make what is left"
+    deleted = "its git link gone: steward could not delete all of it; make what is left deletable"
     assert retired.returncode == 1 and f"worktree {worktree}, {deleted}" in retired.stderr, retired.stderr
     assert (worktree / "ro" / "d" / "f").exists() and not list(worktree.parent.glob(".orca-trash-*"))
 

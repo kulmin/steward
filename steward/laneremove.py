@@ -20,7 +20,7 @@ from steward import (
     safefiles,
     samefile,
 )
-from steward.refusals import Marked, Refusal
+from steward.refusals import Marked, Refusal, Written
 
 
 def cleared(cause: tuple[str, ...], step: str) -> Marked:
@@ -48,13 +48,22 @@ def completed(root: Path, lane: str, launch: dict) -> dict:
     return launch
 
 
+def undeleted(said: str, failed: tuple[str, OSError] | None) -> Marked:
+    """`said`, with why a deletion left something, by what `filesystem.delete` returned, and the first entry
+    it left, a name the lane chose, behind its marker."""
+    if failed is None:
+        return Marked((said,))
+    entry, error = failed
+    return Marked((f"{said} ({error.strerror or error})",)).marked("The first entry left", Written(entry))
+
+
 def mounted(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
     """Why nothing of the lane is deleted, by steward or Orca, while something is mounted in what its retire
     deletes, or steward cannot tell (`filesystem.mounted`, #842); else none."""
     for path in [*dispatch.resolved(launch), *agenttmp.agent_tmp(launch, environ)]:
         if held := filesystem.mounted(path):
             said = f"the worktree {launch['worktree']}: steward deletes nothing of the lane"
-            return [lanetree.undeleted(said, held).then("; clear that, then retire the lane")]
+            return [undeleted(said, held).then("; clear that, then retire the lane")]
     return []
 
 
@@ -112,5 +121,5 @@ def agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]
                 continue
             said = f"its agent's temporary directory {path}: steward could not delete all of it"
             step = "; make what is left deletable, then retire the lane"
-            return [lanetree.undeleted(said, failed).then(step)]
+            return [undeleted(said, failed).then(step)]
     return []

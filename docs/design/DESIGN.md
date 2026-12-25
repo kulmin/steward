@@ -622,10 +622,7 @@ takes descriptors.
   stopped once a removal of steward's took its tree (`removing`), with its own folder or one of its agent's
   temporary directories still there, its sessions' scratchpads too (`lane retire`, #427, #589, #842), naming
   the one-line cleanup: `steward lane retire <lane>` again, which deletes them. Such a stopped lane's missing
-  tree is no `lane.worktree` failure: steward removed it, so no work is lost. It also warns about each live
-  lane whose agent keeps its temporary files outside the lane's own folder, naming why by what its start
-  recorded (`tmp_own`), the root too deep for a socket's path there or an older steward's start, which made
-  none, and what the agent uses instead, once that is on record.
+  tree is no `lane.worktree` failure: steward removed it, so no work is lost.
 - **Lane folders** (`lane.folder`): the coordinator's `doctor` warns about each folder in `local/worktrees/`
   of no live lane, with what it takes on disk and the step that frees it (#687), a lane the log still calls
   running included, by steward's own liveness test, never the log (#694): never one a process works in or
@@ -634,10 +631,10 @@ takes descriptors.
   retire looks (#842, `doctorlanes.outside_folders`): each folder of this user's in `~/.cache`, `TMPDIR` or
   `/tmp` whose name carries, in any case, the id of a lane this host's record says is retired. Never one with
   the id of any other lane, a stopped one's too, as it may be resumed, nor one a process works in, any while
-  the processes cannot be listed, or a link; one doctor cannot look at hides no other. It counts what they
-  take for 5 seconds in all, shared evenly, and past that says `at least`. Doctor names no docker container
-  or volume: the lane contract has a lane remove its own, and steward deletes none, as an unused volume may
-  hold the only copy of something.
+  the processes cannot be listed, or a link; one doctor cannot look at hides no other. Every size is counted
+  for 5 seconds at most, and past that says `at least` (`filesystem.disk_use`). Doctor names no docker
+  container or volume: the lane contract has a lane remove its own, and steward deletes none, as an unused
+  volume may hold the only copy of something.
 - **Left processes** (`lane.process`): the coordinator's `doctor` warns about each process of this user's whose
   working directory is a deleted folder in `local/worktrees/`, or was below one, by PID, program, age and
   memory, never its arguments: the five largest by memory, then a count of the rest (#776). None in a tree
@@ -904,19 +901,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   never deletes, though one swapped in between its look and its unlink it may delete, the link alone (#275).
   Nor does it delete anything while the system's list of mounts has one at or below it, a bind mount too, or
   cannot be read (`filesystem.mounted`, #842): before it looks at the tree or asks Orca, whose git deletes
-  what a mount holds, a retire then keeps all of the lane and names the mount, a network mount that died
-  too, and one finishes once it is gone. One made after that look is not seen. Nor is a size counted there.
-  A step that has a hand delete a lane's folder always says to unmount what is mounted there first
-  (`lanetree.removal`), whether steward looked or not.
-  It opens no directory above the two to read, so one the user may search but not read, as a shared /srv or
-  a /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the parent of each
-  (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
-  one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason), and
-  for one it could not delete all of, why and the first entry left; a link a process the lane left swaps in
-  during the removal is never followed either, but may go unnamed. A plain `lane retire`, which the launch
-  record lets act even on a start refused before `lane.started`, removes what is left once that is cleared; a
-  retire that cannot remove it all stops the lane (`lane.stopped`, naming what is left), so `watch lanes`
-  never takes the lane its owner stopped for dead.
+  what a mount holds, a retire then keeps all of the lane and names the mount, a network mount that died too,
+  and one finishes once it is gone. One made after that look is not seen. Nor is a size counted there. The
+  step that has a hand delete a lane's leftover folder says to unmount what is mounted there first
+  (`lanetree.removal`). It opens no directory above the two to read, so one the user may search but not read,
+  as a shared /srv or a /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the
+  parent of each (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a
+  removal leaves, one cause at a time, a link that keeps it first, with the remedy that clears it (its event's
+  reason); a link a process the lane left swaps in during the removal is never followed either, but may go
+  unnamed. A plain `lane retire`, which the launch record lets act even on a start refused before
+  `lane.started`, removes what is left once that is cleared; a retire that cannot remove it all stops the lane
+  (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
   Once the tree is gone, the same removal deletes the lane's own folder and its agent's temporary directories,
   which its launch record names (`tmp`), and nothing else, as nothing of steward's lives outside the root
   (#427; 547 retired lanes' held about 610,000 inodes of a shared /tmp); a retire that keeps the lane keeps
@@ -937,13 +932,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   aborts); Claude Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
   `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`local/tmux/`, `~/.ssh/agent/`).
   Where it is longer, the lane has the folder by name alone, a Codex sandbox's grant too, and the agent keeps
-  what it takes from its environment, Claude's own directory for the tree (below), Codex's none, which
-  `doctor` warns of (`lane.tmp`). Either way, a plain lane's first spawn records what its agent's temporary
-  roots are (`tmp_env`): `CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP` and `TEMP`, each set or unset, as its own
-  folder or the spawning environment gives them, and adds to the record's `tmp` what they lead to outside that
-  folder; every run of the agent, the start's and each relaunch's (`lane send` or `reply`, `watch lanes`, the
-  supervisor's own resume), gets exactly those, whatever the relauncher's environment, so the record says what
-  the agent got. A relaunch of a record from before #427, which has none, records them as its first spawn.
+  what it takes from its environment, Claude's own directory for the tree (below), Codex's none. Either way, a
+  plain lane's first spawn records what its agent's temporary roots are (`tmp_env`): `CLAUDE_CODE_TMPDIR`,
+  `TMPDIR`, `TMP` and `TEMP`, each set or unset, as its own folder or the spawning environment gives them, and
+  adds to the record's `tmp` what they lead to outside that folder; every run of the agent, the start's and
+  each relaunch's (`lane send` or `reply`, `watch lanes`, the supervisor's own resume), gets exactly those,
+  whatever the relauncher's environment, so the record says what the agent got. A relaunch of a record from
+  before #427, which has none, records them as its first spawn.
   Claude Code 2.1.316 ignores both names in a project's settings. An Orca lane's start also records Claude
   Code's own directory for the tree, outside the root, under each temp root the Orca app's environment may
   give, which its agent uses at a root too deep; a retire or `doctor` derives a record's that names none, from
@@ -1034,13 +1029,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
   owner moved the repository, every start and every git of steward's on its lanes refuses with the remedy in
   words: check that no lane of the repo is live and that no directory above `local/git/<repo>`, from / down,
-  is a link, unmount whatever is mounted there, then delete `local/git/<repo>` with all it holds, a link there
-  alone, never what it leads to, which the next start makes again. Only a live lane blocks that: the
-  directory holds steward's config and links alone, no lane's work, so a stopped, exited, done, failed or
-  parked lane loses nothing by its deletion, and its retire, which this refusal stops too, then counts its
-  tree's work, or names what it cannot count and keeps the tree. That steward checks these paths and then runs
-  git, in two steps, a live lane may race (#214). Neither check (`planted`, `followed`) raises, on any input
-  and any Python: each one's body is one boundary, so whatever it raises, from any helper (a NUL byte in a path, a chain of links Python
+  is a link, then delete `local/git/<repo>` with all it holds, a link there alone, never what it leads to,
+  which the next start makes again. Only a live lane blocks that: the directory holds steward's config and
+  links alone, no lane's work, so a stopped, exited, done, failed or parked lane loses nothing by its
+  deletion, and its retire, which this refusal stops too, then counts its tree's work, or names what it
+  cannot count and keeps the tree. That steward checks these paths and then runs git, in two steps, a live
+  lane may race (#214). Neither check (`planted`, `followed`) raises, on any input and any Python: each one's
+  body is one boundary, so whatever it raises, from any helper (a NUL byte in a path, a chain of links Python
   3.11's `realpath` recurses through, a launch record's short path), is that check's one line of refusal,
   naming the exception's class and message as not steward's, in the start, retire, resume and watcher alike;
   only an interrupt or an exit passes through.

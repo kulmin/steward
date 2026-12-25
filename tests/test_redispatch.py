@@ -384,7 +384,7 @@ def test_a_parked_lane_leaves_the_remedy_for_a_moved_repository_open_to_its_own_
         said = steward("lane", "redispatch", lane, cwd=lab.root)
         remedy = (
             f"check that no lane of app is live and that no directory above {own}, from / down, is a link, "
-            f"unmount whatever is mounted there, then delete {own}"
+            f"then delete {own}"
         )
         assert said.returncode == 1 and remedy in said.stderr, said.stderr
         assert steward("lane", "list", cwd=lab.root).stdout.split()[:3] == [lane, "author", "parked"]

@@ -109,9 +109,8 @@ def test_a_removal_names_what_a_build_left_in_the_tree_first(tmp_path, recorded,
     finally:
         kept.chmod(0o700)
     link = "whole" if not own and unwritable == "top" else "gone"  # `.git` kept, and the git directory
-    why = "steward could not delete all of it (Permission denied); make what is left deletable, then retire "
-    ((said, entry),) = ("".join(each).split(". The first entry left: ") for each in left)
-    assert said == f"the worktree {tree}, its git link {link}: {why}the lane" and Path(entry).parent == kept
+    deletable = "steward could not delete all of it; make what is left deletable, then retire the lane"
+    assert ["".join(each) for each in left] == [f"the worktree {tree}, its git link {link}: {deletable}"]
     assert gitdir.exists() != own and (tree / "build").exists()
 
 

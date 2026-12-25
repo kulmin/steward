@@ -96,10 +96,10 @@ def preamble(
         )
         if sandboxed:
             lines.append(
-                "  Your sandbox lets it write the worktree and, of the repository's git directory, its "
-                "objects, refs, reflogs, LFS store and your own git directory, never the repository's config "
-                "nor anything under HOME: a store or cache it needs goes to a path in the worktree the repo "
-                "ignores"
+                "  Your sandbox lets it write the worktree, `Scratch` and, of the repository's git "
+                "directory, its objects, refs, reflogs, LFS store and your own git directory, never the "
+                "repository's config nor anything else under HOME: a store or cache it needs goes to a path "
+                "in the worktree the repo ignores"
             )
         lines += [fence, repo.setup, fence]
     return "\n".join(lines)

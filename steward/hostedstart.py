@@ -57,8 +57,7 @@ def use_up(root: Path, lane: str) -> None:
         if path := _unreadable(root, lane):
             raise Refused(
                 f"lane {lane}'s launch record ({path}) cannot be read, so nothing is stopped or retired: "
-                "stop its agent, unmount whatever is mounted in its worktree, remove that and the record "
-                "yourself, then retire it with --by-hand"
+                "stop its agent, remove its worktree and that file yourself, then retire it with --by-hand"
             )
         if lanerecord.record(root, lane) is None and lanes.read(root, lane) is None:
             lanerecord.write_record(root, lane, {"backend": "plain", "launched": False, "retired": True})

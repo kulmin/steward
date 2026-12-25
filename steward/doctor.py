@@ -181,7 +181,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("lane.worktree", "FAIL", missing)
         for left in doctorlanes.unretired(config.root):
             check("lane.retire", "WARN", *left)
-        for left in doctorlanes.agent_leftovers(config.root, launches, environ):
+        for left in doctorlanes.agent_leftovers(launches, environ):
             check("lane.tmp", "WARN", *left)
         unlive = doctorlanes.unlive_folders(config.root)
         for left in (*unlive, *doctorlanes.outside_folders(launches, environ)):

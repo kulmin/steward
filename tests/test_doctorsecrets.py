@@ -322,6 +322,9 @@ def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, p
     [
         "a lone surrogate",
         "a malformed memo",
+        "a time past 2262",
+        "a name not UTF-8",
+        "an inode past 63 bits",
         "a fan-out",
         "a host's log",
     ],
@@ -330,8 +333,9 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
     vault, project, tmp_path, monkeypatch, case
 ):
     # A line with a lone surrogate's escape is scanned past; a memo entry without every key, or with a null or
-    # a wrong value, is no result, and its file is read again; a directory doctor cannot read is a WARN by its
-    # path. None stops doctor.
+    # a wrong value, is no result, and its file is read again; a file with an odd time, name or inode is
+    # stored as any other, so neither it nor another is read again; a directory doctor cannot read is a WARN
+    # by its path. None stops doctor.
     own = eventread.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
     own.parent.mkdir(parents=True, exist_ok=True)
     why = "which no write of steward's makes: rotate that secret, and remove it there"
@@ -355,6 +359,34 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
         ):
             memo.write_text(json.dumps(wrong))
             assert scanned(project) == [flagged]
+        return
+    if case in ("a time past 2262", "a name not UTF-8", "an inode past 63 bits"):
+        if case == "a name not UTF-8":
+            needs("names of any bytes", tmp_path)
+        fan_out = project / "state" / "blobs" / "ab"
+        fan_out.mkdir(parents=True)
+        blobs = [fan_out / "abc", fan_out / os.fsdecode(b"ab\xff" if case == "a name not UTF-8" else b"abd")]
+        for blob in blobs:
+            blob.write_text("text\n")
+        if case == "a time past 2262":
+            os.utime(blobs[1], ns=(0, 2**63))
+        lstat, contents, read = os.lstat, safefiles.contents, []
+
+        def numbered(path, **options):  # no disk here gives such an inode
+            status = lstat(path, **options)
+            if case != "an inode past 63 bits" or path != blobs[1]:
+                return status
+            return os.stat_result((status[0], 2**63, *status[2:]), {"st_mtime_ns": status.st_mtime_ns})
+
+        def reading(path, **options):
+            if path in blobs:
+                read.append(path)
+            return contents(path, **options)
+
+        monkeypatch.setattr(os, "lstat", numbered)
+        monkeypatch.setattr(safefiles, "contents", reading)
+        assert clean(project) and read == blobs
+        assert clean(project) and read == blobs
         return
     if os.geteuid() == 0:
         pytest.skip("root reads a mode-000 directory")

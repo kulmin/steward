@@ -20,7 +20,8 @@ from steward.refusals import Marked, Written
 # reuses while the scrub's patterns are too: a rescan of every log and blob takes over a minute once they hold
 # some 2 GB. The keys before `found`, the last, are the exact state of the file that it is the result for
 SCANNED = "secret-scan.json"
-SCAN = {"path": str, "size": int, "mtime": int, "inode": int, "scrub": str, "found": str}
+NUMBER = range(-(2**95), 2**95)  # a file's time in ns, or its inode, may pass 64 bits
+SCAN = {"path": Path, "size": int, "mtime": NUMBER, "inode": NUMBER, "scrub": str, "found": str}
 # Seconds of a scan after which it keeps what it has found so far, so one that is cut off, by a signal or its
 # caller's time limit, loses no more than that and the file it was reading (#839)
 KEEP_EVERY = 2
@@ -103,7 +104,7 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     ]
     ahead = {str(path) for path, _, _ in files}  # those the scan has yet to reach
     for path, why, decoded in files:
-        ahead.remove(str(path))
+        ahead.discard(str(path))
         try:
             status = os.lstat(path)  # before the read, so a write after it is read at the next scan
             state = (str(path), status.st_size, status.st_mtime_ns, status.st_ino, version)

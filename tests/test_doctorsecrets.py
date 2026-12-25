@@ -156,7 +156,7 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         monkeypatch.setattr(scrub, "CONTROL", re.compile(rb"(x)"))
     if found == "a new escape view":
         with monkeypatch.context() as patched:
-            patched.setattr(doctorsecrets, "ESCAPE", re.compile(rb"(?!)"))
+            patched.setattr(scrub, "ESCAPE", re.compile(rb"(?!)"))
             assert clean(project)
     if found in ("a lane log", "a colored lane log", "a Claude lane log of JSON"):
         path = project / "local" / "worktrees" / "lane_x.log"

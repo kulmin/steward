@@ -127,14 +127,17 @@ def unrecordable(text: str) -> str | None:
     byte (Orca's JSON may hold one). The scrub reads the bytes, since an escape's last digit, right before a
     secret, would hide it from the patterns' left guard, and the text as a terminal prints it, since joining
     its lines (`shown`) can complete a key header and a line break's escape (`inert`) the `n` of an npm
-    token. `recordable` withholds by it, and a cut of outside text reads it on the whole first, since
-    a secret the cut splits keeps no prefix the patterns key on (`orca._said`)."""
+    token. And it reads the text with its JSON escapes read, whoever wrote it, as any agent or tool may print
+    JSON, where the `n` of a `\\n` hides the token after it (#861). `recordable` withholds by it, and a cut of
+    outside text reads it on the whole first, since a secret the cut splits keeps no prefix the patterns key
+    on (`orca._said`)."""
     try:
         raw = os.fsencode(text)
     except UnicodeEncodeError:
         return "a surrogate that stands for no byte"
     printed = escaped(text)
     name = scrub.found(raw) or scrub.found(shown(printed)) or scrub.found(inert(printed))
+    name = name or scrub.found(scrub.unescaped(raw))
     return name and f"a secret-shaped string ({name})"
 
 
@@ -170,9 +173,10 @@ def withheld(*parts: str) -> tuple[str, ...]:
 def trimmed(text: str, start: bool, end: bool) -> str:
     """`text`, what a cut kept of an outside text whose whole `unrecordable` reads nothing in, giving up a
     character at each end the cut made (`start`, `end`) until it reads nothing in this too. A token shape
-    the whole lacks can only start right at a cut or end right at one, since the scrub's guards read one
-    character, so a cut never makes a harmless text read as a secret (#264, #276). It ends, since an empty
-    text is recordable, and keeps a text no cut made as it is, since that text is the whole."""
+    the whole lacks can only start right at a cut or right after a JSON escape the cut split, or end right at
+    a cut, since the scrub's guards read one character, so a cut never makes a harmless text read as a secret
+    (#264, #276). It ends, since an empty text is recordable, and keeps a text no cut made as it is, since
+    that text is the whole."""
     while unrecordable(text):
         text = text[start : len(text) - end]
     return text

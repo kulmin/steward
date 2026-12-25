@@ -4155,10 +4155,12 @@ writing the URL as the password.
   it shows one, each through the write path's `scrub.found`, so the scan and the scrub cannot drift: the text
   as stored, and in JSON text the text with each JSON escape read as the character it stands for, as its
   writer's scrub read its strings. That view also reads a line cut short and every value of a duplicate key,
-  and walks no parse, so no depth stops doctor. JSON text is a day file's, a Codex lane's log (`codex exec
-  --json`, by its launch record) and a blob whose first byte past JSON whitespace is `[` or `{`, as a moved
-  field's that is no text does, told without building a parse; a Claude lane's log and every other blob are
-  text, where a backslash is just a backslash. No byte tells a moved list's blob from a text blob that is
+  and walks no parse, so no depth stops doctor. JSON text is a day file's, a lane's log unless its launch
+  record names an agent other than Codex (`codex exec --json`), and a blob whose first byte past JSON
+  whitespace is `[` or `{`, as a moved field's that is no text does, told without building a parse; a Claude
+  lane's log and every other blob are text, where a backslash is just a backslash. So a lane's log whose
+  launch record is missing or cannot be read is never taken for text alone, and one that quotes JSON may FAIL
+  until that record can be read (#847). No byte tells a moved list's blob from a text blob that is
   itself such JSON or only starts like it (JSON lines, a TOML table's `[name]`), so a token-shaped word right
   after an escape in that text FAILs though its write passed, and stays a FAIL, as a blob is never removed: a
   FAIL asks the owner to look, the cheaper error than a token unseen. `scrub.found` reads a text in three
@@ -4197,8 +4199,8 @@ writing the URL as the password.
   And it WARNs for each file or directory it cannot read, by its path. What it found in each file it keeps in
   `local/secret-scan.json`, whose entries it reads as untrusted, dropping one without every key and reading its
   file again, and it reads a file again only once its size, mtime or inode changed, the scrub's patterns or
-  view did, or whether it is read as JSON text did, as for a Codex lane's log first scanned before its launch
-  record was there (#847): a whole scan of some 2 GB takes over a minute, and doctor runs at every wake of the
+  view did, or whether it is read as JSON text did, as for a Claude lane's log first scanned before its launch
+  record was there: a whole scan of some 2 GB takes over a minute, and doctor runs at every wake of the
   coordinator.
   It writes that file every 2 seconds of a scan (`KEEP_EVERY`) and at its end, so a scan that a signal or a
   time limit cuts off, `SIGKILL` included, loses at most the last 2 seconds and the file it was reading, and the

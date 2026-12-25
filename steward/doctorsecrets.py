@@ -93,26 +93,24 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     printed = [tee for tee in _entries(dispatch.worktrees_dir(root), found) if tee.name.endswith(".log")]
     views = [*scrub.PATTERNS, ("", scrub.CONTROL), ("", ESCAPE)]
     patterns = [(name, each.pattern, each.flags) for name, each in views]
+    version = hashlib.sha256(repr(patterns).encode()).hexdigest()
     made, agents = "which no write of steward's makes", "which its lane's agent printed"
     # Whether each file's text is JSON (`_scanned`): a day file's and a Codex lane's log are by construction,
-    # and a blob's (None) by its first byte
-    codex = {f"{lane}.log" for lane, launch in launches.items() if launch.get("agent") == "codex"}
+    # and a blob's (None) by its first byte. A lane's log is read as text alone only when a readable launch
+    # record names another agent, as without one it may be Codex's
+    text = {f"{lane}.log" for lane, launch in launches.items() if launch.get("agent") not in (None, "codex")}
     files = [
         *((day, made, True) for day in logs),
         *((blob, made, None) for blob in stored),
-        *((tee, agents, tee.name in codex) for tee in printed),
+        *((tee, agents, tee.name not in text) for tee in printed),
     ]
-    # By how a file is read, as a lane's log may be scanned before its launch record is there (#847)
-    versions = {
-        decoded: hashlib.sha256(repr((patterns, decoded)).encode()).hexdigest()
-        for decoded in (True, False, None)
-    }
     ahead = {str(path) for path, _, _ in files}  # those the scan has yet to reach
     for path, why, decoded in files:
         ahead.discard(str(path))
         try:
             status = os.lstat(path)  # before the read, so a write after it is read at the next scan
-            state = (str(path), status.st_size, status.st_mtime_ns, status.st_ino, versions[decoded])
+            # With how it is read, as a lane's log may be scanned before its launch record is there (#847)
+            state = (str(path), status.st_size, status.st_mtime_ns, status.st_ino, f"{version} {decoded}")
             shown = memo[state] if state in memo else _scanned(safefiles.contents(path), decoded)
         except OSError as error:
             found.append(

@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from steward import dispatch, eventread, plainargv, safefiles, scrub, secretrequest, secrettool, shapes
+from steward import dispatch, eventread, safefiles, scrub, secretrequest, secrettool, shapes
 from steward.config import Config
 from steward.refusals import Marked, Written
 
@@ -26,8 +26,7 @@ SCAN = {"path": Path, "size": int, "mtime": NUMBER, "inode": NUMBER, "scrub": st
 # Seconds of a scan after which it keeps what it has found so far, so one that is cut off, by a signal or its
 # caller's time limit, loses no more than that and the file it was reading (#839)
 KEEP_EVERY = 2
-# A JSON escape, which a day file, the log of a lane whose agent prints JSON (`plainargv.prints_json`) and a
-# moved field's blob hold for the character it stands for
+# A JSON escape, which a day file, a lane's log or a moved field's blob may hold for a character
 ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 
 
@@ -53,7 +52,7 @@ def secret_tool(config: Config) -> tuple[str, ...]:
     return "FAIL", named + missing
 
 
-def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
+def scan(root: Path) -> list[tuple[str, ...]]:
     """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as its
     writer's scrub read it (`_scanned`): each day file of the event log and each blob, which every write of
     steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's `<lane>.log`,
@@ -95,25 +94,19 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     patterns = [(name, each.pattern, each.flags) for name, each in views]
     version = hashlib.sha256(repr(patterns).encode()).hexdigest()
     made, agents = "which no write of steward's makes", "which its lane's agent printed"
-    # Whether each file's text is JSON (`_scanned`): a day file's is by construction, and a blob's (None) by
-    # its first byte. A lane's log is read as text alone only when a readable launch record says that its
-    # agent prints text, as without one it may be JSON
-    text = {
-        f"{lane}.log"
-        for lane, launch in launches.items()
-        if (agent := launch.get("agent")) and not plainargv.prints_json(agent, launch.get("argv") or [])
-    }
+    # Whether each file's JSON escapes are read too (`_scanned`): a day file's and a lane's log always, as any
+    # agent may print JSON, and a blob's (None) by its first byte
     files = [
         *((day, made, True) for day in logs),
         *((blob, made, None) for blob in stored),
-        *((tee, agents, tee.name not in text) for tee in printed),
+        *((tee, agents, True) for tee in printed),
     ]
     ahead = {str(path) for path, _, _ in files}  # those the scan has yet to reach
     for path, why, decoded in files:
         ahead.discard(str(path))
         try:
             status = os.lstat(path)  # before the read, so a write after it is read at the next scan
-            # With how it is read, as a lane's log may be scanned before its launch record is there (#847)
+            # With how it is read, so a lane's log an earlier steward read as text alone is read again (#852)
             state = (str(path), status.st_size, status.st_mtime_ns, status.st_ino, f"{version} {decoded}")
             shown = memo[state] if state in memo else _scanned(safefiles.contents(path), decoded)
         except OSError as error:

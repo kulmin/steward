@@ -1,10 +1,9 @@
 """A plain lane's agent's argv (DESIGN §2): its headless launch with the narrowest permissions that still run
 it (`launch_args`), and the same resumed in its session (`relaunch_args`), which a session id must be fit to
-name (`resumable`); and whether an agent of that argv prints JSON (`prints_json`)."""
+name (`resumable`)."""
 
 from __future__ import annotations
 
-import itertools
 import re
 from pathlib import Path
 
@@ -89,17 +88,6 @@ def launch_args(
         noask.NO_ASK_CODEX,
     ]
     return argv + list(config.codex_args)
-
-
-def prints_json(agent: str, argv: list[str]) -> bool:
-    """Whether the agent may print JSON: Codex always (`launch_args`), and Claude when its arguments hold a
-    `--json-schema`, whose answer is JSON in the text format too, or an `--output-format` other than `text`,
-    wherever it stands: a text log read as JSON is the cheaper error than a token unseen."""
-    return agent == "codex" or any(
-        name == "--json-schema" or (name == "--output-format" and (value if equals else following) != "text")
-        for argument, following in itertools.pairwise([*argv, ""])
-        for name, equals, value in [argument.partition("=")]
-    )
 
 
 def _toml(path: object) -> str:

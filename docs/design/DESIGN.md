@@ -75,7 +75,7 @@ orchestration and orca-cli are today.
 | `steward-coordinator` | The root loop: lease check, bind and fence the run, arm monitors, then wake → drain → process → ACK → dispatch → end turn. Covers decide end to end, token economy, the single-root guard, and never ending a turn with stated intent. | Acting as root. |
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
 | `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
-| `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR>` (Codex: the same review in its own turn, by the skill's Codex paragraph, with no nested `codex`) and posts its findings and the verdict as one pull-request review naming the head, REAL and THEORETICAL apart. Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings, new vs pre-existing; delta scope; a circuit breaker `lane start` enforces after 3 rounds; `steward gate record` when GitHub refuses the paced verdict review twice, and on a head that already holds a recorded verdict, as well as the review. | Dispatching or running a gate; reading a verdict. |
+| `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR>` (Codex: the same review in its own turn, by the skill's Codex paragraph, with no nested `codex`) and posts its findings and the verdict as one pull-request review naming the head, REAL and THEORETICAL apart. Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings, new vs pre-existing; delta scope; a short gate after a fix of tests or words alone; a circuit breaker `lane start` enforces after 3 rounds; `steward gate record` when GitHub refuses the paced verdict review twice, and on a head that already holds a recorded verdict, as well as the review. | Dispatching or running a gate; reading a verdict. |
 | `steward-merge` | Merge readiness, `steward pr ready`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, the squash with `steward pr merge`. | Before every merge. |
 | `steward-release` | A milestone per release, a receipt per merged PR, staging acceptance per merge, a final RC pass on the exact SHA, owner tags SemVer, features finished in the same release, never move a tag. | Release planning, acceptance, tagging. |
 | `steward-acceptance` | Visible-browser evidence, labelled before/after screenshots for visible changes (`gh --attach`), the staging acceptance recipe, and the project's login plug-in. | Acceptance or browser-proof lanes. |
@@ -5031,8 +5031,8 @@ by if a specific test is even needed?"
 - Sort every need before filing (owner, 2026-11-22): `steward-entry` › Where a need goes.
 - Root decides end to end and stops only for production, legacy source data, shared identity or
   secrets, because questions stall the pipeline. "you decide everything end to end"
-- Root never authors, reviews or investigates, but for the verdict on a fix of tests or words alone
-  (`steward-gate`); evidence goes to a lane. Gate independence is the merge safety. "give it to the investigator, do not do it yourself, you are a coordinator"
+- Root never authors, reviews or investigates; evidence goes to a lane. Gate independence is the merge
+  safety. "give it to the investigator, do not do it yourself, you are a coordinator"
 - No idle time: review during CI, accept during review, one owner per PR until merge. "overthink parallelism so we do not lose time"
 - Never end a turn with stated intent; do what you announce. "MAKE IT SO I DONT ALWAYS HAVE TO REMIND YOU"
 - One root per run, and now also one lease per project. Never rebind while the old coordinator lives.
@@ -5077,7 +5077,7 @@ by if a specific test is even needed?"
 **steward-gate**
 - A gate is a fresh independent worker running `/code-review high <PR>` (Codex: the same review in its own
   turn) on the exact head, posting its findings and verdict as one pull-request review (GitHub writes are
-  paced: one per lane per 60 s).
+  paced: one per lane per 60 s). After a fix of tests or words alone, a short one without that review.
 - Gates verify, not redo. "Why is pr1847-gate lane retesting the same shit the other idiot passed before"
 - Gates mutate, not read: delete each fix and name the test that fails. A surviving mutant needs a new
   test only when it changes behaviour under test-worth criterion 1, and the demanded test is the one at the

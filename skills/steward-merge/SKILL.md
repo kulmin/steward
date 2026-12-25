@@ -31,8 +31,7 @@ head GitHub names now:
    `<sources>` names each it used. No clock is compared across the two, so a recorded `changes-requested`
    blocks until a later recorded `clean`, and a GitHub CHANGES REQUESTED until a later GitHub CLEAN. A
    review by any other account is not a gate, and neither a PENDING review, which no one else sees, nor a
-   verdict on an earlier head counts, however small the delta: after a fix of tests or words alone, the head
-   gets yours (`steward-gate` › Dispatching a gate).
+   verdict on an earlier head counts, however small the delta.
 2. **CI passed on that head,** by the rule `steward pr wait` reads it by, from GitHub, never the cache's
    `prs` mirror, which a lane may write: no latest attempt of a check on it failed (a commit status by its
    context, an Actions check run by its name, workflow id and event, any other check run by its name and

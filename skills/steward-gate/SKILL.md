@@ -19,14 +19,13 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 - **Circuit breaker:** once the PR's last 3 gated heads each got CHANGES REQUESTED, `steward lane start
   --kind gate` refuses until one audit of the whole PR (`steward lane start --kind investigate --pr <N>`),
   started after them, reports done; then fix what it lists in one round and gate that head.
-- **Tests or words alone need no second gate.** When the last gate marked every new REAL finding so (step 7),
-  the author fixes them and names in the PR body the mutant each new or changed test kills. Read the whole
-  diff since the gated head, and the PR body. When they cure every finding and nothing but tests and words
-  changed, post CLEAN on the PR's head yourself, as step 8 does and with its exact first line. Below it, say
-  that the coordinator wrote it and no gate ran on this head, name the gate's review and head it rests on,
-  and say what the diff touches, or that the PR body alone changed. Anything else gets a gate.
 
 ## Running a gate (gate lane)
+
+**A short gate** follows one that marked every new REAL finding as step 7 says, when only tests and words
+changed since its head. Step 2 is no review: read that whole diff and the PR body, and check that this holds
+and each finding is cured. Step 3 is one run of each new or changed test with the mutant its author names in
+the PR body (the fix's brief asks for it): no other mutant or probe. For the rest, link the last gate's evidence.
 
 1. **Check the head.** Once your preamble's setup ran, fetch, and confirm that the PR head is still the SHA
    in your preamble and that your checkout is that SHA with no tracked file changed. If the PR moved, or

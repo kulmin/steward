@@ -59,12 +59,15 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     this host's record of them in `local/` alone (`secretrequest.left`), never a path a lane may write into
     the log (#451). A file is read again only once it or the scrub's patterns changed since the last scan
     (SCANNED), whose entries are untrusted: one without every key is dropped, and its file read again. A scan
-    keeps its entries as it goes (KEEP_EVERY), so the next one goes on from where a cut one ended. A place
-    that cannot be read is a WARN by its path."""
+    keeps its entries as it goes (KEEP_EVERY), so the next one goes on from where a cut one ended, and beside
+    them those another scan stored meanwhile. A place that cannot be read is a WARN by its path."""
     local = safefiles.local_dir(root)
-    entries = shapes.stored(local / SCANNED, [SCAN], top=local) or []
-    memo = {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
-    found, kept, saved = [], {}, time.monotonic()
+
+    def remembered() -> dict[str, dict]:
+        entries = shapes.stored(local / SCANNED, [SCAN], top=local) or []
+        return {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
+
+    memo, found, kept, saved = remembered(), [], {}, time.monotonic()
 
     def keep(entries: dict[str, dict]) -> None:
         with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
@@ -109,7 +112,8 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
             continue
         kept[str(path)] = entry
         if entry is not memo.get(str(path)) and time.monotonic() - saved >= KEEP_EVERY:
-            keep(memo | kept)  # with the entries of the files this scan has yet to reach
+            # With the entries of the files it has yet to reach, another scan's since its start among them
+            keep(remembered() | kept)
             saved = time.monotonic()
         if entry.get("found"):
             rotate = "rotate that secret, and remove it there"

@@ -13,8 +13,8 @@ def _word(start: bytes, within: bytes = rb"[A-Za-z0-9_-]") -> bytes:
     return start + rb"(?<!" + within + start + rb")"
 
 
-# Each pattern is a private key header or a token with a known prefix, one for each prefix, so each starts
-# with a literal (`_word`)
+# Each pattern is a private key header or a token with a known prefix, and starts with a literal (`_word`), so
+# prefixes whose first characters differ have a row each
 PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = tuple(
     (name, re.compile(pattern))
     for name, pattern in (
@@ -26,8 +26,7 @@ PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = tuple(
         ("Stripe secret key", _word(rb"sk_live_") + rb"[A-Za-z0-9]{20,}"),
         ("Stripe secret key", _word(rb"rk_live_") + rb"[A-Za-z0-9]{20,}"),
         ("Slack token", _word(rb"xox") + rb"[abprs]-[A-Za-z0-9-]{10,}"),
-        ("AWS access key id", _word(rb"AKIA") + rb"[0-9A-Z]{16}(?![0-9A-Z])"),
-        ("AWS access key id", _word(rb"ASIA") + rb"[0-9A-Z]{16}(?![0-9A-Z])"),
+        ("AWS access key id", _word(rb"A[KS]IA") + rb"[0-9A-Z]{16}(?![0-9A-Z])"),
         ("Google API key", _word(rb"AIza") + rb"[0-9A-Za-z_-]{35}"),
         ("GitLab token", _word(rb"glpat-") + rb"[A-Za-z0-9_-]{20,}"),
         ("npm token", _word(rb"npm_") + rb"[A-Za-z0-9]{36}"),

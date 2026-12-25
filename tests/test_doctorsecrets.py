@@ -197,7 +197,8 @@ def test_a_scan_cut_off_part_of_the_way_keeps_what_it_read_and_the_next_goes_on_
     project, monkeypatch
 ):
     # At the third of four blobs, by what a signal raises: neither a first scan nor one after a blob changed
-    # makes the next one read again a blob that was done, before the cut or by a scan before it
+    # makes the next one read again a blob that was done, before the cut, by a scan before it or by one that
+    # ran while it did
     blobs = [project / "state" / "blobs" / "ab" / ("ab" + f"{number:062}") for number in range(4)]
     blobs[0].parent.mkdir(parents=True)
     for blob in blobs:
@@ -206,7 +207,7 @@ def test_a_scan_cut_off_part_of_the_way_keeps_what_it_read_and_the_next_goes_on_
     monkeypatch.setattr(doctorsecrets, "KEEP_EVERY", 0)
     contents = safefiles.contents
 
-    def reads(cut=None):
+    def reads(cut=None, meanwhile=None):
         read = []
 
         def reading(path, **options):
@@ -214,6 +215,10 @@ def test_a_scan_cut_off_part_of_the_way_keeps_what_it_read_and_the_next_goes_on_
                 if path == cut:
                     raise KeyboardInterrupt
                 read.append(path)
+                if path == meanwhile:  # another scan, whole, while this one reads that blob
+                    with monkeypatch.context() as other:
+                        other.setattr(safefiles, "contents", contents)
+                        doctorsecrets.scan(project, {})
             return contents(path, **options)
 
         with monkeypatch.context() as patched:
@@ -229,6 +234,10 @@ def test_a_scan_cut_off_part_of_the_way_keeps_what_it_read_and_the_next_goes_on_
         blob.write_text("changed since\n")
     assert reads(cut=blobs[2]) == [blobs[1]]
     assert reads() == [blobs[2]]
+    for blob in blobs[1:]:
+        blob.write_text("changed again\n")
+    assert reads(cut=blobs[2], meanwhile=blobs[1]) == [blobs[1]]
+    assert reads() == []
 
 
 @pytest.mark.parametrize(

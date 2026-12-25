@@ -827,15 +827,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   directory is gone, so steward never deletes while Orca's removal may still run (#118): orca-ide 1.4.269
   on answers `worktree rm` only once that removal ended, and steward deletes what is left only after Orca
   answered that it removed the tree (1.4.305 so answers one whose `.git` the lane deleted, all in it left),
-  has no record of it, or answered that it could not remove it all (`orca.REFUSED`) and steward sees that the
-  removal took its git link, a file of its git directory or one git tracks; and names whatever neither
-  deletion took. No refusal of Orca's alone lets steward delete: 1.4.322 gives one that may pass (it could not
-  read git's list of trees for the moment, git locked the tree meanwhile) the words of one that stays, so any
-  other keeps the tree for a later retire. A `.git` the lane redirected or made a link, which 1.4.322 refuses
-  at every retry before it ends the tree's terminals, steward first puts back as git made it, so Orca ends
-  them, removes the tree and drops its record of it. Before steward deletes what is left it asks Orca which
-  terminals run there (`terminal list`), as one may be opened since: one that does, or an Orca that cannot
-  say, keeps the lane, by its name (#841). Orca-ide 1.4.305 deletes a tree whose `.git` git's removal left
+  has no record of it, or answered that it could not remove it all (`orca.REFUSED`) and steward sees that this
+  removal or an earlier one took its git link, a file of its git directory or one git tracks; and names
+  whatever neither deletion took. No refusal of Orca's alone lets steward delete: 1.4.322 gives one that may
+  pass (it could not read git's list of trees for the moment, git locked the tree meanwhile) the words of one
+  that stays, so any other keeps the tree for a later retire. A `.git` the lane redirected or made a link,
+  which 1.4.322 refuses at every retry before it ends the tree's terminals, steward first puts back as git
+  made it, so Orca ends them, removes the tree and drops its record of it. The changed one goes first and the
+  new one is made at its name, with no other file beside it, so a retire killed at any step of that leaves
+  none in the tree that the next one takes for the lane's work. Before steward deletes what is left it asks
+  Orca which terminals run there (`terminal list`), as one may be opened since: one that does, or an Orca that
+  cannot say, keeps the lane, by its name (#841). Orca-ide 1.4.305 deletes a tree whose `.git` git's removal left
   (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
   delete, also after steward stopped waiting for it, and so while a later retire deletes. Each time
   steward's deletion finds nothing at the tree's path, steward moves a directory of Orca's names
@@ -969,12 +971,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   left; `doctor` names it (`lane.tmp`), and a retire again deletes it. A
   git directory steward counts as no worktree's is neither detached nor handed to Orca, but left to
   steward's deletion alone. A later retire does not check again what a removal of steward's left once it took
-  the tree's git link, whatever is at the tree's path without that link or a git directory steward counts as
-  no worktree's, while the launch record holds that removal's receipt (`removing`, which only a retire whose
-  checks found the tree clean and pushed, or a refused start before any agent ran there, first writes, and a
-  removal that leaves the link whole clears). Anything else with a git directory is checked again, launched
-  or not, so work its owner added since is kept, and whatever is at the tree's path without its link, or
-  with none on record, is refused without that receipt, since only the receipt says it holds no work.
+  something of the tree: its git link, a file of its git directory or one git tracks. What is left may have
+  its git link whole and lack a tracked file, which is no change of the lane's, so the launch record holds
+  that a removal took part of it from the moment steward sees it (`torn`), whatever keeps the tree then, a
+  terminal there or a silent Orca too (#841). The same holds for whatever is at the tree's path without its
+  git link or a git directory steward counts as no worktree's. Either way the launch record must hold that
+  removal's receipt (`removing`, which only a retire whose checks found the tree clean and pushed, or a
+  refused start before any agent ran there, first writes, and a removal that took nothing and leaves the link
+  whole clears). Steward's own deletion takes the link first, so one killed part way leaves none. Anything
+  else with a git directory is checked again, launched or not, so work its owner added since is kept, and
+  whatever is at the tree's path without its link, or with none on record, is refused without that receipt,
+  since only the receipt says it holds no work.
   Steward looks first, before anything is removed (`followed`): a link a lane made at or on the
   way to the tree or its git directory, or in that git directory where git can reach it, which a sandboxed
   lane writes, keeps all of both, and the refusal names it, or what keeps steward from telling, and says
@@ -1589,8 +1596,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   tmux session, the supervisor its exit and a Codex session, the Orca start its dispatch, task, Run and
   terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch, a failed
   start and `lane retire` the head they began removing the worktree
-  at (`removing`), and `lane retire` that it retired. What runs and where, what is
-  stopped (the supervisor, only while its start time and command line still match), which dispatch is
+  at (`removing`) and whether it took part of the tree alone (`torn`), and `lane retire` that it retired. What
+  runs and where, what is stopped (the supervisor, only while its start time and command line still match),
+  which dispatch is
   messaged, judged and stopped, which worktree and repo are checked and removed, which session is resumed,
   and which lane a mailbox message or dispatch id names all come from it. The log says the same, but a lane's
   forged `lane.started`, `lane.supervisor`,

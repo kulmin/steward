@@ -232,6 +232,42 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     assert not os.path.lexists(worktree) and not os.path.lexists(gitdir)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
+@pytest.mark.parametrize("stopped", ["killed", "by read-only tops"])
+def test_a_removal_that_took_a_tracked_file_alone_is_finished_by_the_next_retire(lab, monkeypatch, stopped):
+    # Steward's own deletion, killed part way, or stopped at the tops of the tree and its git directory, which
+    # keep the git link whole: what it took of the tree is no change of the lane's, so the next retire deletes
+    # what is left rather than keep it for work (#841).
+    launch = lanerecord.owned(lab.root, lane := lab.worked("--kind", "author"))
+    tree, gitdir, delete = Path(launch["worktree"]), Path(launch["gitdir"]), filesystem.delete
+
+    class Killed(BaseException):
+        """What no cleanup of steward's catches by its kind, as a kill."""
+
+    def deleting(path):
+        if path == tree:
+            (tree / ".steward" / "mcp.json").unlink()
+            raise Killed
+        return delete(path)
+
+    monkeypatch.chdir(lab.root)
+    if stopped == "killed":
+        with monkeypatch.context() as patched, pytest.raises(Killed):
+            patched.setattr(filesystem, "delete", deleting)
+            cli.main(["lane", "retire", lane])
+    else:
+        for top in (tree, gitdir):
+            top.chmod(0o555)
+        assert cli.main(["lane", "retire", lane]) == 1
+        assert (tree / ".git").exists() and (gitdir / "HEAD").exists()
+        for top in (tree, gitdir):
+            top.chmod(0o755)
+    assert not (tree / ".steward" / "mcp.json").exists()
+
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not tree.exists() and not gitdir.exists(), retired.stderr
+
+
 @pytest.mark.parametrize("now", ["naming another", "a link to its own"])
 def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(either_lab, now):
     # Git refuses to remove a tree whose `.git` points elsewhere, and Orca one whose `.git` is a link too, at

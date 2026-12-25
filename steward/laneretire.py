@@ -233,7 +233,8 @@ def retire(
             and (lanetree.counts_as_worktrees(gitdir) or (gitdir.is_dir() and not launch.get("removing")))
         )
         if not reasons and (present or listed):
-            linked = not present or lanetree.whole(worktree, gitdir)
+            # One a removal took part of (`torn`) reads as one whose link it took, whatever is left (#841)
+            linked = not launch.get("torn") and (not present or lanetree.whole(worktree, gitdir))
             # A tree whose git link is gone, or was never recorded (a start cut off before it recorded the git
             # directory, or an older steward's record), is refused: the tree's own `.git` is the lane's to
             # redirect. Only a removal of steward's that took the link (`removing`, see `laneremove.remove`)

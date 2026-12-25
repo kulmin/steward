@@ -56,9 +56,9 @@ def remove(
     the retire to name, and a later `lane retire` to remove. The one cleanup of every refused start and
     every retire. A tree git keeps locked (`git worktree lock`) stays, all of it,
     and so does one a lane made a link on the way to, which a removal by name would follow (`followed`). The
-    record holds the tree's `head` as `removing` while the removal runs, and after it only once the removal
-    took the tree's git link, so a retire trusts a lost link only when a removal took it. `launch` and
-    `backend` are the caller's, which holds the lane's lock."""
+    record holds the tree's `head` as `removing` while the removal runs, and after it only once a removal took
+    something of the tree (`lanetree.torn`) or its git link is gone, so a retire trusts a lost link only when
+    a removal took it. `launch` and `backend` are the caller's, which holds the lane's lock."""
     worktree = launch.get("worktree")
     if not worktree:
         return []
@@ -68,9 +68,12 @@ def remove(
         return [(f"the worktree {worktree}: ", *cleared(cause, ", then retire the lane"))]
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [lanetree.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
+    source = root / "src" / launch["repo"]
+    before = lanetree.removable(source, launch)
     lanerecord.update_record(root, lane, removing=head)
-    left = backend.remove(lane, root / "src" / launch["repo"], launch)
-    if left and lanetree.whole(Path(worktree), gitdir):
+    left = backend.remove(lane, source, launch)
+    torn = launch.get("torn") or lanetree.torn(root, lane, before)
+    if left and not torn and lanetree.whole(Path(worktree), gitdir):
         lanerecord.update_record(root, lane, removing=None)
     if not left:  # the MCP config steward rendered beside it (`mcp.arguments`), no lane's work
         with contextlib.suppress(OSError):

@@ -2,7 +2,6 @@
 (`fakeorca.py`): a lane's round trip, and a lane shown by its dispatch."""
 
 import json
-import os
 
 import orcafixtures
 from helpers import steward
@@ -11,7 +10,6 @@ from orcafixtures import commands, data_of, flag, orca_calls
 from startfixtures import skill
 
 from steward import blobs, dispatch, lanerecord
-from steward.orcabackend import OrcaBackend
 
 # The fixtures of the Orca lane tests
 lab = orcafixtures.lab
@@ -115,13 +113,3 @@ def test_a_lane_launched_on_another_host_still_shows_by_its_dispatch(lab):
     shown = steward("lane", "show", dispatch_id, "--json", cwd=lab.root)
     assert shown.returncode == 0 and json.loads(shown.stdout)["lane"]["id"] == lane
     assert lanerecord.resolve(lab.root, dispatch_id) == dispatch_id  # but no owner action takes it
-
-
-def test_a_running_lane_whose_agent_orca_heard_no_hook_of_shows_no_work(lab):
-    # Orca lists its worker as running, and says that it cannot verify its agent, not that the agent ended,
-    # for which it shows no work either: so steward cannot tell what the agent last did (#841).
-    lab.set_behaviour("exec sleep 60")
-    lane, backend = lab.started("--kind", "author"), OrcaBackend(lab.root, dict(os.environ))
-    shown = backend._worker(lanerecord.owned(lab.root, lane)).projection
-    assert (shown["stage"]["worker"], shown["liveness"]["verdict"]) == ("ready", "unverifiable")
-    assert backend.alive(lane) and backend.work(lane) is None

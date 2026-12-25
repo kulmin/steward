@@ -13,7 +13,7 @@ from pathlib import Path
 
 from steward import codexhome, lanerecord, orca, orcarepos, orcaterminals, safefiles, samefile
 from steward.dispatch import Target, new_tree, resolved
-from steward.lanetree import add_worktree, counts_as_worktrees, left, remove_worktree
+from steward.lanetree import add_worktree, counts_as_worktrees, left, removable, remove_worktree, torn
 from steward.owngit import lane_git
 from steward.refusals import Marked, Refused, Written, parts
 
@@ -65,14 +65,14 @@ class OrcaTree:
         (#118). Orca refuses a tree whose `.git` the lane redirected or made a link, at every retry, so
         steward first puts back the one git made (`_relink`), and Orca then ends the tree's terminals, removes
         it and drops its record (#841). Any refusal of Orca's may pass, so steward keeps the tree and names
-        it, unless it sees that the removal took something of it (`_held`): Orca, which ends the tree's
-        terminals first, was then deleting it, and could not delete a file. One of a tree whose `.git` is gone
-        Orca answers as done, what is in it left. Steward then deletes what is left, once no terminal runs
-        there (`_occupied`), and names whatever neither deletion took, as when a lane's read-only build
-        stopped them (#275), at the tree's path, where `restored` puts back a tree Orca moved aside to delete,
-        after every deletion that found nothing there, whether or not Orca is asked: an earlier removal Orca
-        went on with after steward stopped waiting may have moved it, and taken its git directory, before or
-        while steward deletes."""
+        it, unless it sees that this removal or an earlier one took something of it (`torn`): Orca, which ends
+        the tree's terminals first, was then deleting it, and could not delete a file. One of a tree whose
+        `.git` is gone Orca answers as done, what is in it left. Steward then deletes what is left, once no
+        terminal runs there (`_occupied`), and names whatever neither deletion took, as when a lane's
+        read-only build stopped them (#275), at the tree's path, where `restored` puts back a tree Orca moved
+        aside to delete, after every deletion that found nothing there, whether or not Orca is asked: an
+        earlier removal Orca went on with after steward stopped waiting may have moved it, and taken its git
+        directory, before or while steward deletes."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
         tree = resolved(launch)[0]
         identity, seen = launch.get("identity"), _identity(tree)  # before Orca may move the tree aside
@@ -108,13 +108,13 @@ class OrcaTree:
             except OSError as error:
                 cause = Marked(("steward could not put back the `.git` git made there",))
                 return [left(worktree, gitdir, *cause.marked("The system said", *parts(error)))]
-            held = _held(source, launch, tree, gitdir)
+            before = removable(source, launch)
             try:
                 orcarepos.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
+                begun = torn(self.root, lane, before) or launch.get("torn")  # at once, for a retire cut off
                 ended = (error.said or "").startswith(orca.REFUSED)
-                began = ended and not all(map(os.path.lexists, held))
-                if error.code != orca.NOT_FOUND and not began:
+                if error.code != orca.NOT_FOUND and not (ended and begun):
                     failed = Marked(("Orca's `worktree rm` failed (", *orca.said(error))).then(")")
                     return [left(worktree, gitdir, *failed, remedy=_retried(error))]
         # An Orca removal a retire stopped waiting for may still run. It moves the lane's tree at most twice:
@@ -155,25 +155,23 @@ class OrcaTree:
 
 def _relink(tree: Path, gitdir: Path) -> None:
     """Put back the `.git` git made in the lane's `tree`, the file that names its git directory, when another
-    is there, whatever it is, never through a link. One that is gone stays so: Orca removes such a tree."""
+    is there, whatever it is, never through a link. One that is gone stays so: Orca removes such a tree. The
+    other goes first and the new one is made at its name, never beside it, so a retire killed at any step
+    leaves nothing in the tree that counts as the lane's work."""
     link, top = tree / ".git", tree.parent
     with contextlib.suppress(OSError, ValueError):  # a link, a FIFO, no file; a name that holds a NUL
         prefix, _, named = os.fsdecode(safefiles.contents(link, top=top)).partition("gitdir: ")
         if not prefix and samefile.same(tree / named.rstrip("\n"), gitdir):
             return
     if os.path.lexists(link):
-        safefiles.replace(link, f"gitdir: {gitdir}\n", top=top)
-
-
-def _held(source: Path, launch: dict, tree: Path, gitdir: Path) -> list[Path]:
-    """What of the lane's `tree` and git directory only a removal takes, as it is there now: its git link,
-    git's own files and the files git tracks. Git deletes in the order its filesystem lists, and stops at the
-    first it cannot delete, so any of them may be the only one gone (#841)."""
-    tracked = ""
-    with contextlib.suppress(Refused):  # then the others tell
-        tracked = lane_git(source, launch, "ls-files", "-z")
-    own = [tree / ".git", *(gitdir / name for name in ("HEAD", "gitdir", "commondir", "index"))]
-    return [path for path in (*own, *(tree / name for name in tracked.split("\0"))) if os.path.lexists(path)]
+        directory = safefiles.beneath(top, tree)
+        try:
+            with safefiles.named(link):
+                os.unlink(link.name, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(safefiles.regular(link, os.O_WRONLY | os.O_CREAT | os.O_EXCL, top=top), "wb") as file:
+            file.write(os.fsencode(f"gitdir: {gitdir}\n"))
 
 
 def _identity(path: Path) -> str | None:

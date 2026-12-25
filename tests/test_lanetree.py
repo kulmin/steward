@@ -172,8 +172,8 @@ def test_a_removal_keeps_what_a_link_holds_and_names_it_with_its_remedy_whatever
 
     def deleting(path):
         deletes.append(path)
-        for name, state in states.items():
-            if state == ("swapped first", "swapped last")[len(deletes) - 1]:
+        for name, state in states.items():  # the tree's `.git`, the tree, its git directory
+            if state == {1: "swapped first", 3: "swapped last"}.get(len(deletes)):
                 link(name)
         delete(path)
 

@@ -85,7 +85,7 @@ def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, st
     for lane, launch in launches.items():
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
         if not gone and launch.get("launched", True) and not launch.get("tmp_own"):
-            own, tmp = str(agenttmp.own_tmp(root, lane)), launch.get("tmp") or []
+            own, tmp = os.path.realpath(agenttmp.own_tmp(root, lane)), launch.get("tmp") or []
             why = "has no folder of its own, as an older steward started it"
             if own in tmp:
                 why = (

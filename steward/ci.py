@@ -14,15 +14,23 @@ WAITING = {"queued", "in_progress", "pending", "waiting", "requested", "expected
 
 
 def judge(checks: list[dict], repo: config.Repo, now: float) -> tuple[str, tuple[str, ...]]:
-    """CI on a head by the expected-checks rule (DESIGN §2), from its checks as {name, source, state, started,
-    at}, of which only the latest attempt of each check counts, a check being its name and source (`source`),
-    a key at least as fine as `gh pr checks`'s, which takes a workflow by its name and reads no app, so it
-    never merges two checks gh keeps apart: an attempt drops only for one of the same check that started
-    later or has not started yet. `failed` once a check completed otherwise than PASSED; `passed` once every
-    check `repo` names completed in PASSED, or, when it names none, once every check seen did and none
-    appeared or completed (`at`, GitHub's time) within the last `checks_settle` seconds before `now`; else
-    `pending`.
+    """CI on a head by the expected-checks rule (DESIGN §2), from its checks as {name, source, app, state,
+    started, at}, of which only the latest attempt of each check counts, a check being its name and source
+    (`source`), a key at least as fine as `gh pr checks`'s, which takes a workflow by its name and reads no
+    app, so it never merges two checks gh keeps apart: an attempt drops only for one of the same check that
+    started later or has not started yet. `failed` once a check completed otherwise than PASSED; `passed`
+    once every check `repo` names completed in PASSED, or, when it names none, once every check seen did and
+    none appeared or completed (`at`, GitHub's time) within the last `checks_settle` seconds before `now`;
+    else `pending`. With `checks_app`, a commit status or another app's run under a name in `checks` is as if
+    it were not there.
     With what keeps it from passing, as `pr ready` says it."""
+    others: dict[str, set[str]] = {}  # who else made a check `repo` names, by its name
+    if repo.checks_app:
+        for check in checks:
+            if check["name"] in repo.checks and check["app"] != repo.checks_app:
+                maker = "a commit status" if check["source"] is None else check["app"] or "an unnamed app"
+                others.setdefault(check["name"], set()).add(maker)
+        checks = [each for each in checks if each["name"] not in others or each["app"] == repo.checks_app]
     # GitHub's times, in the one form that sorts as the time does; "~" sorts after every one of them.
     started = [((check["name"], check["source"]), check["started"] or "~") for check in checks]
     newest: dict[tuple, str] = {}
@@ -32,7 +40,12 @@ def judge(checks: list[dict], repo: config.Repo, now: float) -> tuple[str, tuple
     failed = [(check["name"], check["state"]) for check in latest if check["state"] not in PASSED | WAITING]
     if repo.checks:
         named = [(check["name"], check["state"]) for check in latest if check["name"] in repo.checks]
-        unseen = [(name, "not seen") for name in repo.checks if name not in {each for each, _ in named}]
+        only = {
+            name: f" from {repo.checks_app}, only from {' and '.join(sorted(others[name]))}"
+            for name in others
+        }
+        missing = [name for name in repo.checks if name not in {each for each, _ in named}]
+        unseen = [(name, f"not seen{only.get(name, '')}") for name in missing]
         waiting = [(name, state) for name, state in named if state in WAITING] + unseen
     else:
         waiting = [(check["name"], check["state"]) for check in latest if check["state"] in WAITING]

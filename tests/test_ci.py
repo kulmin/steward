@@ -10,7 +10,7 @@ import os
 import prfixtures
 import pytest
 from helpers import steward
-from prfixtures import OLD, RUNNING, check, github_runs, pull, ready
+from prfixtures import OLD, RUNNING, check, github_runs, pull, ready, slug
 
 from steward import ci, config, githubwatch
 
@@ -28,12 +28,14 @@ def at(seconds):
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def seen(name, state="success", seconds=600):
+def seen(name, state="success", seconds=600, app="github-actions"):
     done = None if state in RUNNING else at(seconds)
-    return {"name": name, "source": "app 1", "state": state, "started": done, "at": done}
+    made = {"name": name, "source": app and f"app {app}", "app": app}
+    return made | {"state": state, "started": done, "at": done}
 
 
-# Each row: the checks the repo names, the checks on the head, and how CI on it reads at T0.
+# Each row: the checks the repo names, the checks on the head, and how CI on it reads at T0; then the repo's
+# `checks_app`, when it sets one.
 RULES = {
     "a named check not seen yet": (("test", "build"), [seen("test")], "pending", "build (not seen)"),
     "every named check passed, another still running": (
@@ -47,6 +49,13 @@ RULES = {
         [seen("test"), seen("lint", "failure")],
         "failed",
         "lint (failure)",
+    ),
+    "checks no list names failed, made by another app and as a status, with an app set": (
+        ("test",),
+        [seen("test"), seen("sonar", "failure", app="sonar"), seen("deploy", "failure", app=None)],
+        "failed",
+        "sonar (failure), deploy (failure)",
+        "github-actions",
     ),
     "no list, within the settle window": ((), [seen("test", seconds=30)], "pending", "checks_settle"),
     "no list, past the settle window": ((), [seen("test", seconds=61)], "passed", None),
@@ -68,8 +77,10 @@ RULES = {
 
 @pytest.mark.parametrize("case", RULES)
 def test_ci_passes_by_the_named_checks_or_once_every_check_seen_has_settled(case):
-    named, checks, state, why = RULES[case]
-    repo = config.Repo("app", "kulmin/app", "primary", "main", "", watch=True, checks=named, checks_settle=60)
+    named, checks, state, why, *app = RULES[case]
+    repo = config.Repo(
+        "app", "kulmin/app", "primary", "main", "", True, named, checks_app="".join(app), checks_settle=60
+    )
     judged, said = ci.judge(checks, repo, datetime.datetime.fromisoformat(T0).timestamp())
     assert judged == state and (why is None) == (said == ()), said
     assert why is None or why in "".join(said), said
@@ -82,13 +93,17 @@ def rest(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request
         return {"context": name, "state": state, "created_at": at}
     done = state not in RUNNING
     run = {"name": name, "status": "completed" if done else state, "conclusion": state if done else None}
-    run |= {"app": {"id": app}, "check_suite": {"id": suite}}
+    run |= {"app": {"id": app, "slug": slug(app)}, "check_suite": {"id": suite}}
     return run | {"started_at": at, "completed_at": at if done else None}
 
 
 LATER = "2026-01-02T00:00:00Z"  # a re-run's start, after OLD and long before the window ends
 FAILED = "CI has not passed on the head. The checks: {} (failure)"
-# The checks on the head, each as `check` takes it, and what both commands then say of CI at T0.
+NAMED = 'checks = ["test"]\n'
+BY_ACTIONS = NAMED + 'checks_app = "github-actions"\n'
+ELSEWHERE = "CI has not passed on the head. The checks: test (not seen from github-actions, only from {})"
+# The checks on the head, each as `check` takes it, what both commands then say of CI at T0, and `pr wait`'s
+# exit code; then what project.toml says of the repo's checks, when it does.
 AGREED = {
     "passed": ([("test",)], "READY", 0),
     "failed": ([("test", "failure")], FAILED.format("test"), 4),
@@ -133,14 +148,46 @@ AGREED = {
         FAILED.format("late"),
         4,
     ),
+    "a status under a named check's name, with no app set": (
+        [("test", "success", OLD, None, 1, "", None)],
+        "READY",
+        0,
+        NAMED,
+    ),
+    "the app's run of a named check": ([("test",)], "READY", 0, BY_ACTIONS),
+    "a status in place of the app's run": (
+        [("test", "success", OLD, None, 1, "", None)],
+        ELSEWHERE.format("a commit status"),
+        8,
+        BY_ACTIONS,
+    ),
+    "another app's run in place of the app's": (
+        [("test", "success", OLD, None, 1, "", 2)],
+        ELSEWHERE.format("app-2"),
+        8,
+        BY_ACTIONS,
+    ),
+    "a failed status and another app's failed run beside the app's run": (
+        [("test",), ("test", "failure", OLD, None, 1, "", None), ("test", "failure", OLD, None, 2, "", 2)],
+        "READY",
+        0,
+        BY_ACTIONS,
+    ),
+    "the app's failed run beside a passing status": (
+        [("test", "failure"), ("test", "success", LATER, None, 1, "", None)],
+        FAILED.format("test"),
+        4,
+        BY_ACTIONS,
+    ),
 }
 
 
 @pytest.mark.parametrize("case", AGREED)
 def test_pr_ready_and_pr_wait_judge_ci_alike_from_gh_and_from_the_cache(lab, case):
-    specs, said, code = AGREED[case]
+    specs, said, code, *named = AGREED[case]
     toml = lab.root / "project.toml"
-    toml.write_text(toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nwatch = true\n'))
+    watched = "".join(['slug = "kulmin/app"\nwatch = true\n', *named])
+    toml.write_text(toml.read_text().replace('slug = "kulmin/app"\n', watched))
     env = {"STEWARD_CLOCK": T0}
     checks, listed = [check(*spec) for spec in specs], [rest(*spec) for spec in specs]
     workflows = [

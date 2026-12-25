@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import orca
+from steward import orca, samefile
 from steward.refusals import Written
 
 LISTED = 10000  # terminals a `terminal list` asks for at most, as Orca's own callers ask
@@ -68,16 +68,29 @@ def terminal_agent(environ: Mapping[str, str], terminal: str) -> str | None:
 
 
 def terminals(environ: Mapping[str, str]) -> set[str]:
-    """The handle of every terminal Orca lists live (`terminal list`, read as Orca's CLI prints it: no answer
-    of it is recorded), in one call, however many lanes are on record. `orca.ContractError` when it lists only
-    some of them (`truncated`)."""
+    """The handle of every terminal Orca lists live, in one call, however many lanes are on record."""
+    return {orca.get(each, "handle", str, "terminal list") for each in _listed(environ)}
+
+
+def running_at(environ: Mapping[str, str], worktree: Path) -> list[Written]:
+    """The handles of the terminals that run at `worktree` (`connected`), by the path in the worktree id Orca
+    opened each under (`<repo id>::<path>`): once git no longer lists the tree, Orca leaves `worktreePath`
+    blank (orca-ide 1.4.322's source)."""
+    return [
+        Written(orca.get(each, "handle", str, "terminal list"))
+        for each in _listed(environ)
+        if orca.get(each, "connected", bool, "terminal list")
+        and samefile.same(orca.get(each, "worktreeId", str, "terminal list").partition("::")[2], worktree)
+    ]
+
+
+def _listed(environ: Mapping[str, str]) -> list[dict]:
+    """Every terminal of `terminal list` (recorded: `terminal-list.json`); `orca.ContractError` when it lists
+    only some of them (`truncated`)."""
     listed = orca.call(environ, "terminal", "list", "--limit", str(LISTED))
     if orca.get(listed, "truncated", bool, "terminal list"):
         raise orca.ContractError(f"terminal list: Orca lists more than {LISTED} terminals, so not each one")
-    return {
-        orca.get(each, "handle", str, "terminal list")
-        for each in orca.get(listed, "terminals", list, "terminal list")
-    }
+    return orca.get(listed, "terminals", list, "terminal list")
 
 
 def terminal_prompt(

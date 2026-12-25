@@ -166,10 +166,10 @@ def label_worktree(environ: Mapping[str, str], record: dict) -> None:
 def remove_worktree(environ: Mapping[str, str], path: Path) -> None:
     """Remove the worktree from Orca and git; OrcaError with code `orca.NOT_FOUND` when Orca has no record of
     it. orca-ide 1.4.269 on waits for the removal, and for a retry of one that failed, and answers once it is
-    done, so steward never races it (#118); it answers a removal it or git refused, which it ended, as an
-    error (`orca.REFUSED`). An answer that Orca still removes the tree (`removing`), as one before 1.4.269
-    answers at once, is one steward does not read: what is left deleted meanwhile could make Orca prune the
-    repo.
+    done, so steward never races it (#118); it answers one it or git refused, or that could not delete a file,
+    as an error (`orca.REFUSED`). An answer that Orca still removes the tree (`removing`), as one before
+    1.4.269 answers at once, is one steward does not read: what is left deleted meanwhile could make Orca
+    prune the repo.
     Orca-ide 1.4.305 keeps the tree when git lists a checkout at its path once its removal ran, or it could
     not ask git (`replacementCheckoutAtPath`, exit 1, its source): OrcaError, so steward deletes none of
     it."""

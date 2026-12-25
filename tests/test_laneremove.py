@@ -234,9 +234,9 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
 
 @pytest.mark.parametrize("now", ["naming another", "a link to its own"])
 def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(either_lab, now):
-    # Git refuses to remove a tree whose `.git` points elsewhere, and Orca one whose `.git` is a link too
-    # (#841), at every retry; steward then removes the tree and its own registration, so no list of git's (nor
-    # Orca's, which reads it) shows a retired lane's tree.
+    # Git refuses to remove a tree whose `.git` points elsewhere, and Orca one whose `.git` is a link too, at
+    # every retry. Steward removes the tree and its registration itself, or has Orca do it once it put the
+    # tree's own `.git` back (#841), so no list of git's (nor Orca's, which reads it) shows a retired lane's.
     lab = either_lab
     lane = lab.worked("--kind", "author")
     worktree = worktree_of(lab, lane)

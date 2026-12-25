@@ -82,11 +82,13 @@ Each rule carries its reason and, where there is one, the owner's words.
   before you stays, its data too. A copy of a database or of customers' data goes as soon as its check is
   done. Never make another git worktree, by the command, a tool or a sub-agent's isolation: the project's
   checkout keeps it listed. To run another commit, write its files alone, no repository, from your worktree,
-  `mkdir <Scratch>/<name> && git --work-tree=<Scratch>/<name> restore -s <full SHA> :/`, set them up anew
-  (your virtualenv or packages may bring your worktree's code) and delete them after. Never delete unsaved
-  work (unpushed commits, uncommitted changes, unreported results), what is not yours, or a file git tracks
-  with `rm`; write every path out in full, never from a variable (empty, `"$dir"/*` deletes from the root) or
-  a command's output. "do not keep data for the sake of keeping data, clean up after yourself"
+  `mkdir <Scratch>/<name> &&
+  GIT_INDEX_FILE=<Scratch>/<name>.index git -c core.hooksPath=/dev/null --work-tree=<Scratch>/<name> restore --no-recurse-submodules -s <full SHA> :/`,
+  set them up anew (your virtualenv or packages may bring your worktree's code) and delete them and the
+  `.index` file after. Never delete unsaved work (unpushed commits, uncommitted changes, unreported results),
+  what is not yours, or a file git tracks with `rm`; write every path out in full, never from a variable
+  (empty, `"$dir"/*` deletes from the root) or a command's output. "do not keep data for the sake of keeping
+  data, clean up after yourself"
 - **Run only the tests of the code you changed,** naming their files; never a whole suite, a repeat loop or
   a mutation batch locally: the host runs other lanes, and CI runs everything. The project's rules name the
   runner and its limits. "why dont you just run the actual tests for the area you touch and let our test

@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import fcntl
 import itertools
@@ -132,6 +133,28 @@ def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recover
     now = [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"]
     assert now == noted + (["after"] if kind == "data" else [])
     assert other.read_bytes() == held
+
+
+@pytest.mark.parametrize(("call", "held"), [("open", "old"), ("replace", "new")])
+def test_an_interrupt_right_after_a_step_of_a_replace_reaches_the_caller_and_leaves_no_staging_file(
+    tmp_path, monkeypatch, call, held
+):
+    # Main's clean-up failed on a staging file already renamed, so a caller that suppresses OSError lost the
+    # Ctrl-C, and one right after the open left the staging file behind (#848).
+    path, step = tmp_path / "local" / "kept.json", getattr(os, call)
+    path.parent.mkdir()
+    path.write_text("old")
+
+    def interrupted(name, *args, **options):
+        done = step(name, *args, **options)
+        if str(name).startswith(f".{path.name}."):
+            raise KeyboardInterrupt
+        return done
+
+    monkeypatch.setattr(os, call, interrupted)
+    with pytest.raises(KeyboardInterrupt), contextlib.suppress(OSError):
+        safefiles.replace(path, "new", top=path.parent)
+    assert {file.name: file.read_text() for file in path.parent.iterdir()} == {path.name: held}
 
 
 @pytest.mark.parametrize("planted", ["fifo", "link"])

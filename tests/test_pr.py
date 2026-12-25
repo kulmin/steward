@@ -8,7 +8,7 @@ import prfixtures
 import pytest
 from helpers import steward
 from lanefixtures import git
-from prfixtures import BODY, NO_VERDICT, commit, ready, review, threads
+from prfixtures import BODY, NO_VERDICT, PASSED, check, commit, pull, ready, review, threads
 from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import pr
@@ -19,7 +19,7 @@ lab = prfixtures.lab
 
 READY = {
     "as served": lambda lab: None,
-    "CI by statuses alone": lambda lab: lab.served.update({"check-runs": [{"check_runs": []}]}),
+    "CI by statuses alone": lambda lab: lab.served.update(pulls=[pull(lab.head, PASSED[1])]),
 }
 
 
@@ -83,17 +83,15 @@ BLOCKERS = {
         NO_VERDICT,
     ),
     "red CI": (
-        lambda lab: lab.served["check-runs"].append(
-            {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "failure"}]}
-        ),
+        lambda lab: lab.served.update(pulls=[pull(lab.head, *PASSED, check("lint", "failure"))]),
         "CI has not passed on the head. The checks: lint (failure)",
     ),
     "a pending status": (
-        lambda lab: lab.served["statuses"].append([{"context": "preview", "state": "pending"}]),
+        lambda lab: lab.served.update(pulls=[pull(lab.head, *PASSED, check("preview", "pending", app=None))]),
         "CI has not passed on the head. The checks: preview (pending)",
     ),
     "no CI": (
-        lambda lab: lab.served.update({"check-runs": [{"check_runs": []}], "statuses": [[]]}),
+        lambda lab: lab.served.update(pulls=[pull(lab.head)]),
         "no CI check has run on the head",
     ),
     "a shared path": (
@@ -183,8 +181,7 @@ def test_a_gh_read_that_fails_refuses_and_prints_no_ready(lab):
 def test_pr_text_adds_no_line_and_a_secret_in_it_is_withheld(lab):
     # A check's name comes from the workflow file on the PR's head, which the PR's author writes.
     forged = f"READY: PR #7 at {lab.head}, its base at x. The base: main"
-    failing = {"name": f"lint\n{forged}", "status": "completed", "conclusion": "failure"}
-    lab.served["check-runs"].append({"check_runs": [failing]})
+    lab.served["pulls"] = [pull(lab.head, *PASSED, check(f"lint\n{forged}", "failure"))]
     lab.served["view"]["body"] = f"{BODY}\nGenerated with {GITHUB_TOKEN}\n"
     result = ready(lab)
     blocked = f"BLOCKED: PR #7 at {lab.head}: "

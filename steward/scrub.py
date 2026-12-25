@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import json
 import re
 from collections.abc import Callable
 
@@ -65,6 +67,9 @@ CONTROL = re.compile(
     + rb"|%s[0-?]*[ -/]*[@-~]|%s[ -/]*[0-~])" % (_CSI, _ESC)
 )
 
+# A JSON escape, whose last letter or digit right before a token hides it from the patterns' left guard
+ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
+
 
 def replaced(pattern: re.Pattern[bytes], data: bytes, piece: Callable[[re.Match[bytes]], bytes]) -> bytearray:
     """`pattern.sub(piece, data)`, built in one buffer rather than from a list of every piece, so the text's
@@ -77,6 +82,20 @@ def replaced(pattern: re.Pattern[bytes], data: bytes, piece: Callable[[re.Match[
         start = end
     text += view[start:]
     return text
+
+
+def exposed(data: bytes) -> bytes | bytearray:
+    """`data`, which may be JSON, as a check for secrets is to read it: with each JSON escape as the character
+    it stands for when that shows a secret, such as a token right after a `\\n` (#861), else as it is."""
+    read = replaced(ESCAPE, data, lambda escape: _character(escape[0]))
+    return read if found(read) else data
+
+
+@functools.lru_cache(maxsize=1024)  # a text repeats a few escapes, and each parse costs more than the rest
+def _character(escape: bytes) -> bytes:
+    """The character a JSON escape stands for. A lone surrogate's stands for no UTF-8 character, so its bytes
+    stay its own."""
+    return json.loads(b'"%s"' % escape).encode(errors="surrogatepass")
 
 
 def _shown(control: re.Match[bytes]) -> bytes:

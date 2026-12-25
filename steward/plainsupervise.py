@@ -18,6 +18,7 @@ from steward import blobs, children, lanelock, lanerecord, lanes, log, plainargv
 from steward.dispatch import TMP_NAMES
 from steward.lanes import Lane
 from steward.refusals import Written
+from steward.scrub import exposed
 
 
 def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> int:
@@ -203,7 +204,7 @@ def _run(
                 lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
     code = child.wait()  # only a failure records the line, so only a failure scans it
-    return code, (log.fitted(Written(last.decode(errors="replace").strip())),) if code else ()
+    return code, (log.fitted(Written(exposed(last).decode(errors="replace").strip())),) if code else ()
 
 
 def _lines(child: subprocess.Popen) -> Iterator[bytes]:

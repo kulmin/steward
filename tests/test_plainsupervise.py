@@ -57,11 +57,14 @@ def test_a_reply_written_while_the_agent_is_still_exiting_is_delivered_by_its_su
     assert "while exiting" in lab.call(2)["stdin"]
 
 
-def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab):
+@pytest.mark.parametrize("before", [" ", "\\n"], ids=["text", "JSON"])
+def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab, before):
     # The error's cut keeps the line's first `head` bytes, which end in the token's first 19 characters, a
-    # prefix too short for its pattern, and its last: the line is withheld by the whole.
+    # prefix too short for its pattern, and its last: the line is withheld by the whole. So is one with the
+    # token right after an escaped line break, as an agent that prints JSON writes it (#861).
     head = (log.ERROR_BYTES - len(log.CUT.encode())) // 2
-    lab.set_behaviour(f"printf '%0{head - 20}d {GITHUB_TOKEN} %0{log.ERROR_BYTES}d\\n' 0 0; exit 1")
+    said = f"{0:0{head - 19 - len(before)}}{before}{GITHUB_TOKEN} {0:0{log.ERROR_BYTES}}"
+    lab.set_behaviour(f"printf '%s\\n' '{said}'; exit 1")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")

@@ -28,7 +28,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import IO, NamedTuple
 
-from steward import cache, children, config, events, log, renewal, watch
+from steward import cache, children, config, events, log, renewal, scrub, watch
 from steward.refusals import Refusal, Written
 
 SUMMARY_BYTES = 4096  # of a run's output its reader keeps, for its first line; it drops the rest
@@ -73,7 +73,7 @@ class _Reader(threading.Thread):
         lines = self.kept.decode(errors="replace").splitlines(keepends=True)
         if self.more and lines and lines[-1].splitlines() == lines[-1:]:
             del lines[-1]  # the line the bound cut: no line break ends it
-        text = "".join(lines)
+        text = scrub.exposed("".join(lines).encode()).decode(errors="replace")
         line = next(filter(None, map(str.strip, lines)), "")
         return text if log.unrecordable(text) else line
 

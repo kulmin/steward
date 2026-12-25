@@ -4,7 +4,6 @@ that holds a secret-shaped string, and each file `secret get --to-file` left (`s
 from __future__ import annotations
 
 import contextlib
-import functools
 import hashlib
 import json
 import os
@@ -26,8 +25,6 @@ SCAN = {"path": Path, "size": int, "mtime": NUMBER, "inode": NUMBER, "scrub": st
 # Seconds of a scan after which it keeps what it has found so far, so one that is cut off, by a signal or its
 # caller's time limit, loses no more than that and the file it was reading (#839)
 KEEP_EVERY = 2
-# A JSON escape, which a day file, a lane's log or a moved field's blob may hold for a character
-ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 
 
 def secret_tool(config: Config) -> tuple[str, ...]:
@@ -90,7 +87,7 @@ def scan(root: Path) -> list[tuple[str, ...]]:
         for blob in _entries(fan_out, found)
     ]
     printed = [tee for tee in _entries(dispatch.worktrees_dir(root), found) if tee.name.endswith(".log")]
-    views = [*scrub.PATTERNS, ("", scrub.CONTROL), ("", ESCAPE)]
+    views = [*scrub.PATTERNS, ("", scrub.CONTROL), ("", scrub.ESCAPE)]
     patterns = [(name, each.pattern, each.flags) for name, each in views]
     version = hashlib.sha256(repr(patterns).encode()).hexdigest()
     made, agents = "which no write of steward's makes", "which its lane's agent printed"
@@ -138,17 +135,9 @@ def _scanned(content: bytes, decoded: bool | None) -> str | None:
     (`decoded` None) is JSON text when its first byte past JSON whitespace opens an array or an object, as a
     moved field's that is no text does: every blob that parses as one, and a text that only starts like one,
     told without building a parse."""
-    views = [content]
     if decoded or (decoded is None and re.match(rb"[ \t\n\r]*+[{[]", content)):
-        views.append(scrub.replaced(ESCAPE, content, lambda each: _unescaped(each[0])))
-    return next(filter(None, map(scrub.found, views)), None)
-
-
-@functools.lru_cache(maxsize=1024)  # a text repeats a few escapes, and each parse costs more than the rest
-def _unescaped(escape: bytes) -> bytes:
-    """The character a JSON escape stands for. A lone surrogate's stands for no UTF-8 character, so its bytes
-    stay its own."""
-    return json.loads(b'"%s"' % escape).encode(errors="surrogatepass")
+        content = scrub.exposed(content)
+    return scrub.found(content)
 
 
 def _entries(directory: Path, unread: list[tuple[str, ...]], *, dirs: bool = False) -> list[Path]:

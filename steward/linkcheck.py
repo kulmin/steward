@@ -246,7 +246,7 @@ def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | Non
         paths = dispatch.resolved(launch)
         if link := linked(paths):
             return (f"{link} is a link{FOUND}",)
-        now = os.path.realpath(launch["worktree"])  # where a lane's link leads
+        now = samefile.real(launch["worktree"])  # where a lane's link leads
         if not samefile.same(now, paths[0]):
             astray = f"{launch['worktree']} leads elsewhere than to {paths[0]}, as at its start"
             return Marked((astray,)).marked("It leads to", Written(now))
@@ -272,8 +272,10 @@ def linked(paths: Sequence[Path | str]) -> str | None:
 
 
 def downto(path: str) -> list[str]:
-    """Each directory on the way to `path`, from the one below / down, then `path` itself."""
-    return [up for up in itertools.accumulate(path.split("/"), "{}/{}".format) if up]
+    """Each directory on the way to `path`, from the one below / down, then `path` itself; of one
+    longer than the system opens, which names nothing, only as far as it opens one (#853)."""
+    names = path[: samefile.PATH_MAX].split("/")
+    return [up for up in itertools.accumulate(names, "{}/{}".format) if up]
 
 
 def walked(

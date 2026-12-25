@@ -1,12 +1,17 @@
 """Which file a path names, never by its text: its real path past any chain of links (`real`), its
 identity (`identity`), and by that whether two paths name one file (`same`) or one lies below another
-(`within`)."""
+(`within`). A path any file names may be of any length, so each costs memory by its length alone and time by
+no more of it than the system opens (#853)."""
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 from pathlib import Path
+
+# The longest path the system opens by name, in bytes with the NUL that ends it: Linux's 4,096, macOS's 1,024
+PATH_MAX = os.pathconf("/", "PC_PATH_MAX")
 
 
 def real(path: Path | str) -> str:
@@ -17,15 +22,17 @@ def real(path: Path | str) -> str:
     never the chain's own directory. Under a cwd with no name, as a removed one, `path` as it is (#247): an
     absolute one needs no cwd, as `realpath` reads none for it, and a relative one still runs through the
     chain, so it names nothing for the same reason. The removed directory is not that reason: a `..` from
-    it still reaches its old parent. For every path a record, the environment or a flag names, none of which
-    holds a NUL; a symlink loop resolves, as `realpath` resolves it."""
+    it still reaches its old parent. So does a path longer than the system opens (`_too_long`) come back,
+    which `realpath` walks in time that grows with the square of its length (#853). For every path a record,
+    the environment or a flag names, none of which holds a NUL; a symlink loop resolves, as `realpath`
+    resolves it."""
+    with contextlib.suppress(RecursionError):
+        if not _too_long(path):
+            return os.path.realpath(path)
     try:
-        return os.path.realpath(path)
-    except RecursionError:
-        try:
-            return os.path.join(os.getcwd(), path)
-        except OSError:
-            return os.fspath(path)
+        return os.path.join(os.getcwd(), path)
+    except OSError:
+        return os.fspath(path)
 
 
 def same(one: Path | str, other: Path | str) -> bool:
@@ -38,8 +45,8 @@ def same(one: Path | str, other: Path | str) -> bool:
 
 def within(path: Path | str, top: Path | str) -> bool:
     """Whether `path` is `top` or below it, by identity (`same`), past every link on the way to `path`."""
-    at, key = Path(real(path)), identity(top)
-    return any(identity(up) == key for up in (at, *at.parents))
+    (found, parts), (key, below) = _walked(path), identity(top)
+    return any(at == key and parts[depth : depth + len(below)] == below for at, depth in found)
 
 
 def identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
@@ -47,17 +54,39 @@ def identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     stat, and the names below it, as text: a path compared before it is made or after it is gone is the same
     as another only where the names that do not exist yet, or no longer do, are the same text below one
     directory. So it never equals a path that exists, and an unreadable one compares no looser than its
-    text did. A path that resolves now is its file's own, as the kernel follows its links at this call, with
+    text did. One longer than the system opens (`_too_long`) is below no directory: only its own text equals
+    it. A path that resolves now is its file's own, as the kernel follows its links at this call, with
     no names below: what its real path's stat gives, without the walk of every name `realpath` makes in
     Python, which every `safefiles.planted` check runs (#416)."""
     with contextlib.suppress(OSError):
         stat = os.stat(path)
         return (stat.st_dev, stat.st_ino), ()
-    at = Path(real(path))
-    for up in (at, *at.parents):
+    found, parts = _walked(path)
+    key, depth = found[-1]
+    return key, parts[depth:]
+
+
+def _walked(path: Path | str) -> tuple[list[tuple[tuple[int, int], int]], tuple[str, ...]]:
+    """The device and inode of each directory on the way to `path`'s real path, and of that itself, which
+    steward can stat, from / down, each with how many of the path's parts lead to it, after a (0, 0) that no
+    file has; and those parts. In one walk, which ends where the system takes no longer path, as a short
+    path's links may lead to a real one of any length."""
+    if _too_long(path):
+        return [((0, 0), 0)], (os.fspath(path),)
+    parts = Path(real(path)).parts
+    found, up = [((0, 0), 0)], ""
+    for depth, part in enumerate(parts, 1):
+        up = os.path.join(up, part)
         try:
             stat = os.stat(up)
-        except OSError:
-            continue
-        return (stat.st_dev, stat.st_ino), at.parts[len(up.parts) :]
-    return (0, 0), at.parts
+        except OSError as error:
+            if error.errno == errno.ENAMETOOLONG:
+                break
+        else:
+            found.append(((stat.st_dev, stat.st_ino), depth))
+    return found, parts
+
+
+def _too_long(path: Path | str) -> bool:
+    """Whether `path`, as given, is longer than the system opens by name (`PATH_MAX`), so it names nothing."""
+    return len(os.fsencode(path)) >= PATH_MAX

@@ -2626,16 +2626,15 @@ and never repeats an unchanged state:
   one more request for all heads together (one per 100 such suites, and one per 100 check runs of a suite with
   more than 100), and not again once the suite completed, until it changes; when that read fails, no PR that
   needs it is judged that tick (#868). Of each PR the request holds the first 100 checks, the last 50 check
-  suites and the last 50 reviews; a PR with more of one has all of that one read apart, 100 at a time. So one
-  request takes 24 watched repos: GitHub refuses one for more than 500,000 nodes, and a repo is 20,400. Each
-  costs 5 points of the 5,000 an hour GitHub gives, so at 60 s they last for 16 repos. A rate-limited answer
-  (gh's words `rate limit`, for the primary and the secondary limit), to the poll, to that read or to the read
-  of a PR's checks or reviews past the first page, backs it off, twice as long each time in a row from twice
-  the interval, up to an hour, said in one line on stderr, and the tick reads no more; the first tick with no
-  such answer ends the run. A part of an answer GitHub gives an error for instead (a PR, a repo) is skipped
-  and the error said once on stderr, while every other PR and repo is written as ever; a PR asked for by
-  number that GitHub does not find is written `CLOSED` and asked for no more. A PR number past GraphQL's
-  32-bit `Int` is never asked.
+  suites and the last 50 reviews; a PR with more of one has all of that one read apart, 100 at a time.
+  GitHub's 500,000 nodes a request and 5,000 points an hour bound the poll; each watched repo and each known
+  open PR adds to both. A rate-limited answer (gh's words `rate limit`, for the primary and the secondary
+  limit), to the poll, to that read or to the read of a PR's checks or reviews past the first page, backs it
+  off, twice as long each time in a row from twice the interval, up to an hour, said in one line on stderr,
+  and the tick reads no more; the first tick with no such answer ends the run. A part of an answer GitHub
+  gives an error for instead (a PR, a repo) is skipped and the error said once on stderr, while every other PR
+  and repo is written as ever; a PR asked for by number that GitHub does not find is written `CLOSED` and
+  asked for no more. A PR number past GraphQL's 32-bit `Int` is never asked.
 - It prints `HEAD <repo>#<N> <sha>` for a PR seen open the first time, again, or at a new head; `REVIEW`
   for each review submitted on the head, with its state, author and first line; `CI` when CI on the head
   changes from pending to passed or failed, or back; `MERGED` and `CLOSED`. Each is an event of

@@ -22,9 +22,9 @@ from steward.orcabackend import OrcaBackend
 # The fixtures of the Orca lane tests
 lab = orcafixtures.lab
 
-# KiB of address space for a retire: twice what one needs, too little to read LARGE bytes and copy them
+# KiB of address space for a retire: twice what one needs, too little to read a file of LARGE bytes
 MEMORY = 400_000
-LARGE = 60 * 2**20
+LARGE = 2**30
 
 
 @pytest.mark.parametrize("removal", ["refused start", "retire"])
@@ -274,11 +274,13 @@ def test_a_tree_whose_git_link_was_changed_leaves_orca_with_every_terminal_there
     other = lab.tmp / "other"
     shutil.copytree(gitdir, other)
     held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
-    link.unlink()
-    if now == "a link to its own":
+    if now == "a very large file":
+        os.truncate(link, LARGE)  # git's own line, then a hole
+    elif now == "a link to its own":
+        link.unlink()
         link.symlink_to(gitdir)
     else:
-        named = {"naming another": other, "a very long path": "a/" * 50_000, "a very large file": "a" * LARGE}
+        named = {"naming another": other, "a very long path": "a/" * 50_000}
         link.write_text(f"gitdir: {named[now]}\n")
 
     limited = ["sh", "-c", f'ulimit -v {MEMORY}; exec "$0" "$@"', CHECKOUT / "bin" / "steward"]

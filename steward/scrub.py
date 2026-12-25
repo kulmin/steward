@@ -84,10 +84,11 @@ def replaced(pattern: re.Pattern[bytes], data: bytes, piece: Callable[[re.Match[
     return text
 
 
-def unescaped(data: bytes) -> bytearray:
-    """`data` with each JSON escape read as the character it stands for, whether or not it parses as JSON: the
-    one reading of them, for doctor's scan and for what steward records of an outside text."""
-    return replaced(ESCAPE, data, lambda escape: _character(escape[0]))
+def exposed(data: bytes) -> bytes | bytearray:
+    """`data`, which may be JSON, as a check for secrets is to read it: with each JSON escape as the character
+    it stands for when that shows a secret, such as a token right after a `\\n` (#861), else as it is."""
+    read = replaced(ESCAPE, data, lambda escape: _character(escape[0]))
+    return read if found(read) else data
 
 
 @functools.lru_cache(maxsize=1024)  # a text repeats a few escapes, and each parse costs more than the rest

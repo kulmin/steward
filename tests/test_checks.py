@@ -220,7 +220,7 @@ def test_a_check_is_judged_by_its_own_exit_while_the_runner_waits_on_the_cache(p
 
 def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_is_unable_to_check(project):
     token = "ghp_" + "a1B2" * 9
-    write_script(project / "leak.sh", f"echo 'login failed for {token}'; exit 1")
+    write_script(project / "leak.sh", f"printf '%s' 'login failed:\\n{token}'; exit 1")
     write_script(project / "long.sh", "printf '%03000d\\n' 0; exit 1")
     write_script(project / "cut.sh", f"printf '%04061d {token}\\n' 0; exit 1")  # the 4 KB bound cuts it
     declare(project, ("leak", "g", "leak.sh", 60, 5), ("long", "g", "long.sh", 60, 5))

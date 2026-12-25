@@ -1343,10 +1343,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and its git directory, and `--agent-stopped` where Orca kept the agent's terminal. Only a secret in steward's
   own text, which holds no byte a lane wrote, gets a fixed reason that holds none of it and names no remedy,
   since no remedy fits every caller. The scrub reads the bytes before they are escaped, as an escape's last digit
-  would hide a secret right after it, the text as a terminal prints it, its lines joined, which can
-  complete a key header, and the text with its JSON escapes read, as doctor reads a lane's log (§6.5), since
-  what an agent or a tool printed may be JSON, where the `n` of a `\n` hides a secret right after it (#861).
-  The same rule holds every refusal `lane start` records, before its launch record
+  would hide a secret right after it, and the text as a terminal prints it, its lines joined, which can
+  complete a key header. The same rule holds every refusal `lane start` records, before its launch record
   and after it (git's stderr, tmux's, a source repository's paths), and every refusal a lane command, a watcher
   or `inbox` prints or records (NOPULL), whatever it names: each keeps its own reason and remedy, only the
   untrusted parts withheld. A remedy is a command that runs as printed, or words: none holds a part that may

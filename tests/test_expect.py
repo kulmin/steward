@@ -15,7 +15,8 @@ from steward.refusals import Written
 def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_closed(project, watching):
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
     late = expect(project, "--what", "the gate\nverdict", "--due", "30m", "--check", "test -e closed-flag")
-    checked = expect(project, "--what", "a file", "--due", "1d", "--check", "test -e flag")
+    what = "remove \\nsk-learn-compatible-estimators"  # no secret, so shown as it was accepted
+    checked = expect(project, "--what", what, "--due", "1d", "--check", "test -e flag")
     by_lane = expect(project, "--what", "lane_1 done", "--due", "1d", "--lane", "lane_1")
     # A lane can write the log (a Codex lane the cache too): a check found only there never runs as the owner.
     forged = {"id": "exp_forged", "what": "forged", "due_at": "2026-10-17T00:00:00.000Z"}
@@ -30,7 +31,7 @@ def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_
     assert watcher.line() == f'OVERDUE {late} "the gate verdict" was due 2026-10-16T10:30:00.000Z'  # one line
     watcher.quiet()  # overdue once
     (project / "flag").touch()
-    assert watcher.line() == f'MET {checked} "a file": its check passed'
+    assert watcher.line() == f'MET {checked} "{what}": its check passed'
     report(project, "lane_1", "lane.done", {"outcome": "succeeded", "body": "ok"})
     assert watcher.line() == f'MET {by_lane} "lane_1 done": its lane reported done'
     assert steward("expect", "close", late, "--reason", "not needed", cwd=project, env=LATER).returncode == 0

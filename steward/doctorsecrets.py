@@ -135,10 +135,9 @@ def _scanned(content: bytes, decoded: bool | None) -> str | None:
     (`decoded` None) is JSON text when its first byte past JSON whitespace opens an array or an object, as a
     moved field's that is no text does: every blob that parses as one, and a text that only starts like one,
     told without building a parse."""
-    views = [content]
     if decoded or (decoded is None and re.match(rb"[ \t\n\r]*+[{[]", content)):
-        views.append(scrub.unescaped(content))
-    return next(filter(None, map(scrub.found, views)), None)
+        content = scrub.exposed(content)
+    return scrub.found(content)
 
 
 def _entries(directory: Path, unread: list[tuple[str, ...]], *, dirs: bool = False) -> list[Path]:

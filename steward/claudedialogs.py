@@ -11,7 +11,7 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import environment
+from steward import environment, safefiles
 from steward.refusals import Refusal, Refused, parts
 
 # Claude's config lock as claude 2.1.330 takes it (`trust`): proper-lockfile's default stale threshold, a
@@ -153,16 +153,8 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
         try:
             data = (written + ("\n" if text.endswith(b"\n") else "")).encode()
             mode = target.stat().st_mode & 0o7777
-            descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-            with os.fdopen(descriptor, "wb") as file:
-                os.fchmod(file.fileno(), mode)
-                file.write(data)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(staging, target)
+            safefiles.write_and_rename(data, staging, target, mode=mode)
         except OSError as error:
-            with contextlib.suppress(OSError):
-                os.unlink(staging)
             raise Refusal(why, "dialog there: writing it failed: ", *parts(error)) from None
     finally:
         with contextlib.suppress(OSError):

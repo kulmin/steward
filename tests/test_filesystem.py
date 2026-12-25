@@ -1,15 +1,17 @@
 """The deletion of a tree and its walk (`filesystem.delete`, `filesystem.directories`): nothing deleted
-through a link, a tree below a directory the user may only search, all of it however deep, past a directory
-steward cannot search, and no climb out through a directory moved meanwhile."""
+through a link or on a disk mounted in it, a tree below a directory the user may only search, all of it
+however deep, past a directory steward cannot search, and no climb out through a directory moved meanwhile."""
 
 import contextlib
 import errno
 import os
+import stat
 import subprocess
 from pathlib import Path
 
 import pytest
 from gitfixtures import HIDDEN
+from systemfixtures import disk_at
 
 from steward import filesystem, linkcheck
 
@@ -33,6 +35,31 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     tree.unlink()
     tree.write_text("a file a lane left in its place\n")
     assert filesystem.delete(tree) is None and not os.path.lexists(tree)
+
+
+@pytest.mark.parametrize("mode", [0o500, 0o000], ids=["500", "000"])
+@pytest.mark.parametrize("at", ["disk", "."], ids=["in the tree", "at the tree"])
+def test_a_trees_removal_enters_no_other_file_system_and_names_it_as_what_is_left(tmp_path, at, mode):
+    # A lane may mount a remote or another disk in its folder or tree, or over it, and the mount may outlive
+    # its agent: the removal deletes all beside it, and of the disk nothing, not even its mode (#842).
+    tree = Path(os.path.realpath(tmp_path)) / "tree"
+    disk = tree / at
+    (disk / "sub").mkdir(parents=True)
+    (disk / "sub" / "file").write_text("kept\n")
+    beside = [] if at == "." else [tree / "a", tree / "z"]
+    for each in beside:
+        each.mkdir()
+        (each / "file").write_text("x\n")
+    disk.chmod(mode)
+    try:
+        with disk_at(disk):
+            path, error = filesystem.delete(tree, restore=True)
+        assert (path, error.strerror) == (str(disk), filesystem.MOUNTED)
+        assert stat.S_IMODE(disk.stat().st_mode) == mode and not any(map(os.path.lexists, beside))
+    finally:
+        disk.chmod(0o700)
+    assert (disk / "sub" / "file").read_text() == "kept\n"
+    assert filesystem.delete(tree) is None and not os.path.lexists(tree)  # once it is unmounted
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")

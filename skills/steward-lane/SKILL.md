@@ -198,4 +198,4 @@ body.
 - Run `steward lane check` once more, so a late redirect lands before you settle.
 - When your lane has a PR, it is pushed, its head is the SHA you report, and its body states the net lines
   and new-file reasons.
-- Every process and container you started is gone, and so is what you made outside your `Scratch` folder.
+- Every process and container you started is gone, and so is what you made elsewhere.

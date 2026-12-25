@@ -1,7 +1,7 @@
 """A lane's own folder and its agent's temporary directories (`agenttmp`): inside the root, or the agent's
-default at a root too deep for them, given to every run as its record names them, a link at one refused, and
-deleted by its retire with Claude Code's own directory for the tree and the scratchpads of its sessions
-alone."""
+default at a root too deep for them, given to every run as its record names them, a link at one refused, at
+the start too, and deleted by its retire with Claude Code's own directory for the tree and the scratchpads of
+its sessions alone."""
 
 import contextlib
 import hashlib
@@ -18,7 +18,7 @@ from helpers import steward
 from lanefixtures import orca_lab, plain_lab
 from plainfixtures import at_depth, supervise
 
-from steward import agenttmp, doctor, lanerecord, laneremove, lanes, plainrelaunch
+from steward import agenttmp, cli, doctor, lanerecord, laneremove, lanes, plainrelaunch
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -75,6 +75,32 @@ def test_a_lanes_commands_put_their_temporary_files_in_its_own_folder_which_its_
                     os.chmod(path, 0o700)
     assert steward("lane", "retire", live, cwd=lab.root).returncode == 0
     assert not os.path.lexists(tmp[live])
+
+
+def test_a_start_refuses_a_link_planted_at_the_lanes_folder_and_leaves_what_it_leads_to(
+    owners_lab, monkeypatch, capsys
+):
+    # Another lane sees the new one's id in `local/worktrees/` while its tree is still being made, so it may
+    # put a link where the start then makes the lane's folder: followed, the retire would delete what it leads
+    # to as the lane's (#842).
+    lab, new_id = owners_lab, lanes.new_id
+    (outside := lab.tmp / "outside").mkdir()
+    (outside / "file").write_text("kept\n")
+    links = []
+
+    def planted(environ):
+        lane = new_id(environ)
+        links.append(lab.root / "local" / "t" / lane[-8:])
+        links[0].parent.mkdir(exist_ok=True)
+        links[0].symlink_to(outside)
+        return lane
+
+    monkeypatch.setattr(lanes, "new_id", planted)
+    monkeypatch.chdir(lab.root)
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", __file__]) == 1
+    (link,), said = links, capsys.readouterr().err
+    assert f"File exists: '{os.path.realpath(link.parent)}/{link.name}'" in said, said
+    assert link.is_symlink() and os.listdir(outside) == ["file"]
 
 
 @pytest.mark.parametrize("lab", ["past the bound"], indirect=True)

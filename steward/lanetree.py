@@ -101,13 +101,13 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     anything that was not in the two (#214). The git directory stays while git records it at another tree that
     is there, as a prune judges it, never by a path git reads from a file the lane may write; a locked tree,
     which git keeps, never comes here (`laneremove.remove`). Returns what of the two is still there, one cause
-    at a time, a link that keeps it first (`linkcheck.linked`), with the remedy that clears it; a link a
-    process the lane left swaps in meanwhile may go unnamed. Never raises."""
+    at a time, a link that keeps it first (`linkcheck.linked`), with the remedy that clears it, or why it is
+    there (`undeleted`); a link a process the lane left swaps in meanwhile may go unnamed. Never raises."""
     tree, *rest = paths = dispatch.resolved(launch)
     path, gitdir = Path(launch["worktree"]), rest[0] if rest else None
-    there, at = None, linkcheck.linked(paths)
+    there, failed, at = None, {}, linkcheck.linked(paths)
     if at is None:
-        filesystem.delete(tree)
+        failed[tree] = filesystem.delete(tree)
         link = recorded(gitdir) if gitdir else None  # this tree's, if its top could not be deleted
         # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched
         if link and os.path.exists(link) and not samefile.same(link.parent, tree):
@@ -116,21 +116,32 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
         # there, but not once a link swapped in at the tree hid its `.git` from `exists`, which reads through
         # one: the look keeps the pair on the tree's side
         if gitdir is not None and there is None and (at := linkcheck.linked(paths)) is None:
-            filesystem.delete(gitdir)
+            failed[gitdir] = filesystem.delete(gitdir)
         at = at or linkcheck.linked(paths)
     if at:
         link = f"{at} is a link{linkcheck.FOUND}"
         return [(f"the worktree {path}: ", link, "; clear that, then retire the lane")]
     deletable = "make what is left deletable"
     if os.path.lexists(tree):
-        return [left(path, gitdir, "steward could not delete all of it", remedy=deletable)]
+        cause = undeleted("steward could not delete all of it", failed[tree])
+        return [left(path, gitdir, *cause, remedy=deletable)]
     if there is not None:
         # the path read from the `gitdir` a lane writes: behind its marker, after the step (#318)
         elsewhere = Marked(("git records it at another tree that is there",))
         return [left(path, gitdir, *elsewhere.marked("The directory", Written(str(there))))]
     if gitdir is not None and os.path.lexists(gitdir):
-        return [left(path, gitdir, "its git directory could not be deleted", remedy=deletable)]
+        cause = undeleted("its git directory could not be deleted", failed[gitdir])
+        return [left(path, gitdir, *cause, remedy=deletable)]
     return []
+
+
+def undeleted(said: str, failed: tuple[str, OSError] | None) -> Marked:
+    """`said`, with why a deletion left something, by what `filesystem.delete` returned, and the first entry
+    it left, a name the lane chose, behind its marker."""
+    if failed is None:
+        return Marked((said,))
+    entry, error = failed
+    return Marked((f"{said} ({error.strerror or error})",)).marked("The first entry left", Written(entry))
 
 
 def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear that") -> tuple[str, ...]:

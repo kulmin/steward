@@ -1,7 +1,8 @@
 """Steward's looks at the filesystem, none through a link a lane may make: a look that decides only from a
 definite answer (`probe`, `unlooked`, `other`), a name as a filesystem that folds case and normalization
 opens it (`folded`, `listed`), the walk of a directory tree by a stack, however deep (`directories`,
-`walk`), what it takes on disk (`disk_use`), and the deletion of all of it (`delete`)."""
+`walk`), what it takes on disk (`disk_use`), another file system mounted in it (`mounted`), and the deletion
+of all of it but that (`delete`)."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from pathlib import Path
 from steward.refusals import Marked, Refusal, Refused, Written, restorable
 
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
+MOUNTED = "another file system is mounted there, which steward never deletes in: unmount it first"
 SIZE_UNITS = ("bytes", "KiB", "MiB", "GiB", "TiB")  # `disk_use`, each 1024 of the one before
 
 
@@ -63,7 +65,9 @@ def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:
     in at `path` between its look and its unlink, which no call of Linux's refuses, it deletes, the link
     alone, never what it leads to. It opens no directory above `path` to read (`O_PATH`, from / down), save
     on macOS, which has no `O_PATH` and opens `path`'s parent to read, by a path no link may lead along
-    (`O_NOFOLLOW_ANY`, macOS 11 or later). With `restore`, each directory in it gets the owner's bits back
+    (`O_NOFOLLOW_ANY`, macOS 11 or later). It enters no other file system than the one `path` was made on, its
+    parent's, so what is mounted at `path` or in it stays, whole, named as what is left (`MOUNTED`), and the
+    rest goes (#842). With `restore`, each directory in it gets the owner's bits back
     first (`directories`). Never raises; whatever is left, the caller names: it returns the first thing it
     could not delete, by its path, and why, a link at `path` as ELOOP, else None."""
     parent, failed = None, None
@@ -84,7 +88,10 @@ def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:
     # The first error that leaves something there, never one of a name gone meanwhile, nor a directory's
     # open that found none: the top's is the stat's below to judge, any other's the unlink's of its name
     try:
-        for named, fd, entries, error, _ in directories(path.name, dir_fd=parent, restore=restore):
+        device = os.fstat(parent).st_dev
+        for named, fd, entries, error, _ in directories(
+            path.name, dir_fd=parent, restore=restore, device=device
+        ):
             if failed is None and error and not isinstance(error, (FileNotFoundError, NotADirectoryError)):
                 failed = str(path.parent / named()), error
             for entry in entries if fd is not None else ():  # never by name from where steward runs
@@ -108,6 +115,15 @@ def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:
     finally:
         os.close(parent)
     return failed
+
+
+def mounted(top: Path) -> str | None:
+    """The first directory at or below `top` that `delete` would not enter, as another file system is mounted
+    there, or None: for a removal that is not steward's, which would delete what that holds (#842)."""
+    for named, _, _, error, _ in directories(str(top), device=os.lstat(top.parent).st_dev):
+        if error and error.errno == errno.EXDEV:
+            return named()
+    return None
 
 
 class Bounded(OSError):
@@ -216,6 +232,7 @@ def directories(
     dir_fd: int | None = None,
     *,
     restore: bool = False,
+    device: int | None = None,
 ) -> Iterator[
     tuple[
         Callable[[], str], int | None, list[os.DirEntry[str]], OSError | None, tuple[str, int | None] | None
@@ -244,9 +261,17 @@ def directories(
     first of it (where the bound was crossed) its error `Bounded`, the rest of it unwalked. With `restore`,
     each directory gets the owner's bits back before it is read: one it opens, through its descriptor; one
     the owner cannot open, by its name in the one above, once a look that follows no link finds a directory
-    there (a link a lane swaps in between the two gets the owner's bits added to what it leads to)."""
+    there (a link a lane swaps in between the two gets the owner's bits added to what it leads to). With
+    `device`, a directory on another is neither read nor changed: it comes without entries, and why
+    (EXDEV, `MOUNTED`)."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     read, bounded = 0, None
+
+    def native(st: os.stat_result) -> os.stat_result:
+        """`st`, a directory's, once it is on `device`."""
+        if device not in (None, st.st_dev):
+            raise OSError(errno.EXDEV, MOUNTED)
+        return st
 
     def opened(name: str, dir_fd: int | None, length: int) -> tuple[int | None, list]:
         """A descriptor on `name` in `dir_fd`, and its frame: its name, what it is (its device and inode, all
@@ -259,16 +284,17 @@ def directories(
             try:
                 fd = os.open(name, flags, dir_fd=dir_fd)
             except PermissionError:
-                if not restore or not stat.S_ISDIR(
-                    mode := os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
-                ):
+                if not restore:
+                    raise
+                mode = native(os.stat(name, dir_fd=dir_fd, follow_symlinks=False)).st_mode
+                if not stat.S_ISDIR(mode):
                     raise
                 os.chmod(name, stat.S_IMODE(mode) | stat.S_IRWXU, dir_fd=dir_fd)
                 fd = os.open(name, flags, dir_fd=dir_fd)
         except OSError as failed:
             return None, [name, itself, entries, failed, iter(()), length]
         try:
-            itself = (st := os.fstat(fd)).st_dev, st.st_ino
+            itself = (st := native(os.fstat(fd))).st_dev, st.st_ino
             if restore and st.st_mode & stat.S_IRWXU != stat.S_IRWXU:
                 os.fchmod(fd, stat.S_IMODE(st.st_mode) | stat.S_IRWXU)
             with os.scandir(fd) as listing:

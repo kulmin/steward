@@ -1,8 +1,8 @@
 """What a test makes of the system it runs on: an executable script (`write_script`), what its disk or
 platform lacks (`needs`, `folds`), a Mac's unix socket (`MacSocket`), a chain of links (`chained`), the host's
 memory (`set_memory`), a signal to the test's own main thread (`signal_self`), a FIFO fed after a while
-(`fed_after`), steward at the open-file limit (`limited`) or under git's heap bound (`bounded_call`), and a
-command cut off as by a crash (`cut`)."""
+(`fed_after`), another file system mounted at a directory (`disk_at`), steward at the open-file limit
+(`limited`) or under git's heap bound (`bounded_call`), and a command cut off as by a crash (`cut`)."""
 
 import contextlib
 import errno
@@ -19,6 +19,25 @@ from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, TIMEOUT
+
+
+@contextlib.contextmanager
+def disk_at(directory):
+    """Within it, this process sees another file system mounted at `directory`, as a real mount needs root: a
+    look at that directory gives another device."""
+    inode = os.stat(directory).st_ino
+
+    def seen(look):
+        def looked(*args, **kwargs):
+            st = look(*args, **kwargs)
+            return os.stat_result((*st[:2], st.st_dev + 1, *st[3:])) if st.st_ino == inode else st
+
+        return looked
+
+    with pytest.MonkeyPatch.context() as patched:
+        for name in ("stat", "fstat"):
+            patched.setattr(os, name, seen(getattr(os, name)))
+        yield
 
 
 def set_memory(available, total=65536):

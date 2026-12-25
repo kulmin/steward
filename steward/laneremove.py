@@ -20,7 +20,7 @@ from steward import (
     safefiles,
     samefile,
 )
-from steward.refusals import Marked, Refusal, Written
+from steward.refusals import Marked, Refusal
 
 
 def cleared(cause: tuple[str, ...], step: str) -> Marked:
@@ -98,8 +98,7 @@ def agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]
             failed = filesystem.delete(path, restore=True)
             if not os.path.lexists(path):
                 continue
-            why = f" ({failed[1].strerror or failed[1]})" if failed else ""
-            said = f"its agent's temporary directory {path}: steward could not delete all of it{why}; "
-            found = Marked((said, "make what is left deletable, then retire the lane"))
-            return [found.marked("The first entry left", Written(failed[0])) if failed else found]
+            said = f"its agent's temporary directory {path}: steward could not delete all of it"
+            step = "; make what is left deletable, then retire the lane"
+            return [lanetree.undeleted(said, failed).then(step)]
     return []

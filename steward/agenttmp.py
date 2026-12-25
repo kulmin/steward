@@ -66,8 +66,9 @@ def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
 def own_tmp(root: Path, lane: str) -> Path:
     """The lane's own folder, inside the root, for what it makes outside its worktree, on either backend
     (#842): `<root>/local/t/` and the lane id's last 8 characters, 40 of its random bits, so short enough at
-    most roots to be its commands' temporary directory too (`TMP_MOST`)."""
-    return safefiles.local_dir(root) / "t" / lane[-8:]
+    most roots to be its commands' temporary directory too (`TMP_MOST`). In `local/` as it resolves, the
+    owner's link there followed and no other, as a Codex home (`codexhome.codex_home`)."""
+    return Path(os.path.realpath(safefiles.local_dir(root)), "t", lane[-8:])
 
 
 def own_env(launch: Mapping) -> dict[str, str]:

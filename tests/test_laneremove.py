@@ -1,7 +1,7 @@
-"""A retire's removal of a lane's tree (`laneremove.remove`): nothing deleted through a link swapped in
-after its check, another tree and the commit only it holds left, no registration left where git records the
-tree elsewhere, a file in place of the tree or its git directory removed, and what a lane made that Python
-3.11 raises on, or a tree git keeps locked."""
+"""A retire's removal of a lane's tree (`laneremove.remove`): nothing deleted through a link swapped in after
+its check, another tree and the commit only it holds left, no registration left where git records the tree
+elsewhere, a disk mounted in what it deletes left whole and named, a file in place of the tree or its git
+directory removed, and what a lane made that Python 3.11 raises on, or a tree git keeps locked."""
 
 import contextlib
 import os
@@ -15,10 +15,11 @@ import pytest
 from gitfixtures import FOUND
 from helpers import CHECKOUT, TIMEOUT, steward
 from lanefixtures import git
+from orcafixtures import commands
 from plainfixtures import AS_STEP, worktree_of
-from systemfixtures import needs
+from systemfixtures import disk_at, needs
 
-from steward import cli, filesystem, lanerecord, linkcheck
+from steward import agenttmp, cli, filesystem, lanerecord, linkcheck
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -79,6 +80,45 @@ def test_a_removal_deletes_nothing_through_a_link_swapped_in_after_its_check(
     (refused,) = capsys.readouterr().err.splitlines()
     assert f"{at} is a link{FOUND}; clear that, then retire the lane" in refused
     assert code == 1 and lab.status(lane) == "stopped"
+
+
+def test_a_retire_deletes_nothing_on_a_disk_mounted_in_the_tree_or_the_lanes_folder_and_ends_once_it_is_gone(
+    either_lab, monkeypatch, capsys
+):
+    # A mount a lane made in its tree, where git ignores it, or in its own folder may outlive its agent. The
+    # retire deletes nothing on it, names it and what stays, and retires the lane once it is unmounted. Orca,
+    # whose git would delete what is on it, is not asked to remove the tree meanwhile (#842).
+    lab = either_lab
+    lab.ignore("cache/")
+    lane = lab.worked("--kind", "author", did="mkdir -p cache/disk && echo kept > cache/disk/file")
+    worktree, own = Path(worktree_of(lab, lane)), agenttmp.own_tmp(lab.root, lane)
+    (own / "disk").mkdir()
+    for path in (own / "disk" / "file", own / "scratch"):
+        path.write_text("kept\n")
+    monkeypatch.chdir(lab.root)
+    with disk_at(own / "disk"):
+        with disk_at(worktree / "cache" / "disk"):
+            assert cli.main(["lane", "retire", lane]) == 1
+        said = capsys.readouterr().err
+        assert f"could not remove the worktree {worktree}, " in said and filesystem.MOUNTED in said
+        assert said.endswith(f": {worktree / 'cache' / 'disk'}\n"), said
+        assert (worktree / "cache" / "disk" / "file").read_text() == "kept\n" and (own / "scratch").exists()
+        if hasattr(lab, "orca"):
+            assert "worktree rm" not in commands(lab) and (worktree / ".git").exists()
+        else:
+            assert os.listdir(worktree) == ["cache"]
+
+        assert cli.main(["lane", "retire", lane]) == 1
+        said = capsys.readouterr().err
+        assert f", its folder {own} kept (" in said and said.endswith(
+            f"its agent's temporary directory {own}: steward could not delete all of it "
+            f"({filesystem.MOUNTED}); make what is left deletable, then retire the lane. "
+            f"The first entry left: {own / 'disk'}\n"
+        ), said
+        assert not worktree.exists() and os.listdir(own) == ["disk"] and lab.status(lane) == "stopped"
+        assert (own / "disk" / "file").read_text() == "kept\n"
+    assert cli.main(["lane", "retire", lane]) == 0
+    assert lab.status(lane) == "retired" and not own.exists()
 
 
 @pytest.mark.parametrize("whose", ["another lane's", "the owner's"])
@@ -150,7 +190,10 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
     else:
         # One the removal left its HEAD and `gitdir` in steward counts as the tree's still, and git lists it
         gone, why = (
-            ("its git link gone", "its git directory could not be deleted; make what is left deletable")
+            (
+                "its git link gone",
+                "its git directory could not be deleted (Permission denied); make what is left deletable",
+            )
             if where == "undeletable"
             else (
                 "its directory gone, git still lists it",
@@ -159,7 +202,9 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         )
         gone = f"the worktree {worktree}, {gone}: "
         why += ", then retire the lane" + (
-            "\n" if where == "undeletable" else f". The directory: {elsewhere}\n"
+            f". The first entry left: {gitdir / 'refs' / 'kept' / 'empty'}\n"
+            if where == "undeletable"
+            else f". The directory: {elsewhere}\n"
         )
         assert retired.returncode == 1 and gone + why in retired.stderr and gitdir.is_dir(), retired.stderr
         assert retired.stderr.count(AS_STEP) == (where == "the owner's tree"), retired.stderr

@@ -903,10 +903,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   that was not in that tree or git directory (#214). A
   file a lane left at either path, a FIFO too, it deletes as the rest; a link it finds there it names and
   never deletes, though one swapped in between its look and its unlink it may delete, the link alone (#275).
+  Nor does any deletion through `filesystem.delete` enter another file system, one mounted at or in what it
+  deletes, as a directory's device tells: that stays whole, its mode too, the rest goes, and a retire names
+  the mount, and a later one finishes once it is unmounted (#842). A bind mount of the same disk has the same
+  device, so it is not told apart. The git of Orca's removal deletes what is on such a mount, so steward
+  looks for one first (`filesystem.mounted`) and, on finding it, asks Orca nothing and keeps the whole tree.
   It opens no directory above the two to read, so one the user may search but not read, as a shared /srv or
   a /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the parent of each
   (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
-  one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason); a
+  one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason), and
+  for one it could not delete all of, why and the first entry left; a
   link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
   plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane
@@ -917,7 +923,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   them, and names the folder and what it takes. Every lane, on either backend, Claude or Codex, gets the
   folder at its start, made anew, `<root>/local/t/<the lane id's last 8 characters>/` (`agenttmp.own_tmp`,
   #842), for all it makes outside its worktree; its brief names it (`Scratch`), and a start that cannot make
-  it refuses. It is the agent's `CLAUDE_CODE_TMPDIR` and `TMPDIR` too (`agenttmp.own_env`), so what its
+  it refuses, as where a lane put a link at that name, which it never follows. It is the agent's `CLAUDE_CODE_TMPDIR` and `TMPDIR` too (`agenttmp.own_env`), so what its
   commands write to a temporary directory lands there by itself: a plain lane's by its spawn, and an Orca
   lane's by `steward launch`, which execs its agent, as Orca's `worker-start` passes no environment. A command
   that names a path of its own, `/tmp/x` or `~/.cache`, or a tool with a cache of its own, goes there only as

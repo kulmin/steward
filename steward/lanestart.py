@@ -193,15 +193,13 @@ def start(
             # deletes (`tmp`), and where it is short enough (`tmp_own`) its commands' temporary directory
             # (`agenttmp.own_env`). An Orca lane's others are its Codex home (`OrcaTree.prepare`) or Claude
             # Code's own for the tree, a plain lane's what its first spawn finds (`plainspawn.spawn`).
-            mine = Path(os.path.realpath(agenttmp.own_tmp(root, lane)))
+            mine = agenttmp.own_tmp(root, lane)
             others = []
             if checked.backend.name == "orca":
                 others = agenttmp.agent_tmp(lanerecord.owned(root, lane), environ)
-            descriptor = safefiles.beneath(
-                safefiles.local_dir(root), agenttmp.own_tmp(root, lane).parent, make=True
-            )
+            descriptor = safefiles.beneath(mine.parents[1], mine.parent, make=True)
             try:
-                with safefiles.named(mine):
+                with safefiles.named(mine):  # a link a lane put there is refused, never followed
                     os.mkdir(mine.name, 0o700, dir_fd=descriptor)
             finally:
                 os.close(descriptor)

@@ -11,7 +11,7 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import codexhome, lanerecord, orca, orcarepos
+from steward import codexhome, filesystem, lanerecord, orca, orcarepos
 from steward.dispatch import Target, new_tree, resolved
 from steward.lanetree import add_worktree, counts_as_worktrees, left, remove_worktree
 from steward.owngit import lane_git
@@ -83,6 +83,10 @@ class OrcaTree:
         if identity is None and (identity := seen):
             lanerecord.update_record(self.root, lane, identity=identity)
         if counts_as_worktrees(gitdir):
+            # First, as Orca's removal deletes what another file system mounted in the tree holds (#842)
+            if worktree.is_dir() and (at := filesystem.mounted(tree)):
+                cause = Marked((filesystem.MOUNTED,)).marked("The mount", Written(at))
+                return [left(worktree, gitdir, *cause)]
             # A tree whose directory is gone has no index to check out, and one with no index may hold the
             # `index.lock` of a git killed in its checkout (#608): its HEAD alone leaves the branch. The
             # checkout reads HEAD's trees with no transport, which a git of steward's fetched from origin at

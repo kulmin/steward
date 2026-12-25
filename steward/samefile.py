@@ -49,6 +49,14 @@ def within(path: Path | str, top: Path | str) -> bool:
     return any(at == key and parts[depth : depth + len(below)] == below for at, depth in found)
 
 
+def cwd_within(cwd: Path | str, top: Path | str) -> bool:
+    """Whether `cwd`, a process's working directory as the system names it, is `top` or below it (`within`),
+    at any depth: one that goes down step by step gets deeper than the system opens by name (`too_long`).
+    That text is physical, with no link and no `..`, so its deepest directory the system opens holds it."""
+    name = os.fsencode(cwd)
+    return within(os.fsdecode(name[:PATH_MAX].rpartition(b"/")[0]) if too_long(name) else cwd, top)
+
+
 def identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     """The device and inode of the deepest of `path`'s real path (`real`) and its parents that steward can
     stat, and the names below it, as text: a path compared before it is made or after it is gone is the same

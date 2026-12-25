@@ -16,7 +16,7 @@ from typing import AnyStr
 
 from steward import __version__, children, environment, lanerecord, log, project, watchcmd
 from steward.commands import COMMANDS, LANE, READ, Command
-from steward.project import ProjectError, resolve, stored, working_dir
+from steward.project import ProjectError, given, resolve, working_dir
 from steward.refusals import Refused, Written, parts
 from steward.renewal import TRIED
 
@@ -170,7 +170,7 @@ def _refusal(
     except ProjectError:
         if args.command != "init":
             return None  # no project: the command says so
-        root = stored(cwd / os.path.expanduser(flag))  # `init` makes it one, unless a lane runs it (#124)
+        root = given(flag, cwd)  # `init` makes it one, unless a lane runs it (#124)
     args.project = str(root)  # resolved once: the command acts on this root
     role, lane, why = environment.role(environ, cwd, root, lanerecord.records(root))
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's

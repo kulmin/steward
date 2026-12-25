@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import subprocess
@@ -124,7 +125,7 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
     """The first source that is present decides; a present source that names no project is an error."""
     for source, value in (("--project", flag), ("STEWARD_PROJECT", environ.get("STEWARD_PROJECT"))):
         if value:
-            root = stored(cwd / os.path.expanduser(value))
+            root = given(value, cwd)
             if not (root / "project.toml").is_file():
                 raise ProjectError(f"{source} names {root}, which has no project.toml")
             return Resolution(root, source)
@@ -157,6 +158,15 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
         where = f"is a repo of {', '.join(map(str, roots))}" if roots else "is in no registered project"
         raise ProjectError(f"the origin remote's repo {slug} {where}; pass --project")
     return Resolution(stored(roots[0]), "git remote")
+
+
+def given(value: str, cwd: Path) -> Path:
+    """The path a flag or a variable names from `cwd` (`stored`). Each `..` it starts with goes up the text
+    of the cwd, which is physical, so a cwd deeper than the system opens by name leads up to its root too
+    (#853)."""
+    parts = Path(os.path.expanduser(value)).parts
+    ups = len(list(itertools.takewhile("..".__eq__, parts)))
+    return stored(Path(os.path.normpath(cwd.joinpath(*parts[:ups])), *parts[ups:]))
 
 
 def stored(path: Path) -> Path:

@@ -51,6 +51,37 @@ def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, wher
     assert noters == ([actor] if actor else []), noted.stderr
 
 
+@pytest.mark.parametrize("where", ["a lane's worktree", "local", "src"])
+def test_a_cwd_deeper_than_the_system_opens_is_still_below_its_directories(project, monkeypatch, where):
+    # A process gets there one step at a time. Its lane was then taken for root, wrote notes as root and
+    # ran its `init`, and the root's coordinator was taken for nobody (#853).
+    top = project / ("src" if where == "src" else "local/worktrees/lane_01W")
+    top.mkdir(parents=True, exist_ok=True)
+    if where == "a lane's worktree":
+        lanerecord.write_record(
+            project, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(top)}
+        )
+    up = os.path.relpath(project, top)
+    monkeypatch.chdir(top)
+    while len(os.getcwd()) <= samefile.PATH_MAX:
+        os.mkdir("d" * 200)
+        os.chdir("d" * 200)
+        up = os.path.join("..", up)
+    role, actor = {
+        "a lane's worktree": ("lane", "lane:lane_01W"),
+        "local": ("unknown", None),
+        "src": ("coordinator", "root"),
+    }[where]
+    for named in (str(project), up):
+        doctor = steward("doctor", "--json", "--project", named)
+        assert json.loads(doctor.stdout)["role"] == role, doctor.stderr
+        noted = steward("note", "who wrote this", "--project", named)
+        assert noted.returncode == (0 if actor else 1), noted.stderr
+        assert (steward("init", named).returncode == 0) is (role != "lane")
+    noters = [event["actor"] for event in log_lines(project) if event["kind"] == "note"]
+    assert noters == ([actor] * 2 if actor else [])
+
+
 @pytest.mark.parametrize("looping", ["local", "worktree", "local chain", "worktree chain"])
 def test_a_symlink_loop_or_chain_leaves_the_coordinator_its_role(project, tmp_path, looping):
     # Python 3.11's Path.resolve() raises on a loop, and its `realpath` on a chain of links past the recursion
@@ -168,6 +199,7 @@ COMPARED = """
 assert samefile.same(long, long) and not samefile.same(long, root) and samefile.real(long)
 assert samefile.within(long, "/") is (size < samefile.PATH_MAX)
 assert not samefile.within(long, root) and not samefile.within(root, long)
+assert not samefile.same(long, long + "b") and samefile.cwd_within(long, "/")
 """
 FOLLOWED = """
 for key in ("worktree", "resolved", "source"):

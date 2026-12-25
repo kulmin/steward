@@ -2,7 +2,7 @@
 that is gone (`lane.worktree`), each lane an ack left unretired (`lane.retire`), each agent's temporary
 directory a lane left (`lane.tmp`), each folder in `local/worktrees/` that no live lane holds or that a
 retired lane left outside the root (`lane.folder`), and each process that still works in one that is deleted
-(`lane.process`)."""
+or in a retired lane's own folder (`lane.process`)."""
 
 from __future__ import annotations
 
@@ -196,30 +196,35 @@ def outside_folders(launches: dict[str, dict], environ: Mapping[str, str]) -> li
 
 
 def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
-    """Each process of this user's whose working directory is a deleted folder in `local/worktrees/`, or
-    was below one (#776): the NAMED largest by memory, then how many more there are. Never by its arguments,
-    which may hold a secret, and with no step, as steward cannot tell whose it is. None in a tree that is
-    there, but a retired lane's: its folder was made again after its retire, which only Linux tells."""
+    """Each process of this user's whose working directory is, or was below, a deleted folder in
+    `local/worktrees/` (#776) or a retired lane's own folder (`agenttmp.own_tmp`), there or gone (#845): the
+    NAMED largest by memory, then how many more there are. Never by its arguments, which may hold a secret,
+    and with no step, as steward cannot tell whose it is. None in a tree that is there, but a retired lane's:
+    its folder was made again after its retire, which only Linux tells."""
     top, folders = dispatch.worktrees_dir(root), {}
+    retired = {lane for lane, launch in launches.items() if launch.get("retired")}
+    own_by_name = {own.name: own for own in (agenttmp.own_tmp(root, lane) for lane in retired)}
     try:
         for pid, cwd in process.cwds().items():
-            if _gone(cwd):
-                gone = Path(cwd.removesuffix(" (deleted)"))  # as Linux marks it
-                for folder in (gone, *gone.parents):
-                    retired = launches.get(folder.name, {}).get("retired")
-                    if samefile.same(folder.parent, top) and (retired or _gone(folder)):
-                        folders[pid] = folder
+            gone, at = _gone(cwd), Path(cwd.removesuffix(" (deleted)"))  # as Linux marks one that is gone
+            for folder in (at, *at.parents):
+                own = own_by_name.get(folder.name)
+                if (own and samefile.same(folder, own)) or (
+                    gone and samefile.same(folder.parent, top) and (folder.name in retired or _gone(folder))
+                ):
+                    folders[pid] = folder
         used = process.usage(folders)
     except OSError as error:  # `ps` or `lsof` failed, which must not end doctor's other checks
-        untold = Marked(("steward cannot tell whether a process works in a deleted lane worktree",))
+        untold = Marked(("steward cannot tell whether a process works in a finished lane's folder",))
         return [untold.marked("The system said", *refusals.parts(error))]
     largest = sorted(used.items(), key=lambda row: -row[1][1])
     found: list[tuple[str, ...]] = []
     for pid, (age, mib, program) in largest[:NAMED]:
         said = (
-            f"process {pid}, running for {age} with {mib} MiB, still works in a deleted folder of the lanes' "
-            "worktrees; steward cannot tell whose it is: it may be a finished lane's leftover, the work of a "
-            "lane that runs or whose worktree was lost, or the owner's (say, a tmux server with a session)"
+            f"process {pid}, running for {age} with {mib} MiB, still works in a lane's folder that is "
+            "deleted or whose lane is retired; steward cannot tell whose it is: it may be a finished lane's "
+            "leftover, the work of a lane that runs or whose worktree was lost, or the owner's (say, a tmux "
+            "server with a session)"
         )
         line = Marked((said,)).marked("The program", Written(program))
         found.append(line.marked("The folder", Written(str(folders[pid]))))

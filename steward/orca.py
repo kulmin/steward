@@ -53,10 +53,9 @@ UNAVAILABLE = "runtime_unavailable"
 # restart of its app (`restartwatch`: its end, its start and READY_WAIT), so a lane's report reaches the Orca
 # that runs after it, though the lane holds nothing that keeps a restart off (#631)
 GAP, RETRY = 300.0, 2.0
-# How Orca's error starts when a removal of a worktree ended without removing it all: git refused it, or Orca
-# could not delete what git left (recorded: `worktree-rm-trashed.json`). It says so too of a refusal that may
-# pass (a tree git locked meanwhile, a git that failed), with nothing removed, so it alone never says that
-# what is left is steward's to delete (`orcatree.OrcaTree.remove`, #841).
+# How Orca's error starts when git refused its removal of a worktree, or Orca could not delete what git left
+# (recorded: `worktree-rm-trashed.json`), which Orca then ran to its end; so too of a tree git locked
+# meanwhile, with nothing removed (orca-ide 1.4.322, #846)
 REFUSED = "runtime_error: Failed to force delete worktree at "
 # The Orca version steward's suite proved: the answers the fake replays are recordings of it on a scratch
 # serve (#841), and the fake models its `check --retry-request`, its re-point and its notice on an unanswered

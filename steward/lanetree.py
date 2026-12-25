@@ -1,7 +1,6 @@
 """A lane's worktree: its checkout (`add_worktree`), the git directories a commit or push in it writes
-(`git_dirs`), and its removal, which follows no link (`remove_worktree`), with what a removal took
-(`removable`, `torn`) and left (`left`, `whole`, `counts_as_worktrees`) and the words that remove that by
-hand (`removal`)."""
+(`git_dirs`), and its removal, which follows no link (`remove_worktree`), with what a removal left (`left`,
+`whole`, `counts_as_worktrees`) and the words that remove that by hand (`removal`)."""
 
 from __future__ import annotations
 
@@ -10,7 +9,7 @@ import os
 from collections.abc import Iterable
 from pathlib import Path
 
-from steward import dispatch, filesystem, gitrun, lanerecord, linkcheck, owngit, safefiles, samefile
+from steward import dispatch, filesystem, gitrun, linkcheck, owngit, safefiles, samefile
 from steward.refusals import Marked, Refusal, Refused, Written
 
 
@@ -108,7 +107,6 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     path, gitdir = Path(launch["worktree"]), rest[0] if rest else None
     there, at = None, linkcheck.linked(paths)
     if at is None:
-        filesystem.delete(tree / ".git")  # first, so one killed from here on left no whole link
         filesystem.delete(tree)
         link = recorded(gitdir) if gitdir else None  # this tree's, if its top could not be deleted
         # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched
@@ -133,30 +131,6 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     if gitdir is not None and os.path.lexists(gitdir):
         return [left(path, gitdir, "its git directory could not be deleted", remedy=deletable)]
     return []
-
-
-def removable(source: Path, launch: dict) -> list[Path]:
-    """What of the lane's tree and git directory only a removal takes, as it is there now, while steward
-    counts that directory as a worktree's: its git link, git's own files and the files git tracks. A removal
-    deletes in the order its filesystem lists, and may stop at the first it cannot delete, so any of them may
-    be the only one gone (#841)."""
-    gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-    if not counts_as_worktrees(gitdir):
-        return []
-    tree, tracked = dispatch.resolved(launch)[0], ""
-    with contextlib.suppress(Refused):  # then the others tell
-        tracked = owngit.lane_git(source, launch, "ls-files", "-z", errors="surrogateescape")
-    own = [tree / ".git", *(gitdir / name for name in ("HEAD", "gitdir", "commondir", "index"))]
-    return [path for path in (*own, *(tree / name for name in tracked.split("\0"))) if os.path.lexists(path)]
-
-
-def torn(root: Path, lane: str, before: list[Path]) -> bool:
-    """Whether a removal of the lane's tree took any of what was there `before` it (`removable`), which the
-    launch record holds from then on (`torn`): what is left may have its git link whole and lack a tracked
-    file, no change of the lane's, so no later retire checks it for work (#841)."""
-    if gone := not all(map(os.path.lexists, before)):
-        lanerecord.update_record(root, lane, torn=True)
-    return gone
 
 
 def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear that") -> tuple[str, ...]:

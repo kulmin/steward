@@ -16,7 +16,7 @@ from helpers import steward
 from lanefixtures import git
 from systemfixtures import write_script
 
-from steward import dispatch, lanerecord, laneremove, orca, orcarepos, orcaterminals, orcatree
+from steward import dispatch, lanerecord, laneremove, orca, orcarepos, orcatree
 from steward.orcabackend import OrcaBackend
 
 # The fixtures of the Orca lane tests
@@ -59,7 +59,6 @@ def test_a_link_swapped_in_while_orca_removes_the_tree_is_refused_in_words_true_
     worktree, copy = Path(launch["worktree"]), lab.tmp / "copy"
 
     def swapped(environ, path):
-        orcaterminals.close_terminal(environ, launch["terminal"])  # as Orca's removal does first
         shutil.copytree(path, copy, symlinks=True)
         shutil.rmtree(path)
         path.symlink_to(copy)
@@ -216,7 +215,6 @@ def test_a_retire_as_orca_still_removes_the_tree_ends_only_once_it_is_gone(tmp_p
 
     monkeypatch.setattr(orcatree, "remove_worktree", deleting)
     monkeypatch.setattr(orcatree, "restored", looking)
-    monkeypatch.setattr(orcaterminals, "running_at", lambda *_: [])  # Orca's removal ended them
     assert OrcaBackend(tmp_path, {}).remove("lane_x", tmp_path, launch) == []
     assert not moves and not list(tree.parent.iterdir())
 
@@ -244,9 +242,7 @@ def test_a_retire_moves_back_only_the_lanes_own_tree_from_where_orca_moved_it(tm
 
 
 @pytest.mark.parametrize("other", ["unretired", "retired"])
-def test_a_retire_leaves_a_tree_orca_moved_aside_when_another_lanes_record_names_it_too(
-    tmp_path, monkeypatch, other
-):
+def test_a_retire_leaves_a_tree_orca_moved_aside_when_another_lanes_record_names_it_too(tmp_path, other):
     # A filesystem may give a gone tree's freed inode to another lane's tree, which Orca then moves aside to
     # `.orca-trash-<uuid>`, a name of no lane: so two lanes' records name it. A retire takes it only when no
     # other unretired lane's record does, as doctor counts it its lane's; else it leaves it there and says
@@ -259,7 +255,6 @@ def test_a_retire_leaves_a_tree_orca_moved_aside_when_another_lanes_record_names
     retired = other == "retired"
     lanerecord.write_record(tmp_path, "lane_01O", {**launch, "worktree": str(theirs), "retired": retired})
     trash = theirs.rename(worktrees / ".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c")
-    monkeypatch.setattr(orcaterminals, "running_at", lambda *_: [])  # Orca's removal ended them
     left = OrcaBackend(tmp_path, {}).remove("lane_01X", tmp_path, launch)
     if other == "retired":
         assert left == [] and not trash.exists() and not tree.exists()

@@ -8,8 +8,7 @@ does when it did not kill the PTY.
 `terminal list` lists the terminal of each dispatch not closed, as many as its `--limit` (200 by default),
 `truncated` when there are more, as orca-ide 1.4.245 does: the runtime's listing answers `terminals` (a
 summary of each, as `terminal show` answers one), `hostScope`, `topologyRevisions`, `totalCount` and
-`truncated`, as orca-ide 1.4.305 and 1.4.310 still do (recorded), a terminal's `worktreePath` blank once Orca
-no longer has its worktree, as 1.4.322's source leaves it. `terminal show` shows a live terminal's last
+`truncated`, as orca-ide 1.4.305 and 1.4.310 still do (recorded). `terminal show` shows a live terminal's last
 lines as `preview`, and an `agentWait` while the last of them is Claude Code's question to proceed, as Orca
 shows one it reads from the screen, stamped with when it began.
 FAKE_ORCA_UNSENT has `worker-start` leave the task a draft in the agent's prompt, as orca-ide 1.4.269 did
@@ -153,16 +152,10 @@ def terminal_list(args):
             [*(value["terminal"] for value in data["dispatches"].values()), *data["terminals"]]
         )
         live = [(handle, held_terminal(data, handle)) for handle in handles]
-        known = data["worktrees"]
     template = fixture("terminal-list")["result"]
     row, limit = template["terminals"][0], int(args.get("limit", 200))
     rows = [
-        row
-        | {
-            "handle": handle,
-            "worktreeId": f"repo_fake::{value['worktree']}",
-            "worktreePath": value["worktree"] if value["worktree"] in known else "",
-        }
+        row | {"handle": handle, "worktreePath": value["worktree"]}
         for handle, value in live
         if not value.get("closed")
     ]

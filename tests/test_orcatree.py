@@ -16,9 +16,8 @@ from lanefixtures import git
 from orcafixtures import commands, fake_orca, raw, worker_running
 from wording import STEP
 
-from steward import cli, filesystem, lanerecord, lanewatch, orca, orcarepos, orcaterminals, orcatree
+from steward import cli, filesystem, lanerecord, lanewatch, orca, orcarepos, orcatree
 from steward.orcabackend import OrcaBackend
-from steward.refusals import Written
 
 # The fixtures of the Orca lane tests
 lab = orcafixtures.lab
@@ -281,149 +280,36 @@ def test_a_tree_whose_git_link_was_changed_leaves_orca_with_every_terminal_there
     assert held and {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
 
 
-@pytest.mark.parametrize(
-    "said",
-    [
-        "Orca cannot confirm the checkout at {}, so it left the folder in place. Inspect the folder before "
-        "removing it.",
-        "Failed to force delete worktree at {}. Worktree is locked by Git.",
-    ],
-)
-def test_a_refusal_of_orcas_that_may_pass_keeps_the_tree_until_a_later_retire(lab, monkeypatch, said):
-    # Orca could not read git's list of trees for the moment, or git locked the tree meanwhile: the words are
-    # those of a refusal that stays, but nothing was removed, so neither does steward (#841).
-    lab.set_behaviour("exec sleep 60")
-    launch = lanerecord.owned(lab.root, lane := lab.started("--kind", "author"))
-    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
-    monkeypatch.setenv("FAKE_ORCA_FAILS", f"worktree rm: {said.format(worktree)}")
-    monkeypatch.setenv("FAKE_ORCA_FAILS_CODE", "runtime_error")
-    kept = steward("lane", "retire", lane, cwd=lab.root)
-    named = f"worktree {worktree}, its git link whole: Orca's `worktree rm` failed (worktree rm); clear that"
-    assert kept.returncode == 1 and named in kept.stderr, kept.stderr
-    assert (worktree / ".git").is_file() and (gitdir / "HEAD").is_file() and lab.status(lane) == "stopped"
-
-    monkeypatch.delenv("FAKE_ORCA_FAILS")
-    retired = steward("lane", "retire", lane, cwd=lab.root)
-    assert retired.returncode == 0 and not worktree.exists(), retired.stderr
-    assert str(worktree) not in fake_orca(lab)["worktrees"]
-
-
-def test_a_removal_that_stopped_before_it_took_the_git_link_is_finished(lab, monkeypatch):
-    # Git deletes in the order its filesystem lists and stops at the first it cannot delete, so a read-only
-    # build may stop it with a tracked file gone and the git link whole. That tree would hold a change for
-    # every later retire, so steward, which sees that the removal had begun, deletes what is left (#841).
+def test_a_retire_killed_as_it_puts_the_git_link_back_leaves_the_next_its_check_for_work(lab, monkeypatch):
+    # Killed before the rename, it leaves the changed `.git` whole and its own file in the git directory:
+    # so the next retire still finds a file added since and keeps the tree, and once that is gone removes the
+    # tree, taking no file of steward's for the lane's work (#841).
     launch = lanerecord.owned(lab.root, lane := lab.worked("--kind", "author"))
-    worktree, terminal = Path(launch["worktree"]), launch["terminal"]
-    said = Written(f"{orca.REFUSED}{worktree}. error: failed to delete '{worktree}': Permission denied")
-
-    def stopped(environ, _):
-        orcaterminals.close_terminal(environ, terminal)
-        (worktree / ".steward" / "mcp.json").unlink()
-        raise orca.OrcaError("worktree rm: ", said=said, code="runtime_error")
-
-    monkeypatch.setattr(orcarepos, "remove_worktree", stopped)
-    assert OrcaBackend(lab.root, dict(os.environ)).remove(lane, lab.source, launch) == []
-    assert not worktree.exists() and not Path(launch["gitdir"]).exists()
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
-@pytest.mark.parametrize("kept", ["a terminal", "a silent Orca", "a removal Orca never answered"])
-def test_a_tree_kept_once_its_removal_had_begun_retires_later(lab, monkeypatch, capsys, kept):
-    # As above, but what is left is kept, with its git link whole and its top read-only: the tracked file the
-    # removal took is no change of the lane's, so the next retire finishes it, through Orca (#841).
-    launch = lanerecord.owned(lab.root, lane := lab.worked("--kind", "author"))
-    worktree, terminal = Path(launch["worktree"]), launch["terminal"]
-    said = Written(f"{orca.REFUSED}{worktree}. error: failed to delete '{worktree}': Permission denied")
-
-    def stopped(environ, _):
-        orcaterminals.close_terminal(environ, terminal)
-        (worktree / ".steward" / "mcp.json").unlink()
-        worktree.chmod(0o555)
-        if kept == "a terminal":
-            raw("terminal", "create", "--worktree", f"path:{worktree}", "--command", "exec sleep 60")
-        if kept == "a removal Orca never answered":
-            raise orca.Unanswered("worktree rm did not answer within 120 s")
-        raise orca.OrcaError("worktree rm: ", said=said, code="runtime_error")
-
-    monkeypatch.chdir(lab.root)
-    with monkeypatch.context() as patched:
-        if kept == "a silent Orca":
-            patched.setenv("FAKE_ORCA_FAILS", "terminal list: busy")
-        patched.setattr(orcarepos, "remove_worktree", stopped)
-        assert cli.main(["lane", "retire", lane]) == 1
-    why = {
-        "a terminal": "a terminal still runs there",
-        "a silent Orca": "cannot tell whether a terminal runs there",
-        "a removal Orca never answered": "worktree rm did not answer within 120 s",
-    }[kept]
-    refused = capsys.readouterr().err
-    assert "its git link whole: " in refused and why in refused and (worktree / ".git").is_file(), refused
-
-    worktree.chmod(0o755)
-    retired = steward("lane", "retire", lane, cwd=lab.root)
-    assert retired.returncode == 0 and not worktree.exists(), retired.stderr
-    assert str(worktree) not in fake_orca(lab)["worktrees"] and not worker_running(lab)
-
-
-@pytest.mark.parametrize("steps", [1, 2])
-def test_a_retire_killed_as_it_puts_the_git_link_back_is_finished_by_the_next(lab, monkeypatch, steps):
-    # Killed after each step that makes or deletes a file at the tree's top, it leaves nothing there that a
-    # later retire takes for the lane's work, and tells its owner to push (#841).
-    launch = lanerecord.owned(lab.root, lane := lab.worked("--kind", "author"))
-    link, done = Path(launch["worktree"]) / ".git", []
-    link.write_text("gitdir: /nowhere\n")
+    worktree, gitdir, replace = Path(launch["worktree"]), Path(launch["gitdir"]), os.replace
+    (worktree / ".git").write_text("gitdir: /nowhere\n")
+    held = set(gitdir.iterdir())
 
     class Killed(BaseException):
         """What no cleanup of steward's catches by its kind, as a kill."""
 
-    def killing(call):
-        def called(path, *args, **kwargs):
-            result = call(path, *args, **kwargs)
-            changes = not args or args[0] & os.O_CREAT  # an unlink, or an open that makes a file
-            if changes and kwargs.get("dir_fd") is not None and ".git" in os.fspath(path):
-                done.append(path)
-                if len(done) == steps:
-                    raise Killed
-            return result
-
-        return called
-
     monkeypatch.chdir(lab.root)
-    with monkeypatch.context() as patched:
-        for name in ("open", "unlink"):
-            patched.setattr(os, name, killing(getattr(os, name)))
-        with pytest.raises(Killed):
-            cli.main(["lane", "retire", lane])
-    assert len(done) == steps
+    with monkeypatch.context() as patched, pytest.raises(Killed):
 
-    retired = steward("lane", "retire", lane, cwd=lab.root)
-    assert retired.returncode == 0 and not link.parent.exists(), retired.stderr
-    assert str(link.parent) not in fake_orca(lab)["worktrees"]
+        def killed(staging, name, **directories):
+            if name != ".git":
+                return replace(staging, name, **directories)
+            patched.setattr(os, "unlink", lambda *_, **__: None)  # a killed steward deletes nothing after
+            raise Killed
 
+        patched.setattr(os, "replace", killed)
+        cli.main(["lane", "retire", lane])
+    assert (worktree / ".git").read_text() == "gitdir: /nowhere\n"
+    assert len([path for path in gitdir.iterdir() if path not in held and ".git." in path.name]) == 1
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
-def test_a_terminal_opened_in_what_a_removal_left_is_named_before_steward_deletes_there(lab, monkeypatch):
-    # A read-only build stopped the removal, which took the tree's git link, so the next retire asks Orca for
-    # no removal, which ended the terminals there before. One opened since keeps the lane, by its name, and so
-    # does an Orca that cannot say; once it is closed the retire deletes what is left (#841).
-    lab.ignore("ro/")
-    lab.set_behaviour("mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d; exec sleep 60")
-    lane = lab.started("--kind", "author")
-    worktree = Path(lanerecord.owned(lab.root, lane)["worktree"])
-    build = worktree / "ro" / "d"
-    lab.wait(lambda: build.exists() and not os.access(build, os.W_OK), what="the lane's build", lane=lane)
-    assert "make what is left deletable" in steward("lane", "retire", lane, cwd=lab.root).stderr
-    build.chmod(0o755)
-    create = ("terminal", "create", "--worktree", f"path:{worktree}", "--command", "exec sleep 60")
-    terminal = raw(*create)["terminal"]["handle"]
-
+    (added := worktree / "added.txt").write_text("mine\n")
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and (build / "f").exists() and worker_running(lab)
-    named = "its git link gone: a terminal still runs there; close it, then retire the lane. The terminal: "
-    assert kept.stderr.endswith(f"{named}{terminal}\n"), kept.stderr
-    raw("terminal", "close", "--terminal", terminal)
-    monkeypatch.setenv("FAKE_ORCA_FAILS", "terminal list: busy")
-    unsaid = steward("lane", "retire", lane, cwd=lab.root)
-    assert unsaid.returncode == 1 and "cannot tell whether a terminal runs there" in unsaid.stderr
-    monkeypatch.delenv("FAKE_ORCA_FAILS")
-    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not worktree.exists()
+    assert kept.returncode == 1 and "holds work" in kept.stderr and added.exists(), kept.stderr
+    added.unlink()
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not worktree.exists() and not gitdir.exists(), retired.stderr
+    assert str(worktree) not in fake_orca(lab)["worktrees"]

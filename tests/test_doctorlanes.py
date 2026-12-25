@@ -18,7 +18,6 @@ from steward import (
     lanelock,
     lanerecord,
     lanes,
-    orcaterminals,
     orcatree,
 )
 from steward.orcabackend import OrcaBackend
@@ -268,7 +267,6 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
         lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
     backend, remove = OrcaBackend(project, {}), orcatree.remove_worktree
-    monkeypatch.setattr(orcaterminals, "running_at", lambda *_: [])  # Orca's removal ended them
     step = (
         "lane_01B is stopped, and its worktree {0} takes {1}; run `steward lane retire lane_01B`, which "
         "removes it once its work is pushed, or says why not"

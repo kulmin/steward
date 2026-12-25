@@ -148,10 +148,7 @@ RECORD = {
     # `acked`: whether the coordinator acknowledged the lane's done (`inboxack.retire`)
     # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcastart.OrcaStart._launch`)
     # `ran`: whether a supervisor of a plain lane's ever got to run its agent (`plainsupervise._supervise`)
-    # `torn`: whether a removal took part of the tree and left the rest (`lanetree.torn`)
-    **dict.fromkeys(
-        ("launched", "retired", "exited", "tmp_own", "parking", "acked", "opened", "ran", "torn"), bool
-    ),
+    **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "acked", "opened", "ran"), bool),
     "argv": [shapes.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plainspawn._identified`); `sent`, the
     # epoch second before a new-session was sent, whether it relaunched, and the id of the lane's last event

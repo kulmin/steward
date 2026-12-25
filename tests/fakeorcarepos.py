@@ -223,7 +223,7 @@ def worktree_rm(args):
 def names(link, gitdir):
     """Whether a tree's `.git` is the file git writes there, naming the tree's git directory."""
     named = link.read_text().strip().removeprefix("gitdir: ") if link.is_file() else ""
-    return os.path.realpath(named) == os.path.realpath(gitdir)
+    return os.path.realpath(link.parent / named) == os.path.realpath(gitdir)
 
 
 def trashed(path):

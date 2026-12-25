@@ -516,8 +516,8 @@ takes descriptors.
   `orca`, the one in `$ORCA_CLI_BIN_DIR`, which Orca's terminals set there, else in `/Applications/Orca.app`,
   #610; never a bare `orca`, which may be another program, on Linux the GNOME screen reader) and
   which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite
-  proved (`orca.PROVEN`, orca-ide 1.4.322, whose answers on a scratch serve are the recorded ones, #841), else a WARN naming the
-  version to re-prove (#546); whether it is
+  proved (`orca.PROVEN`, orca-ide 1.4.322, whose answers on a scratch serve are the recorded ones, #841),
+  else a WARN naming the version to re-prove (#546); whether it is
   reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
   (`TMUX`, `STY` and `ZELLIJ` are unset; a tmux, screen or zellij server started from an Orca terminal hands its
@@ -827,18 +827,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   directory is gone, so steward never deletes while Orca's removal may still run (#118): orca-ide 1.4.269
   on answers `worktree rm` only once that removal ended, and steward deletes what is left only after Orca
   answered that it removed the tree (1.4.305 so answers one whose `.git` the lane deleted, all in it left),
-  has no record of it, or answered that it could not remove it all (`orca.REFUSED`) and steward sees that this
-  removal or an earlier one took its git link, a file of its git directory or one git tracks; and names
-  whatever neither deletion took. No refusal of Orca's alone lets steward delete: 1.4.322 gives one that may
-  pass (it could not read git's list of trees for the moment, git locked the tree meanwhile) the words of one
-  that stays, so any other keeps the tree for a later retire. A `.git` the lane redirected or made a link,
-  which 1.4.322 refuses at every retry before it ends the tree's terminals, steward first puts back as git
-  made it, so Orca ends them, removes the tree and drops its record of it. The changed one goes first and the
-  new one is made at its name, with no other file beside it, so a retire killed at any step of that leaves
-  none in the tree that the next one takes for the lane's work. Before steward deletes what is left it asks
-  Orca which terminals run there (`terminal list`), as one may be opened since: one that does, or an Orca that
-  cannot say, keeps the lane, by its name (#841). Orca-ide 1.4.305 deletes a tree whose `.git` git's removal left
-  (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
+  has no record of it, or ended a removal git refused (`Failed to force delete worktree at …`, as for a file
+  it cannot delete, Orca keeping its record of the tree), and names whatever neither deletion took. A `.git`
+  the lane redirected or made a link, which 1.4.322 refuses at every retry before it ends the tree's
+  terminals, steward first puts back as git made it, so Orca ends them, removes the tree and drops its record
+  (#841): it writes the file in the lane's git directory and renames it over the changed one, so a retire cut
+  off at any step leaves the tree its `.git`, by which the next one checks it for work. Orca-ide 1.4.305 deletes a tree
+  whose `.git` git's removal left (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
   delete, also after steward stopped waiting for it, and so while a later retire deletes. Each time
   steward's deletion finds nothing at the tree's path, steward moves a directory of Orca's names
   (`.orca-trash-<uuid>`, `<name>-orca-restored-<uuid>`) with the device and inode the start recorded for
@@ -971,17 +966,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   left; `doctor` names it (`lane.tmp`), and a retire again deletes it. A
   git directory steward counts as no worktree's is neither detached nor handed to Orca, but left to
   steward's deletion alone. A later retire does not check again what a removal of steward's left once it took
-  something of the tree: its git link, a file of its git directory or one git tracks. What is left may have
-  its git link whole and lack a tracked file, which is no change of the lane's, so the launch record holds
-  that a removal took part of it from the moment steward sees it (`torn`), whatever keeps the tree then, a
-  terminal there or a silent Orca too (#841). The same holds for whatever is at the tree's path without its
-  git link or a git directory steward counts as no worktree's. Either way the launch record must hold that
-  removal's receipt (`removing`, which only a retire whose checks found the tree clean and pushed, or a
-  refused start before any agent ran there, first writes, and a removal that took nothing and leaves the link
-  whole clears). Steward's own deletion takes the link first, so one killed part way leaves none. Anything
-  else with a git directory is checked again, launched or not, so work its owner added since is kept, and
-  whatever is at the tree's path without its link, or with none on record, is refused without that receipt,
-  since only the receipt says it holds no work.
+  the tree's git link, whatever is at the tree's path without that link or a git directory steward counts as
+  no worktree's, while the launch record holds that removal's receipt (`removing`, which only a retire whose
+  checks found the tree clean and pushed, or a refused start before any agent ran there, first writes, and a
+  removal that leaves the link whole clears). Anything else with a git directory is checked again, launched
+  or not, so work its owner added since is kept, and whatever is at the tree's path without its link, or
+  with none on record, is refused without that receipt, since only the receipt says it holds no work.
   Steward looks first, before anything is removed (`followed`): a link a lane made at or on the
   way to the tree or its git directory, or in that git directory where git can reach it, which a sandboxed
   lane writes, keeps all of both, and the refusal names it, or what keeps steward from telling, and says
@@ -1154,7 +1144,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `info/sparse-checkout` (patterns, which `sparse-checkout disable` leaves), `sharedindex.<id>` (a split
   index's shared part, under `core.splitIndex`, kept after it is rewritten until git expires it),
   `fsmonitor--daemon.ipc` (the socket of the
-  `core.fsmonitor` daemon, which outlives the lane's agent), `index`, `commondir`, `gitdir` and
+  `core.fsmonitor` daemon, which outlives the lane's agent), `..git.<hex>` (the tree's `.git` that a retire
+  wrote and was killed before it renamed it into the tree, #841), `index`, `commondir`, `gitdir` and
   `config.worktree`; and what steward refuses on apart, `locked` (a tree git keeps), a stale `index.lock`,
   which no git reads and a detach names, and all below `modules` (submodules, below). A failed `tag -a` leaves
   its message in `TAG_EDITMSG`, which counts. The tree's own refs: `HEAD`, `ORIG_HEAD`, `AUTO_MERGE` (the tree
@@ -1596,9 +1587,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   tmux session, the supervisor its exit and a Codex session, the Orca start its dispatch, task, Run and
   terminal (before `lane.dispatched`), the backend's start `launched`, a failed start its dispatch, a failed
   start and `lane retire` the head they began removing the worktree
-  at (`removing`) and whether it took part of the tree alone (`torn`), and `lane retire` that it retired. What
-  runs and where, what is stopped (the supervisor, only while its start time and command line still match),
-  which dispatch is
+  at (`removing`), and `lane retire` that it retired. What runs and where, what is
+  stopped (the supervisor, only while its start time and command line still match), which dispatch is
   messaged, judged and stopped, which worktree and repo are checked and removed, which session is resumed,
   and which lane a mailbox message or dispatch id names all come from it. The log says the same, but a lane's
   forged `lane.started`, `lane.supervisor`,
@@ -1750,7 +1740,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`orcarepos`, `orcaworkers`, `orcaterminals`, `orcamessages`); these five alone build Orca's command lines
   and read the fields of its answers. They are the only place the Orca CLI's version drift can
   break, but for a message's payload, which the inbox pull reads as Orca hands it over (`orcainbox`), and
-  Orca's error codes and the starts of some errors of its (`orca.REFUSED`), which `orca.py` names and the Orca
+  Orca's error codes and the start of one error of its (`orca.REFUSED`), which `orca.py` names and the Orca
   backend compares. They read the answers of the Orca `orca.PROVEN` names, and `orca.call` passes each
   `orchestration` call `--full`: orca-ide 1.4.256 answers a compact view otherwise, which leaves out fields
   steward reads (`worker-list`'s `dispatchStatus`, `run-current`'s `run`).
@@ -1872,7 +1862,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the worker (`worker-stop`), then releases it (`worker-release`, which closes a settled worker's still
   idle agent terminal; Orca keeps one it counts as taken over by the user, and answers `retained` for it even
   once it is closed, so the retire then asks Orca for that terminal (`terminal show`), and while it still runs
-  (Orca neither forgets its handle nor shows it with an `exitCause`), closes it itself (`terminal close`, then `terminal show` again to confirm it is gone), as the worker is stopped and only its idle agent is left there; it closes only the terminal on the lane's launch record, and only while Orca shows it at the lane's recorded worktree, and when it cannot close it, keeps everything and stops the lane, naming the terminal in one line (`lane.stopped`, exit 1, as for a dirty worktree, so `watch lanes` never takes it for dead); a failed start records its terminal with its dispatch for this, and a lane with no terminal on record (an older failed start's, or a start whose answer named none) is kept the same way until the owner closed it and says so with `--agent-stopped`; a `worker-stop`, `worker-release` or `terminal show` that fails keeps everything and stops the lane the same way, naming what Orca answered as text steward did not write, and a retire or resume again with `--agent-stopped`, once the owner stopped the agent, goes on whatever Orca answers or whichever terminal it cannot close, as on plain; a `worker-stop` Orca answers `dispatch_not_found` (Orca restarted, or forgot the dispatch), or a `worker-release` it answers `dispatch_inactive` (a stop it could not confirm, `stop_unknown`, #544), or a `worker-stop` it answers so (orca-ide 1.4.305 stops a worker once, and refuses a second stop of one it could not confirm, as every retire after one that kept the tree sends, #574), leaves no worker of it to release, but its agent's terminal may still run, so without the flag the retire or resume goes on only once Orca shows the terminal on record gone, or steward closed it and Orca then shows it gone, and a lane with no terminal on record is kept the same way until `--agent-stopped`; a retire or resume whose `worker-stop` never ran, as steward refused it (outside the coordinator's terminal, say) or the Orca CLI did not start, records nothing), keeps a dirty or unpushed worktree as on plain, and otherwise removes it through Orca; when Orca's `worktree rm` gives no answer in time, an answer steward does not read (`removing`) or any failure but Orca having no record of it or a removal that steward sees had begun, the retire stops the lane and keeps the worktree, so it is retried rather than leaving the worktree registered in Orca; once Orca answered that such a removal ended, the retire deletes what is left itself, unless a terminal still runs there, which it names (#118, #275, #841). `doctor` checks the
+  (Orca neither forgets its handle nor shows it with an `exitCause`), closes it itself (`terminal close`, then `terminal show` again to confirm it is gone), as the worker is stopped and only its idle agent is left there; it closes only the terminal on the lane's launch record, and only while Orca shows it at the lane's recorded worktree, and when it cannot close it, keeps everything and stops the lane, naming the terminal in one line (`lane.stopped`, exit 1, as for a dirty worktree, so `watch lanes` never takes it for dead); a failed start records its terminal with its dispatch for this, and a lane with no terminal on record (an older failed start's, or a start whose answer named none) is kept the same way until the owner closed it and says so with `--agent-stopped`; a `worker-stop`, `worker-release` or `terminal show` that fails keeps everything and stops the lane the same way, naming what Orca answered as text steward did not write, and a retire or resume again with `--agent-stopped`, once the owner stopped the agent, goes on whatever Orca answers or whichever terminal it cannot close, as on plain; a `worker-stop` Orca answers `dispatch_not_found` (Orca restarted, or forgot the dispatch), or a `worker-release` it answers `dispatch_inactive` (a stop it could not confirm, `stop_unknown`, #544), or a `worker-stop` it answers so (orca-ide 1.4.305 stops a worker once, and refuses a second stop of one it could not confirm, as every retire after one that kept the tree sends, #574), leaves no worker of it to release, but its agent's terminal may still run, so without the flag the retire or resume goes on only once Orca shows the terminal on record gone, or steward closed it and Orca then shows it gone, and a lane with no terminal on record is kept the same way until `--agent-stopped`; a retire or resume whose `worker-stop` never ran, as steward refused it (outside the coordinator's terminal, say) or the Orca CLI did not start, records nothing), keeps a dirty or unpushed worktree as on plain, and otherwise removes it through Orca; when Orca's `worktree rm` gives no answer in time, an answer steward does not read (`removing`) or any failure but Orca having no record of it or a removal git refused, the retire stops the lane and keeps the worktree, so it is retried rather than leaving the worktree registered in Orca; once Orca answered that it ended a removal git refused, which every retry gets alike, the retire deletes what is left itself, Orca keeping its record of the tree (#118, #275). `doctor` checks the
   installed CLI's `worker-list` (and, in an Orca terminal, `check --all`, which marks nothing read) output
   against the fields steward reads, names a missing one, and warns when a sample has no rows to check.
 - **Lane ids are steward's own on both backends.** `lane start` makes a `lane_<ulid>` before it touches a

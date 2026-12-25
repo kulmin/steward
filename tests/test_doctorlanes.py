@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import doctorfixtures
 import pytest
@@ -105,6 +106,7 @@ def test_doctor_names_what_a_retired_lane_left_outside_the_root_by_the_lane_id_i
     # #842: a finished lane's folder in ~/.cache or the temporary directory, whatever else its name holds and
     # in whatever case, with its size, in part when that takes long, and the step. Never one with the id of
     # any other lane, one a process works in, any while the processes cannot be listed, nor through a link.
+    # One it cannot look at, as a dead network mount, hides no other.
     over, stopped, unknown = (f"lane_{digit * 26}" for digit in "012")
     for lane, more in ((over, {"retired": True}), (stopped, {})):
         lanerecord.write_record(project, lane, {"backend": "orca", "kind": "author", **more})
@@ -116,6 +118,8 @@ def test_doctor_names_what_a_retired_lane_left_outside_the_root_by_the_lane_id_i
         folder.mkdir(parents=True)
         (folder / "dump").write_bytes(b"x" * 5000)
     (cache / f"{over}-link").symlink_to(cache / "go")
+    dead, scan = SimpleNamespace(name=over, is_dir=lambda **_: os.stat(tmp_path / "gone")), os.scandir
+    monkeypatch.setattr(os, "scandir", lambda at: [dead, *scan(at)] if at == str(cache) else scan(at))
 
     def warned():
         checks = doctor.diagnose(str(project), dict(os.environ), project)["checks"]
@@ -130,7 +134,8 @@ def test_doctor_names_what_a_retired_lane_left_outside_the_root_by_the_lane_id_i
                 for folder, line in zip(named, said, strict=True):
                     takes = f"{over}, retired, takes {most}{filesystem.disk_use(folder)}, "
                     assert line.startswith(f"a folder in {folder.parent} with the id of {takes}")
-                    assert "remove it: check that " in line and line.endswith(f". The folder: {folder.name}")
+                    assert re.search("remove it: check that .*, unmount whatever is mounted ", line)
+                    assert line.endswith(f". The folder: {folder.name}")
             monkeypatch.setattr(process, "resident", lambda tops: os.listdir(tmp_path / "gone"))
             assert warned() == []
         finally:
@@ -253,9 +258,10 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         f"a folder in {worktrees} that {{named}} on this host takes {{size}}; steward cannot "
         "tell whether it holds work, so remove it only once its commits and changes are known to be saved, "
         "checked from its source repository and never by git inside the folder: check that no directory "
-        "above the folder named below, from / down, is a link, then make the directories in each readable, "
-        "writable and searchable by you (u+rwx) and delete it with all it holds, a link alone, never what it "
-        "points to. The folder: {lane}"
+        "above the folder named below, from / down, is a link, unmount whatever is mounted at or in each, "
+        "or the deletion empties that too, then make the directories in each readable, writable and "
+        "searchable by you (u+rwx) and delete it with all it holds, a link alone, never what it points to. "
+        "The folder: {lane}"
     )
     ended = "running by the log, but nothing of it runs (no lock, supervisor or process)"
     nobody, twice = "no launch record names", "the launch records of lane_01V, lane_01W all name"

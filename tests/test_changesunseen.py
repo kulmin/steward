@@ -55,8 +55,9 @@ def unseen(refused, worktree):
     path, behind a fixed marker."""
     step = (
         f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what git says "
-        "(make a part it cannot read readable by you, or move what you need out of a part too deep for it "
-        "and delete that by hand), then retire or resume the lane again. Git said: "
+        "(make a part it cannot read readable by you, or move what you need out of a part too deep "
+        "for it, unmount whatever is mounted there and delete that by hand), then retire or resume the lane "
+        "again. Git said: "
     )
     assert refused.returncode == 1 and refused.stderr.count("\n") == 1, refused.stderr
     assert step in refused.stderr and refused.stderr.endswith("\n"), refused.stderr

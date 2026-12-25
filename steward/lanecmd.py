@@ -117,8 +117,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "agent steward could not stop (tmux or Orca failed, or Orca kept its terminal with none on record "
         "here) is stopped, until you stop that agent yourself and pass --agent-stopped. A lane with no "
         "launch record on this host (started elsewhere, or by an older steward) is refused: steward never "
-        "acts on a lane from its events alone. Stop its agent and remove its worktree yourself, then pass "
-        "--by-hand.",
+        "acts on a lane from its events alone. Stop its agent, unmount whatever is mounted in its worktree "
+        "and remove that yourself, then pass --by-hand.",
     )
     retire.add_argument("lane", help=LANE_HELP)
     retire.add_argument(

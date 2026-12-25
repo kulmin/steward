@@ -27,7 +27,8 @@ def removed_as_told(text: str) -> bool:
     deleted alone. Whether it deleted."""
     assert not re.search(r"\brm\b", text), text
     told = re.search(
-        "check that no directory above (.+?), from / down, is a link, then make the directories in each "
+        "check that no directory above (.+?), from / down, is a link, unmount whatever is mounted at or in "
+        "each, or the deletion empties that too, then make the directories in each "
         r"readable, writable and searchable by you \(u\+rwx\) and delete it with all it holds, a link alone, "
         "never what it points to",
         text,

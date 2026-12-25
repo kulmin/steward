@@ -125,7 +125,8 @@ def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False)
             continue
         if environ.get("CLAUDE_CONFIG_DIR") and environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
             why = "CLAUDE_CODE_PROJECT_DIR_NAME has Claude keep every tree's transcripts in one folder"
-            raise untold(why, "delete the scratchpad if it is the lane's", "The scratchpad", scratchpad)
+            step = "if the scratchpad is the lane's, unmount whatever is mounted there, then delete it"
+            raise untold(why, step, "The scratchpad", scratchpad)
         others = [at / name for at in (projects, top) for name in look(os.listdir, at) if name != slug]
         names = (session, f"{session}.jsonl")
         if all(look(os.lstat, at / name, None) is None for at in others for name in names):

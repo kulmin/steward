@@ -187,13 +187,14 @@ def outside_folders(launches: dict[str, dict], environ: Mapping[str, str]) -> li
         with contextlib.suppress(OSError):  # none there, or one this user cannot read
             for entry in os.scandir(top):
                 ids = [f"lane_{found.upper()}" for found in LANE_ID.findall(entry.name)]
-                if (
-                    ids
-                    and all(launches.get(lane, {}).get("retired") for lane in ids)
-                    and entry.is_dir(follow_symlinks=False)
-                    and entry.stat(follow_symlinks=False).st_uid == os.getuid()
-                ):
-                    folders[Path(entry.path)] = ids
+                with contextlib.suppress(OSError):  # one it cannot look at, a dead mount, say, hides no other
+                    if (
+                        ids
+                        and all(launches.get(lane, {}).get("retired") for lane in ids)
+                        and entry.is_dir(follow_symlinks=False)
+                        and entry.stat(follow_symlinks=False).st_uid == os.getuid()
+                    ):
+                        folders[Path(entry.path)] = ids
     try:
         busy = process.resident(map(str, folders)) if folders else {}
     except (OSError, refusals.Refused):  # as in `unlive_folders`, what steward cannot tell counts as live

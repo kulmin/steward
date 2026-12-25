@@ -176,7 +176,8 @@ def changed(
                 cause = (
                     f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what "
                     "git says (make a part it cannot read readable by you, or move what you need out of a "
-                    "part too deep for it and delete that by hand), then retire or resume the lane again"
+                    "part too deep for it, unmount whatever is mounted there and delete that by hand), then "
+                    "retire or resume the lane again"
                 )
                 raise Unseen(*Marked((cause,)).marked("Git said", warned.args[-1])) from None
         entries = [entry for entry in listed.split("\0") if entry]

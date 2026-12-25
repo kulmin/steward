@@ -634,9 +634,10 @@ takes descriptors.
   retire looks (#842, `doctorlanes.outside_folders`): each folder of this user's in `~/.cache`, `TMPDIR` or
   `/tmp` whose name carries, in any case, the id of a lane this host's record says is retired. Never one with
   the id of any other lane, a stopped one's too, as it may be resumed, nor one a process works in, any while
-  the processes cannot be listed, or a link. It counts what they take for 5 seconds in all, shared evenly, and
-  past that says `at least`. Doctor names no docker container or volume: the lane contract has a lane remove
-  its own, and steward deletes none, as an unused volume may hold the only copy of something.
+  the processes cannot be listed, or a link; one doctor cannot look at hides no other. It counts what they
+  take for 5 seconds in all, shared evenly, and past that says `at least`. Doctor names no docker container
+  or volume: the lane contract has a lane remove its own, and steward deletes none, as an unused volume may
+  hold the only copy of something.
 - **Left processes** (`lane.process`): the coordinator's `doctor` warns about each process of this user's whose
   working directory is a deleted folder in `local/worktrees/`, or was below one, by PID, program, age and
   memory, never its arguments: the five largest by memory, then a count of the rest (#776). None in a tree
@@ -903,8 +904,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   never deletes, though one swapped in between its look and its unlink it may delete, the link alone (#275).
   Nor does it delete anything while the system's list of mounts has one at or below it, a bind mount too, or
   cannot be read (`filesystem.mounted`, #842): before it looks at the tree or asks Orca, whose git deletes
-  what a mount holds, a retire then keeps all of the lane and names the mount, and one finishes once it is
-  gone. One made after that look is not seen. Nor is a size counted there.
+  what a mount holds, a retire then keeps all of the lane and names the mount, a network mount that died
+  too, and one finishes once it is gone. One made after that look is not seen. Nor is a size counted there.
+  A step that has a hand delete a lane's folder always says to unmount what is mounted there first
+  (`lanetree.removal`), whether steward looked or not.
   It opens no directory above the two to read, so one the user may search but not read, as a shared /srv or
   a /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the parent of each
   (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
@@ -1031,13 +1034,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
   owner moved the repository, every start and every git of steward's on its lanes refuses with the remedy in
   words: check that no lane of the repo is live and that no directory above `local/git/<repo>`, from / down,
-  is a link, then delete `local/git/<repo>` with all it holds, a link there alone, never what it leads to,
-  which the next start makes again. Only a live lane blocks that: the directory holds steward's config and
-  links alone, no lane's work, so a stopped, exited, done, failed or parked lane loses nothing by its
-  deletion, and its retire, which this refusal stops too, then counts its tree's work, or names what it
-  cannot count and keeps the tree. That steward checks these paths and then runs git, in two steps, a live
-  lane may race (#214). Neither check (`planted`, `followed`) raises, on any input and any Python: each one's
-  body is one boundary, so whatever it raises, from any helper (a NUL byte in a path, a chain of links Python
+  is a link, unmount whatever is mounted there, then delete `local/git/<repo>` with all it holds, a link there
+  alone, never what it leads to, which the next start makes again. Only a live lane blocks that: the
+  directory holds steward's config and links alone, no lane's work, so a stopped, exited, done, failed or
+  parked lane loses nothing by its deletion, and its retire, which this refusal stops too, then counts its
+  tree's work, or names what it cannot count and keeps the tree. That steward checks these paths and then runs
+  git, in two steps, a live lane may race (#214). Neither check (`planted`, `followed`) raises, on any input
+  and any Python: each one's body is one boundary, so whatever it raises, from any helper (a NUL byte in a path, a chain of links Python
   3.11's `realpath` recurses through, a launch record's short path), is that check's one line of refusal,
   naming the exception's class and message as not steward's, in the start, retire, resume and watcher alike;
   only an interrupt or an exit passes through.

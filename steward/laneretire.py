@@ -183,8 +183,8 @@ def retire(
         if not by_hand:
             raise Refused(
                 lanerecord.LEGACY.format(lane=lane)
-                + f"; stop its agent and remove its worktree yourself, then "
-                f"`steward lane retire {lane} --by-hand`"
+                + "; stop its agent, unmount whatever is mounted in its worktree and remove that yourself, "
+                f"then `steward lane retire {lane} --by-hand`"
             )
         return by_hand_alone(root, lane, environ)
     backend = laneaction.BACKENDS[launch["backend"]](root, environ)
@@ -226,7 +226,8 @@ def retire(
             and (cause := bitcheck.unreadable_store(root / "src" / launch["repo"]))
         ):
             reasons.append((f"the worktree {worktree}: ", *cause.then(", then retire the lane")))
-        present = not followed and worktree is not None and worktree.exists()
+        # `os.path`'s looks from here on: `Path`'s raise on Python 3.11 at a network mount that died (#842)
+        present = not followed and worktree is not None and os.path.exists(worktree)
         # A tree whose directory is gone took its files with it, but its git directory (recorded only once the
         # tree is), while steward counts it as a worktree's, holds its HEAD, its index and its submodules' git
         # directories, which the removal would delete. One steward counts as no worktree's, its HEAD or
@@ -235,7 +236,9 @@ def retire(
         listed = (
             not followed
             and gitdir is not None
-            and (lanetree.counts_as_worktrees(gitdir) or (gitdir.is_dir() and not launch.get("removing")))
+            and (
+                lanetree.counts_as_worktrees(gitdir) or (os.path.isdir(gitdir) and not launch.get("removing"))
+            )
         )
         if not reasons and (present or listed):
             linked = not present or lanetree.whole(worktree, gitdir)
@@ -303,9 +306,9 @@ def retire(
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = laneaction.joined(reasons)
             refusal = Kept(*reason)
-            if present and worktree.is_dir():  # never a tree that leads through a link (`followed`)
+            if present and os.path.isdir(worktree):  # never a tree that leads through a link (`followed`)
                 refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"  # slow, so first
-            if (own := agenttmp.own_tmp(root, lane)).is_dir() and not own.is_symlink():
+            if os.path.isdir(own := agenttmp.own_tmp(root, lane)) and not os.path.islink(own):
                 refusal.held += f", its folder {own} kept ({filesystem.disk_use(own)})"
             lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             raise refusal

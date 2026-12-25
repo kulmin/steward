@@ -11,7 +11,7 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import codexhome, lanerecord, orca, orcarepos, safefiles, samefile
+from steward import codexhome, lanerecord, orca, orcarepos, safefiles
 from steward.dispatch import Target, new_tree, resolved
 from steward.lanetree import add_worktree, counts_as_worktrees, left, remove_worktree
 from steward.owngit import lane_git
@@ -136,17 +136,17 @@ class OrcaTree:
 
 
 def _relink(tree: Path, gitdir: Path) -> None:
-    """Put back the `.git` git made in the lane's `tree`, the file that names its git directory, when a link
-    or another file is there, never through a link. One that is gone stays so: Orca removes such a tree. The
-    new one is written in the git directory and renamed over the other, so a retire cut off at any step leaves
-    the tree its `.git`, by which the next one checks it for work, and no file of steward's in it."""
-    link, top = tree / ".git", tree.parent
-    with contextlib.suppress(OSError, ValueError):  # a link, a FIFO, no file; a name that holds a NUL
-        prefix, _, named = os.fsdecode(safefiles.contents(link, top=top)).partition("gitdir: ")
-        if not prefix and samefile.same(tree / named.rstrip("\n"), gitdir):
+    """Put back the `.git` git made in the lane's `tree`, the one line that names its git directory, when a
+    link or a file of any other bytes is there, never through a link. One that is gone stays so: Orca removes
+    such a tree. The new one is written in the git directory and renamed over the other, so a retire cut off
+    at any step leaves the tree its `.git`, by which the next one checks it for work, and no file of steward's
+    in it."""
+    link, top, made = tree / ".git", tree.parent, os.fsencode(f"gitdir: {gitdir}\n")
+    with contextlib.suppress(OSError), safefiles.opened(link, top=top) as file:  # a link, a FIFO, no file
+        if os.read(file.fileno(), len(made) + 1) == made:  # never all of a file a lane may make any size
             return
     if os.path.lexists(link):
-        safefiles.replace(link, os.fsencode(f"gitdir: {gitdir}\n"), top=top, aside=gitdir)
+        safefiles.replace(link, made, top=top, aside=gitdir)
 
 
 def _identity(path: Path) -> str | None:

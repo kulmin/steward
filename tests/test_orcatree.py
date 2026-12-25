@@ -11,7 +11,7 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
-from helpers import steward
+from helpers import CHECKOUT, TIMEOUT, run, steward
 from lanefixtures import git
 from orcafixtures import commands, fake_orca, raw, worker_running
 from wording import STEP
@@ -21,6 +21,10 @@ from steward.orcabackend import OrcaBackend
 
 # The fixtures of the Orca lane tests
 lab = orcafixtures.lab
+
+# KiB of address space for a retire: twice what one needs, too little to read LARGE bytes and copy them
+MEMORY = 400_000
+LARGE = 60 * 2**20
 
 
 @pytest.mark.parametrize("removal", ["refused start", "retire"])
@@ -254,12 +258,14 @@ def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab):
     assert not worktree.exists() and not gitdir.exists()
 
 
-@pytest.mark.parametrize("now", ["naming another", "a link to its own"])
+@pytest.mark.parametrize(
+    "now", ["naming another", "a link to its own", "a very long path", "a very large file"]
+)
 def test_a_tree_whose_git_link_was_changed_leaves_orca_with_every_terminal_there(lab, now):
     # Orca refuses such a tree before it ends the terminals there, at every retry (`worktree-rm-refused.json`,
     # `worktree-rm-linked.json`). Steward puts the tree's own `.git` back first, so Orca removes the tree,
     # ends a terminal the owner opened there too and drops its record; what the changed `.git` led to stays
-    # (#841).
+    # (#841). Whatever a lane wrote there, the retire takes no more memory than for any other (MEMORY).
     lab.set_behaviour("exec sleep 60")
     launch = lanerecord.owned(lab.root, lane := lab.started("--kind", "author"))
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
@@ -269,12 +275,14 @@ def test_a_tree_whose_git_link_was_changed_leaves_orca_with_every_terminal_there
     shutil.copytree(gitdir, other)
     held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
     link.unlink()
-    if now == "naming another":
-        link.write_text(f"gitdir: {other}\n")
-    else:
+    if now == "a link to its own":
         link.symlink_to(gitdir)
+    else:
+        named = {"naming another": other, "a very long path": "a/" * 50_000, "a very large file": "a" * LARGE}
+        link.write_text(f"gitdir: {named[now]}\n")
 
-    retired = steward("lane", "retire", lane, cwd=lab.root)
+    limited = ["sh", "-c", f'ulimit -v {MEMORY}; exec "$0" "$@"', CHECKOUT / "bin" / "steward"]
+    retired = run([*limited, "lane", "retire", lane], lab.root, os.environ, None, True, TIMEOUT, execed=True)
     assert retired.returncode == 0 and not worktree.exists() and not gitdir.exists(), retired.stderr
     assert not worker_running(lab) and str(worktree) not in fake_orca(lab)["worktrees"]
     assert held and {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held

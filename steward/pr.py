@@ -320,7 +320,7 @@ def merge(root: Path, repo: config.Repo, number: int, record: str) -> list[tuple
 
 def _checks(slug: str, head: str) -> list[dict]:
     """CI on `head` as GitHub's REST API reports it, check runs and commit statuses, each as {name, source,
-    state, started, at}, as `githubwatch._transitions` makes them of the watcher's GraphQL; a check run's
+    app, state, started, at}, as `githubwatch._transitions` makes them of the watcher's GraphQL; a check run's
     workflow and event are its check suite's workflow run's. The combined /status reads "pending" when there
     is no status, so the list itself is read: of each context, the latest status, which GitHub lists first."""
     runs = github.pages(
@@ -340,6 +340,7 @@ def _checks(slug: str, head: str) -> list[dict]:
             "source": ci.source(
                 (run.get("app") or {}).get("id"), workflows.get((run.get("check_suite") or {}).get("id"))
             ),
+            "app": (run.get("app") or {}).get("slug"),
             "state": run["conclusion"] or run["status"],
             "started": run.get("started_at"),
             "at": run.get("completed_at"),
@@ -353,7 +354,8 @@ def _checks(slug: str, head: str) -> list[dict]:
     ):
         context, at = status["context"], status.get("created_at")
         statuses.setdefault(
-            context, {"name": context, "source": None, "state": status["state"], "started": at, "at": at}
+            context,
+            {"name": context, "source": None, "app": None, "state": status["state"], "started": at, "at": at},
         )
     return checks + list(statuses.values())
 

@@ -1,41 +1,61 @@
 {
-  "id": "966d2eda-084e-4ea4-b3b1-5d3041e007fa",
+  "id": "17efdee2-86af-435c-a79b-c1a9d2acf608",
   "ok": true,
   "result": {
     "terminals": [
       {
-        "handle": "term_e73c18ce-dad4-4500-ac56-bdca100a69cc",
-        "ptyId": "415f7251-d238-455e-a655-43a009d07243::/Projects/project@@baadbdd4",
-        "incarnationId": "5f66115f-2c95-4db9-b0e0-1a1fa94c1799",
+        "handle": "term_6ee0fe89-1ced-44c3-a14d-d3e458aac674",
+        "ptyId": "ac64e4c0-a5e6-4979-84d1-6308590e5b03::/Projects/project@@6f3b841f",
+        "incarnationId": "05751bd5-1313-4091-9a04-17c97fdfbd00",
         "orphaned": false,
-        "worktreeId": "415f7251-d238-455e-a655-43a009d07243::/Projects/project",
+        "worktreeId": "ac64e4c0-a5e6-4979-84d1-6308590e5b03::/Projects/project",
         "worktreePath": "/Projects/project",
         "branch": "refs/heads/main",
-        "tabId": "fe7b8e0e-fc63-4f6e-9635-bbd3391b9647",
-        "leafId": "5ddbe6a5-4180-4b5b-a266-1d88638e4355",
+        "tabId": "25556fa0-8ca8-48a0-abf5-0d9a4f7aab24",
+        "leafId": "5910ff77-fe22-4ceb-a980-a8b176a59111",
         "title": "root",
         "connected": true,
         "writable": true,
-        "lastOutputAt": 1797317728798,
-        "preview": "user@host:/Projects/project$ exec claude",
+        "lastOutputAt": 1798169538776,
+        "preview": "ion check --run run_c11530881db6 --terminal term_6ee0fe89-1ced-44c3-a14d-d3e458aac674`.\n● working\n● rec orchestration check --run run_c11530881db6 --wait --timeout-ms 1200 --retry-request c8: exit 0\n❯● rec orchestration reply --id msg_c7a6535759f5 --body c --run run_c11530881db6 --full --jso: exit 0",
         "executionHostId": "local",
+        "agentIdentity": "claude",
         "verdict": "live"
       },
       {
-        "handle": "term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc",
-        "ptyId": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XHCDB@@f6b8f5ed",
-        "incarnationId": "ecc64166-758a-44d1-95e8-0f1edd202b54",
+        "handle": "term_f41246a8-4d12-411e-9eb1-177d1a3ef30d",
+        "ptyId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/src/app@@45da8e60",
+        "incarnationId": "18f3b3b6-9408-4bf1-a8a1-b722731d7dcd",
         "orphaned": false,
-        "worktreeId": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XHCDB",
-        "worktreePath": "/Projects/project/local/worktrees/lane_01XHCDB",
-        "branch": "refs/heads/steward/lane_01xhcdb",
-        "tabId": "0dc59e79-3538-4521-92dc-2ae4d2fc306d",
-        "leafId": "c3ba8dda-c007-40e2-b25a-c454030dc1af",
-        "title": "lane_01XHCDB",
+        "worktreeId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/src/app",
+        "worktreePath": "/Projects/project/src/app",
+        "branch": "refs/heads/main",
+        "tabId": "ccf200db-0181-44c3-a18f-77266bed7673",
+        "leafId": "20444fc6-d41e-4de7-b953-c1464cd3ecca",
+        "title": "slow",
         "connected": true,
         "writable": true,
-        "lastOutputAt": 1797318269099,
-        "preview": "n check --terminal term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc`.\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc`.\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc`.",
+        "lastOutputAt": 1798169358202,
+        "preview": "user@host:/Projects/project/src/app$ exec claude\nworking",
+        "executionHostId": "local",
+        "agentIdentity": "claude",
+        "verdict": "live"
+      },
+      {
+        "handle": "term_63ff35ef-81ce-4927-b221-923342f776d9",
+        "ptyId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM3179GKVH4722D0AVQYM8@@94a6c750",
+        "incarnationId": "d24534d6-7e32-4254-a7c9-d774397eccc5",
+        "orphaned": false,
+        "worktreeId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM3179GKVH4722D0AVQYM8",
+        "worktreePath": "/Projects/project/local/worktrees/lane_01MANM3179GKVH4722D0AVQYM8",
+        "branch": "refs/heads/steward/lane_01manm3179gkvh4722d0avqym8",
+        "tabId": "b26f75ce-3d80-4975-b79b-d6dde308165e",
+        "leafId": "c1c573cb-1fe9-4a67-ac56-6468a26a7627",
+        "title": "lane_01MANM3179GKVH4722D0AVQYM8",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1798169540330,
+        "preview": "● working\n● rec orchestration check --full --json: exit 0\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_63ff35ef-81ce-4927-b221-923342f776d9`.\n● working\n● rec orchestration check --full --json: exit 0\n● rec orchestration check --all --full --json: exit 0",
         "executionHostId": "local",
         "agentIdentity": "claude",
         "verdict": "live"
@@ -48,13 +68,14 @@
       "omittedHostIds": []
     },
     "topologyRevisions": {
-      "415f7251-d238-455e-a655-43a009d07243::/Projects/project": 1,
-      "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XHCDB": 10
+      "ac64e4c0-a5e6-4979-84d1-6308590e5b03::/Projects/project": 8,
+      "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/src/app": 15,
+      "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM3179GKVH4722D0AVQYM8": 15
     },
-    "totalCount": 2,
+    "totalCount": 3,
     "truncated": false
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

@@ -1,11 +1,11 @@
 {
-  "id": "2af1c2b3-a5b6-46e4-a7e7-5039506ede5f",
+  "id": "9f68cfcd-fa5f-4c9c-8f29-3c37d55bd4d7",
   "ok": false,
   "error": {
     "code": "selector_not_found",
     "message": "selector_not_found",
     "data": {
-      "selector": "path:/Projects/project/local/worktrees/lane_01XGTC5",
+      "selector": "path:/Projects/project/local/worktrees/lane_01NONE",
       "validSelectorForms": [
         "id:<repo-id>::<absolute-path>",
         "folder:<folder-id>",
@@ -19,13 +19,13 @@
       ],
       "suggestions": [],
       "nextSteps": [
-        "No Orca workspace matched the worktree selector \"path:/Projects/project/local/worktrees/lane_01XGTC5\".",
+        "No Orca workspace matched the worktree selector \"path:/Projects/project/local/worktrees/lane_01NONE\".",
         "Valid selector forms: id:<repo-id>::<absolute-path>, folder:<folder-id>, path:<absolute-path>, name:<display-name>, branch:<branch>, identity:<identity-key>, issue:<number>, current, active.",
-        "List the exact values, folder workspaces included, with `orca-ide worktree ps --json` (add `--environment <id>` for a workspace in another environment); a bare repository id is not a worktree id."
+        "List the exact values, folder workspaces included, with `orca-ide worktree ps --json` (add `--environment <id>` for a workspace in another environment). A bare repository id is not a worktree id."
       ]
     }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

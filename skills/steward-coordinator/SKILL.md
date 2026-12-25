@@ -167,15 +167,17 @@ Every wake runs the same steps, in one turn:
    whose done the delivery holds and prints `retired <lane>`: it stops the worker, closes the lane's
    terminal itself and removes the worktree, so never release a worker or close a terminal yourself. "you had
    the directive to clean after you but you seem to ignore it" A tree that holds work is kept, the lane
-   stopped, and the ack prints `steward lane retire: stopped <lane>, not retired, its worktree kept (<size>):
-   <why>`. An ack that was cut off (your tool's time limit, say) needs nothing but the next drain, which
-   retires what it left and prints the same lines; only a line cut off in the instant after its lane's end was
-   logged never comes, so then read in `steward now` which lanes are stopped, their worktree kept. A delivery
-   that arrived meanwhile stays pending and is printed by the next drain. After each retire, remove each
-   folder doctor's `lane.folder` line names, by that line's step, never git inside it, and nothing else in
-   `local/`. A folder doctor says steward cannot tell about is never removed by you: name it, with its size,
-   to the owner in your next reply. Never delete a kept tree's work: it goes to its lane's resume or push.
-   "do not keep data for the sake of keeping data, clean up after yourself"
+   stopped, and the ack prints `steward lane retire: stopped <lane>, not retired, its worktree kept (<size>),
+   its folder <path> kept (<size>): <why>`. An ack that was cut off (your tool's time limit, say) needs
+   nothing but the next drain, which retires what it left and prints the same lines; only a line cut off in
+   the instant after its lane's end was logged never comes, so then read in `steward now` which lanes are
+   stopped, their worktree kept. A delivery that arrived meanwhile stays pending and is printed by the next
+   drain. After each retire, remove, without asking, each folder doctor's `lane.folder` lines name, by that
+   line's step, never git inside it; and what you made in `local/` yourself once its results are reported or
+   committed, within the lane contract's limits; nothing else there. A folder doctor says steward cannot tell
+   about is never removed by you: name it, with its size, to the owner in your next reply. Never delete a kept
+   tree's work: it goes to its lane's resume or push. "do not keep data for the sake of keeping data, clean up
+   after yourself"
 6. **Dispatch** what you decided for each done, now that its ack settled the lane. A lane the ack kept for
    a paused round's unpushed commits is resumed, never replaced, nor its PR gated on a head without them:
    `steward lane start --kind author --pr <N> --resume <lane> --spec brief.md`, then retire the stopped lane

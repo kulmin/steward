@@ -6,10 +6,11 @@ import subprocess
 from pathlib import Path
 
 from helpers import CHECKOUT, steward
+from lanefixtures import kept
 from logfixtures import T0, forge, logged, masked, planted, report
 from rootfixtures import on_host
 
-from steward import blobs, cache, events, filesystem, inbox, inboxack, lanelive, lanelock, lanerecord, lanes
+from steward import blobs, cache, events, inbox, inboxack, lanelive, lanelock, lanerecord, lanes
 from steward.log import fitted
 from steward.refusals import Written
 
@@ -82,7 +83,7 @@ def test_the_ack_of_a_lanes_done_retires_it_and_keeps_a_tree_that_holds_work_sto
     done = steward("inbox", "drain", "--ack", heading.split()[1], cwd=lab.root)
     assert (done.returncode, done.stdout) == (0, f"retired {clean}\n"), done.stderr
     assert lab.status(clean) == "retired" and not trees[clean].exists()
-    held = f"not retired, its worktree kept ({filesystem.disk_use(trees[dirty])})"
+    held = f"not retired, {kept(lab.root, dirty)}"
     assert done.stderr.startswith(f"steward lane retire: stopped {dirty}, {held}: the worktree "), done.stderr
     assert "holds work" in done.stderr and len(done.stderr.splitlines()) == 1
     assert lab.status(dirty) == "stopped" and (trees[dirty] / "notes.txt").is_file()

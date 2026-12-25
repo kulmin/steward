@@ -394,12 +394,13 @@ the same.
 
 **Runtime data.** Everything steward keeps for a project on this machine lives under the project root in
 `local/`, which is machine-local and never synced (§5, §6.3, decision 24): every lane's worktree, with a plain
-lane's log and MCP config (`local/worktrees/`), the lane locks and launch records (`local/lanes/`), the
-watcher state (`local/monitors/`), the cache (`local/cache/`), the lock on what steward creates in Orca
-(`local/orca.lock`) and the host id (`local/host-id`, §3). Every path derives from the root alone: `XDG_*` never moves one, and steward sets none
-for its lanes. A heavy run's ticket lies there too (`local/cache/heavy/`), in the project it runs for, though its
-line is the whole host's (Heavy runs, below). Where dev-stack locks live is open, for the owner when they
-land: the owner's rule allows nothing of steward outside a root (decision 24; PHASE-1B, Open questions).
+lane's log and MCP config (`local/worktrees/`), each lane's own folder (`local/t/`), the lane locks and launch
+records (`local/lanes/`), the watcher state (`local/monitors/`), the cache (`local/cache/`), the lock on what
+steward creates in Orca (`local/orca.lock`) and the host id (`local/host-id`, §3). Every path derives from the
+root alone: `XDG_*` never moves one, and steward sets none for its lanes. A heavy run's ticket lies there too
+(`local/cache/heavy/`), in the project it runs for, though its line is the whole host's (Heavy runs, below).
+Where dev-stack locks live is open, for the owner when they land: the owner's rule allows nothing of steward
+outside a root (decision 24; PHASE-1B, Open questions).
 Everything that changes over time is an event (§3).
 
 **The host's memory limit** (#595). The lanes of every project on a host share its memory, so each `lane
@@ -497,11 +498,11 @@ then, and go by path after it, where a link swapped in after the walk still lead
 - SQLite, which opens the cache's database, its journal, WAL and shm in `local/cache` by path
   (`cache.connect`);
 - git, which `lane start` runs in `local/worktrees/<lane>` and `local/git/<repo>`, and `lane start`'s own
-  steps there: the record's real path of the new tree (`os.path.realpath`), and in `local/git` the partial
-  common directory's `mkdtemp`, the `git config --file` into it, its `info` directory, its links to the
-  shared git directory, its rename into place, the check, when that rename fails, that another steward made
-  it first (`is_dir`), and the partial's removal at the end of every first start (`shutil.rmtree`), all in
-  `owngit.own_common`; `linkcheck.planted` checks `local/git` again before every git through those links.
+  steps in `local/git`: the partial common directory's `mkdtemp`, the `git config --file` into it, its `info`
+  directory, its links to the shared git directory, its rename into place, the check, when that rename fails,
+  that another steward made it first (`is_dir`), and the partial's removal at the end of every first start
+  (`shutil.rmtree`), all in `owngit.own_common`; `linkcheck.planted` checks `local/git` again before every git
+  through those links.
   And the work check's scratch in `local/git` (`changes.changed`): its directory and that directory's
   removal (`tempfile.TemporaryDirectory`), the `common` directory and its `info` directory in it, their links
   to steward's own common directory, the `info/attributes` written there, and the index of HEAD's tree git
@@ -516,9 +517,8 @@ takes descriptors.
   `orca`, the one in `$ORCA_CLI_BIN_DIR`, which Orca's terminals set there, else in `/Applications/Orca.app`,
   #610; never a bare `orca`, which may be another program, on Linux the GNOME screen reader) and
   which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite
-  proved (`orca.PROVEN`, orca-ide 1.4.317, whose answers on a scratch serve were compared with the recorded
-  ones, #772), else a WARN naming the
-  version to re-prove (#546); whether it is
+  proved (`orca.PROVEN`, orca-ide 1.4.322, whose answers on a scratch serve are the recorded ones, #841),
+  else a WARN naming the version to re-prove (#546); whether it is
   reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
   (`TMUX`, `STY` and `ZELLIJ` are unset; a tmux, screen or zellij server started from an Orca terminal hands its
@@ -618,18 +618,22 @@ takes descriptors.
   acknowledged and which is not retired, with the step, `steward inbox drain` (§3, #825); none while an ack
   runs.
 - **Agent leftovers** (`lane.tmp`): the coordinator's `doctor` warns about each lane this host retired, or
-  stopped once a removal of steward's took its tree (`removing`), with each of its agent's temporary
-  directories still there, its sessions' scratchpads too (`lane retire`, #427, #589), naming the one-line cleanup:
-  `steward lane retire <lane>` again, which deletes them. Such a stopped lane's missing tree is no
-  `lane.worktree` failure: steward removed it, so no work is lost.
-  It also warns about each live plain lane whose agent has no temporary directory inside the root, naming
-  why by what its start recorded (`tmp_own`): the root too deep for one, a directory it could not make, or a
-  start before #427, which tried none; and what the agent uses instead, once a spawn recorded it.
+  stopped once a removal of steward's took its tree (`removing`), with its own folder or one of its agent's
+  temporary directories still there, its sessions' scratchpads too (`lane retire`, #427, #589, #842), naming
+  the one-line cleanup: `steward lane retire <lane>` again, which deletes them. Such a stopped lane's missing
+  tree is no `lane.worktree` failure: steward removed it, so no work is lost.
 - **Lane folders** (`lane.folder`): the coordinator's `doctor` warns about each folder in `local/worktrees/`
   of no live lane, with what it takes on disk and the step that frees it (#687), a lane the log still calls
   running included, by steward's own liveness test, never the log (#694): never one a process works in or
-  whose lane's lock is held, nor a link; a tree Orca moved aside is its lane's. A retire that keeps a tree says
-  what it takes too.
+  whose lane's lock is held, nor a link; a tree Orca moved aside is its lane's. A retire that keeps a tree
+  says what it takes too, and what the lane's own folder does. The same line names what a lane left where no
+  retire looks (#842, `doctorlanes.outside_folders`): each folder of this user's in `~/.cache`, `TMPDIR` or
+  `/tmp` whose name carries, in any case, the id of a lane this host's record says is retired. Never one with
+  the id of any other lane, a stopped one's too, as it may be resumed, nor one a process works in, any while
+  the processes cannot be listed, or a link; one doctor cannot look at hides no other. Every size is counted
+  for 5 seconds at most, and past that says `at least` (`filesystem.disk_use`). Doctor names no docker
+  container or volume: the lane contract has a lane remove its own, and steward deletes none, as an unused
+  volume may hold the only copy of something.
 - **Left processes** (`lane.process`): the coordinator's `doctor` warns about each process of this user's whose
   working directory is a deleted folder in `local/worktrees/`, or was below one, by PID, program, age and
   memory, never its arguments: the five largest by memory, then a count of the rest (#776). None in a tree
@@ -828,10 +832,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   directory is gone, so steward never deletes while Orca's removal may still run (#118): orca-ide 1.4.269
   on answers `worktree rm` only once that removal ended, and steward deletes what is left only after Orca
   answered that it removed the tree (1.4.305 so answers one whose `.git` the lane deleted, all in it left),
-  has no record of it, or ended a removal git refused (`Failed to force delete worktree at …`, as for a
-  `.git` the lane redirected, which git refuses on every retry alike, Orca keeping its record of the tree),
-  and names whatever neither deletion took. Orca-ide 1.4.305 deletes a tree whose `.git` git's removal left
-  (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
+  has no record of it, or ended a removal git refused (`Failed to force delete worktree at …`, as for a file
+  it cannot delete, Orca keeping its record of the tree), and names whatever neither deletion took. A `.git`
+  the lane redirected or made a link, which 1.4.322 refuses at every retry before it ends the tree's
+  terminals, steward first puts back as git made it, so Orca ends them, removes the tree and drops its record
+  (#841): it writes the file in the lane's git directory and renames it over the changed one, so a retire cut
+  off at any step leaves the tree its `.git`, by which the next one checks it for work. Orca-ide 1.4.305 deletes a tree
+  whose `.git` git's removal left (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
   delete, also after steward stopped waiting for it, and so while a later retire deletes. Each time
   steward's deletion finds nothing at the tree's path, steward moves a directory of Orca's names
   (`.orca-trash-<uuid>`, `<name>-orca-restored-<uuid>`) with the device and inode the start recorded for
@@ -894,36 +901,49 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   that was not in that tree or git directory (#214). A
   file a lane left at either path, a FIFO too, it deletes as the rest; a link it finds there it names and
   never deletes, though one swapped in between its look and its unlink it may delete, the link alone (#275).
-  It opens no directory above the two to read, so one the user may search but not read, as a shared /srv or
-  a /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the parent of each
-  (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
-  one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason); a
-  link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
-  plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
-  removes what is left once that is cleared; a retire that cannot remove it all stops the lane
+  Nor does it delete anything while the system's list of mounts has one at or below it, a bind mount too, or
+  cannot be read (`filesystem.mounted`, #842): before it looks at the tree or asks Orca, whose git deletes
+  what a mount holds, a retire then keeps all of the lane and names the mount, a network mount that died too,
+  and one finishes once it is gone. One made after that look is not seen. Nor is a size counted there. The
+  step that has a hand delete a lane's leftover folder says to unmount what is mounted there first
+  (`lanetree.removal`). It opens no directory above the two to read, so one the user may search but not read,
+  as a shared /srv or a /home of mode 0711, is no obstacle, save on macOS, which has no `O_PATH` and opens the
+  parent of each (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a
+  removal leaves, one cause at a time, a link that keeps it first, with the remedy that clears it (its event's
+  reason); a link a process the lane left swaps in during the removal is never followed either, but may go
+  unnamed. A plain `lane retire`, which the launch record lets act even on a start refused before
+  `lane.started`, removes what is left once that is cleared; a retire that cannot remove it all stops the lane
   (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
-  Once the tree is gone, the same removal deletes the agent's temporary directory its launch record names
-  (`tmp`), and nothing else, as nothing of steward's lives outside the root (#427; 547 retired lanes' held
-  about 610,000 inodes of a shared /tmp). A plain lane's agent, Claude or Codex, gets its own at start, made
-  anew, `<root>/local/t/<the lane id's last 8 characters>/`, as `CLAUDE_CODE_TMPDIR` and `TMPDIR`, where that
-  path is at most 58 bytes (`agenttmp.TMP_MOST`), 47 at a 30-byte root: so the longest socket path found under
-  a `TMPDIR` fits macOS's 104-byte AF_UNIX path with its NUL (Linux's is 108). Each socket maker found, with
-  the bytes it binds past the directory: Chromium's ProcessSingleton,
-  `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45, where a longer path aborts Playwright's and
-  Puppeteer's full Chromium (`Socket path too long`, build 1248: a 62-byte `TMPDIR` works, 63 aborts); Claude
-  Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
+  Once the tree is gone, the same removal deletes the lane's own folder and its agent's temporary directories,
+  which its launch record names (`tmp`), and nothing else, as nothing of steward's lives outside the root
+  (#427; 547 retired lanes' held about 610,000 inodes of a shared /tmp); a retire that keeps the lane keeps
+  them, and names the folder and what it takes. Every lane, on either backend, Claude or Codex, gets the
+  folder at its start, made anew, `<root>/local/t/<the lane id's last 8 characters>/` (`agenttmp.own_tmp`,
+  #842), for all it makes outside its worktree; its brief names it (`Scratch`), and a start that cannot make
+  it refuses, as where a lane put a link at that name; the start follows none below `local/`
+  (`safefiles.real`). It is the agent's `CLAUDE_CODE_TMPDIR` and `TMPDIR` too (`agenttmp.own_env`), so what its
+  commands write to a temporary directory lands there by itself: a plain lane's by its spawn, and an Orca
+  lane's by `steward launch`, which execs its agent, as Orca's `worker-start` passes no environment. With them
+  goes `GIT_CEILING_DIRECTORIES`, `local/`, so a git there, in no repository, never finds the root's. A command
+  that names a path of its own, `/tmp/x` or `~/.cache`, or a tool with a cache of its own, goes there only as
+  the contract asks. It is their temporary directory where its path is at most 58 bytes (`agenttmp.TMP_MOST`),
+  47 at a 30-byte root: so the longest socket path found under a `TMPDIR` fits macOS's 104-byte AF_UNIX path
+  with its NUL (Linux's is 108). Each socket maker found, with the bytes it binds past the directory:
+  Chromium's ProcessSingleton, `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45, where a longer path aborts
+  Playwright's and Puppeteer's full Chromium (`Socket path too long`, build 1248: a 62-byte `TMPDIR` works, 63
+  aborts); Claude Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
   `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`local/tmux/`, `~/.ssh/agent/`).
-  Where it is longer, or cannot be made, the start goes on: the agent keeps what it takes from the environment
-  its first spawn gives it, Claude's own directory for the tree (below), Codex's none, which `doctor` warns of
-  (`lane.tmp`). Either way, a plain lane's first spawn records what its agent's temporary roots are
-  (`tmp_env`): `CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP` and `TEMP`, each set or unset, as its own directory or the
-  spawning environment gives them, and the record's `tmp` from them; every run of the agent, the start's and
+  Where it is longer, the lane has the folder by name alone, a Codex sandbox's grant too, and the agent keeps
+  what it takes from its environment, Claude's own directory for the tree (below), Codex's none. Either way, a
+  plain lane's first spawn records what its agent's temporary roots are (`tmp_env`): `CLAUDE_CODE_TMPDIR`,
+  `TMPDIR`, `TMP` and `TEMP`, each set or unset, as its own folder or the spawning environment gives them, and
+  adds to the record's `tmp` what they lead to outside that folder; every run of the agent, the start's and
   each relaunch's (`lane send` or `reply`, `watch lanes`, the supervisor's own resume), gets exactly those,
   whatever the relauncher's environment, so the record says what the agent got. A relaunch of a record from
-  before #427, which has none, records them as its first spawn. Orca's `worker-start` (1.4.245) passes no
-  environment, and Claude Code 2.1.316 ignores both names in a project's settings, so an Orca lane's start
-  records Claude Code's own directory for the tree, outside the root, under each temp root the Orca app's
-  environment, which its agent has, may give; a retire or `doctor` derives a record's that names none, from
+  before #427, which has none, records them as its first spawn.
+  Claude Code 2.1.316 ignores both names in a project's settings. An Orca lane's start also records Claude
+  Code's own directory for the tree, outside the root, under each temp root the Orca app's environment may
+  give, which its agent uses at a root too deep; a retire or `doctor` derives a record's that names none, from
   before #427, by its backend's rule, a plain lane's from its own environment (`agenttmp.agent_tmp`):
   `<root>/claude-<uid>/<slug>/`, its root `CLAUDE_CODE_TMPDIR` where the environment has it, else for an Orca
   lane on macOS the per-user directory launchd gives every app as `TMPDIR`, by
@@ -1142,7 +1162,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `info/sparse-checkout` (patterns, which `sparse-checkout disable` leaves), `sharedindex.<id>` (a split
   index's shared part, under `core.splitIndex`, kept after it is rewritten until git expires it),
   `fsmonitor--daemon.ipc` (the socket of the
-  `core.fsmonitor` daemon, which outlives the lane's agent), `index`, `commondir`, `gitdir` and
+  `core.fsmonitor` daemon, which outlives the lane's agent), `..git.<hex>` (the tree's `.git` that a retire
+  wrote and was killed before it renamed it into the tree, #841), `index`, `commondir`, `gitdir` and
   `config.worktree`; and what steward refuses on apart, `locked` (a tree git keeps), a stale `index.lock`,
   which no git reads and a detach names, and all below `modules` (submodules, below). A failed `tag -a` leaves
   its message in `TAG_EDITMSG`, which counts. The tree's own refs: `HEAD`, `ORIG_HEAD`, `AUTO_MERGE` (the tree
@@ -1371,7 +1392,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
-  Codex's writable roots are, as the legacy sandbox's were, `/tmp`, the agent's `TMPDIR`, the worktree,
+  Codex's writable roots are, as the legacy sandbox's were, `/tmp`, `TMPDIR`, the worktree, the lane's own folder,
   `<project>/state`, `<project>/local/cache` (its heavy runs' tickets too, §2), the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
   the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
@@ -2625,7 +2646,12 @@ and never repeats an unchanged state:
   it, and a namesake in another workflow, or the same workflow's run on another event, is judged too. CI
   has failed once any check seen completed otherwise than success, neutral or skipped. A repo's `checks = [...]` names the checks a
   head must pass, and CI has passed once every named check completed successfully, whatever other checks
-  still run. With no list, it has passed once every check seen completed successfully and none appeared or
+  still run. A repo's `checks_app = "github-actions"` names the one app, by the slug GitHub gives it and shows
+  on each check run it made, whose runs count for the checks `checks` names: a commit status of such a name,
+  which whoever may write to the repository can set by hand, or another app's run of it is as if it were not
+  there, and what waits for the check names who made it instead (#850). Without `checks` it is refused, as it
+  would guard nothing. The limit: any workflow of the repository runs as `github-actions`.
+  With no list, it has passed once every check seen completed successfully and none appeared or
   completed within the last `checks_settle` seconds (60 by default), by GitHub's own times (a check run's
   completion, a status's creation), so the gh read and the cache agree at the same clock. The limit: a check
   that starts after that window is missed; name the checks to close it. A head with no check is pending.
@@ -2867,7 +2893,7 @@ lanes(id PK /*lane_<ulid>*/, dispatch_id /*Orca only*/, task_id, run_id, host, n
       started_at, done_at, retired_at, retire_receipt JSON, redispatched_as)
 expectations(id PK, lane, what, check_cmd, created_at, due_at, msg_id, state /*open|met|overdue|closed*/,
              met_at, closed_reason)
-prs(repo_id, number, title, state, head, checks JSON /*{name, source, state, started, at} each*/,
+prs(repo_id, number, title, state, head, checks JSON /*{name, source, app, state, started, at} each*/,
     gate /*last verdict line*/, updated_at, stale_at, PRIMARY KEY(repo_id, number))
     -- mirror, written by `watch github` each tick (§2), never logged
 pr_heads(repo_id, pr, sha, first_seen, ci_final)

@@ -141,8 +141,8 @@ RECORD = {
     "identity": str,
     "server": Path,  # the socket of steward's tmux server for a plain lane (`plaintmux.server`), since #449
     "tmp": [Path],
-    # What a plain lane's agent's temporary roots are, set or unset (`plainspawn.spawn`)
-    "tmp_env": dict.fromkeys(TMP_NAMES, Path),
+    # A plain lane's agent's temporary roots, set or unset, and where its git stops (`plainspawn.spawn`)
+    "tmp_env": dict.fromkeys((*TMP_NAMES, "GIT_CEILING_DIRECTORIES"), Path),
     # Whether the start made the agent its own temporary directory (`lanestart.start`), unrecorded before #427
     # `parking`: whether `handoff --park` told the lane to park (`handoffpark.park_lanes`)
     # `acked`: whether the coordinator acknowledged the lane's done (`inboxack.retire`)

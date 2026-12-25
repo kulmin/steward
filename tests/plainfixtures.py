@@ -1,7 +1,7 @@
 """What the tests of plain lanes share: the lab (`lab`, `lanefixtures.plain_lab`) at a root as deep as a test
-names (`BOUNDS`), steward's tmux server for it (`use_tmux`), a lane's worktree (`worktree_of`), its supervisor
-run as a spawn runs it (`supervise`), what a Codex launch grants (`codex_profile`), a name a lane chose that
-reads as a step (`AS_STEP`, `STEP`), and key shapes the log refuses (`GOOGLE`, `AWS`)."""
+names (`BOUNDS`, `at_depth`), steward's tmux server for it (`use_tmux`), a lane's worktree (`worktree_of`),
+its supervisor run as a spawn runs it (`supervise`), what a Codex launch grants (`codex_profile`), a name a
+lane chose that reads as a step (`AS_STEP`, `STEP`), and key shapes the log refuses (`GOOGLE`, `AWS`)."""
 
 import os
 import shutil
@@ -16,7 +16,7 @@ from lanefixtures import HAS_TMUX, plain_lab
 from steward import lanelock, lanerecord, plainspawn
 from steward.project import register
 
-# A root's bytes, so its plain lane's own temporary directory, `<root>/local/t/<8 characters>`, is 47, 58 (the
+# A root's bytes, so its lane's own folder, `<root>/local/t/<8 characters>`, is 47, 58 (the
 # bound, `agenttmp.TMP_MOST`) or 59 bytes; and steward's tmux server's socket, `<root>/local/tmux/steward`,
 # 103 (the bound, `plaintmux.SOCKET_MOST`) or 104
 BOUNDS = {"owner": 30, "at the bound": 41, "past the bound": 42, "socket at the bound": 84, "socket past": 85}
@@ -30,13 +30,18 @@ def lab(request, project, tmp_path, fake_bin, monkeypatch, made):
     `agenttmp.TMP_MOST` lets it be; `past the bound`, a byte longer; and so for the socket
     (`plaintmux.SOCKET_MOST`)."""
     if bound := getattr(request, "param", None):
-        base, length = os.path.realpath(os.environ["TMUX_TMPDIR"]), BOUNDS[bound]
-        root = Path(base, "p" * (length - 1 - len(base)))
-        assert len(os.fsencode(root)) == length
-        shutil.copytree(project, root, symlinks=True)
-        register(root, os.environ)
-        project = root
+        project = at_depth(project, bound)
     yield from plain_lab(project, tmp_path, fake_bin, monkeypatch, made)
+
+
+def at_depth(project, bound):
+    """A copy of the `project`, registered, at a root as deep as `bound` names (BOUNDS)."""
+    base, length = os.path.realpath(os.environ["TMUX_TMPDIR"]), BOUNDS[bound]
+    root = Path(base, "p" * (length - 1 - len(base)))
+    assert len(os.fsencode(root)) == length
+    shutil.copytree(project, root, symlinks=True)
+    register(root, os.environ)
+    return root
 
 
 def use_tmux(monkeypatch, lab, server_env=None):

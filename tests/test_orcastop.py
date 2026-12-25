@@ -184,24 +184,25 @@ def test_a_kept_terminal_orca_shows_at_another_name_of_the_lanes_worktree_is_clo
 
 
 def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, monkeypatch):
-    # And at last deletes Claude Code's own directory for the tree, outside the root, as Orca's worker-start
-    # passes no environment: where the start recorded it, whatever the retire's environment says (#427).
+    # Kept and named too is the lane's own folder (#842). At last it deletes that and Claude Code's own for
+    # the tree, outside the root, which an agent at a root this deep uses, as recorded at its start (#427).
     lab.set_behaviour("echo draft > notes.txt; exec sleep 60")
     lane = lab.started("--kind", "author")
     dispatch_id = data_of(lab, lane, "lane.dispatched")["dispatch"]
     worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
-    top, tmp = (
-        os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]),
-        Path(*lanerecord.owned(lab.root, lane)["tmp"]),
-    )
+    top = os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"])
+    own, tmp = map(Path, lanerecord.owned(lab.root, lane)["tmp"])
+    (own / "dump.sql").write_text("a copy of the database")
     assert tmp == Path(top, f"claude-{os.getuid()}", re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(worktree)))
     (tmp / "scratchpad").mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(lab.tmp / "elsewhere"))
     lab.wait(lambda: (worktree / "notes.txt").exists(), what="the draft", lane=lane)
+    assert f"\n- Scratch: {own}, " in lab.call(1)["stdin"]
 
     kept = steward("lane", "retire", dispatch_id, cwd=lab.root)  # the dispatch id names the lane
     assert kept.returncode == 1 and "uncommitted" in kept.stderr
-    assert lab.status(lane) == "stopped" and worktree.is_dir()
+    assert f"), its folder {own} kept (" in kept.stderr
+    assert lab.status(lane) == "stopped" and worktree.is_dir() and (own / "dump.sql").exists()
     assert "worktree rm" not in commands(lab)
     worker = json.loads((lab.orca / "state.json").read_text())["dispatches"][dispatch_id]
     with pytest.raises(ProcessLookupError):
@@ -216,7 +217,7 @@ def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, mon
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     order = commands(lab)
     assert order.index("orchestration worker-stop") < order.index("worktree rm")
-    assert lab.status(lane) == "retired" and not worktree.exists() and not os.path.lexists(tmp)
+    assert lab.status(lane) == "retired" and not any(map(os.path.lexists, (worktree, tmp, own)))
 
 
 @pytest.mark.parametrize("release", ["retained", "released, closed and forgotten"])

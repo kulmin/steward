@@ -260,7 +260,7 @@ def codex_launch(root, git_dirs):
         mcp=[],
         model=None,
         effort=None,
-        git_dirs=git_dirs,
+        writes=git_dirs,
     )
 
 

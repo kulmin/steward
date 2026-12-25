@@ -156,13 +156,8 @@ def cwds() -> dict[int, str]:
                     found[int(name)] = os.readlink(f"/proc/{name}/cwd")
         return found
     # from `/`, as lsof lists itself too, with the working directory it inherits
-    listed = _run(["lsof", "-d", "cwd", "-Fn"], cwd="/")
-    if listed.returncode:
-        raise Unlisted(
-            listed.stderr.decode(errors="replace").strip() or f"lsof exited with status {listed.returncode}"
-        )
     pid = None
-    for line in listed.stdout.split(b"\n"):
+    for line in answer(["lsof", "-d", "cwd", "-Fn"]).split(b"\n"):
         if line[:1] == b"p":
             pid = int(line[1:])
         elif line[:1] == b"n" and pid is not None:  # lsof escapes a byte its locale does not print, and `\`
@@ -348,8 +343,17 @@ def _ps(*options: str, **environ: str) -> str:
     return listed.stdout
 
 
+def answer(argv: list[str]) -> bytes:
+    """What a system tool, lsof or a Mac's mount, lists, run from `/`, or Unlisted when it failed (`_run`)."""
+    listed = _run(argv, cwd="/")
+    if listed.returncode:
+        said = listed.stderr.decode(errors="replace").strip()
+        raise Unlisted(said or f"{argv[0]} exited with status {listed.returncode}")
+    return listed.stdout
+
+
 def _run(argv: list[str], **options) -> subprocess.CompletedProcess:
-    """What ps or lsof answers, or Unlisted when it cannot run or gives no answer within LIST_WAIT seconds."""
+    """What a system tool answers, or Unlisted when it cannot run or gives none within LIST_WAIT seconds."""
     try:
         return subprocess.run(argv, capture_output=True, timeout=LIST_WAIT, **options)
     except OSError as error:

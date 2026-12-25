@@ -1,21 +1,29 @@
 """Steward's looks at the filesystem, none through a link a lane may make: a look that decides only from a
 definite answer (`probe`, `unlooked`, `other`), a name as a filesystem that folds case and normalization
 opens it (`folded`, `listed`), the walk of a directory tree by a stack, however deep (`directories`,
-`walk`), what it takes on disk (`disk_use`), and the deletion of all of it (`delete`)."""
+`walk`), what is mounted in it (`mounted`), what it takes on disk (`disk_use`), and the deletion of
+all of it (`delete`)."""
 
 from __future__ import annotations
 
 import contextlib
 import errno
 import os
+import re
 import stat
+import sys
+import time
 import unicodedata
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from steward import process
 from steward.refusals import Marked, Refusal, Refused, Written, restorable
 
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
+MOUNTED = "something is mounted there, which steward never deletes in: unmount it first"
+MOUNTINFO, MOUNT = "/proc/self/mountinfo", "/sbin/mount"  # which list Linux's mounts and a Mac's
+MEASURED = 5.0  # seconds `disk_use` counts at most
 SIZE_UNITS = ("bytes", "KiB", "MiB", "GiB", "TiB")  # `disk_use`, each 1024 of the one before
 
 
@@ -61,9 +69,12 @@ def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:
     in at `path` between its look and its unlink, which no call of Linux's refuses, it deletes, the link
     alone, never what it leads to. It opens no directory above `path` to read (`O_PATH`, from / down), save
     on macOS, which has no `O_PATH` and opens `path`'s parent to read, by a path no link may lead along
-    (`O_NOFOLLOW_ANY`, macOS 11 or later). With `restore`, each directory in it gets the owner's bits back
-    first (`directories`). Never raises; whatever is left, the caller names: it returns the first thing it
+    (`O_NOFOLLOW_ANY`, macOS 11 or later). It deletes nothing where something is mounted at `path` or in it,
+    or steward cannot tell (`mounted`). With `restore`, each directory in it gets the owner's bits back first
+    (`directories`). Never raises; whatever is left, the caller names: it returns the first thing it
     could not delete, by its path, and why, a link at `path` as ELOOP, else None."""
+    if held := mounted(path):
+        return held
     parent, failed = None, None
     try:
         if hasattr(os, "O_PATH"):
@@ -106,6 +117,26 @@ def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:
     finally:
         os.close(parent)
     return failed
+
+
+def mounted(path: Path) -> tuple[str, OSError] | None:
+    """What keeps the real path `path` from being deleted, by steward or by Orca, as that would delete what a
+    mount there holds (#842): the first mount at or below it, by the system's own list, which has a bind mount
+    too, but no btrfs subvolume, a folder with a device of its own; or `path` when steward cannot read that,
+    never taken for none (DESIGN §6.6); and why, as `delete` returns it; else None."""
+    try:
+        if sys.platform == "darwin":  # `<what> on <where> (<options>)`, unescaped, so from each ` on /`
+            found = re.findall(rb"(?= on (/.*?)(?: \([^()]*\))?$)", process.answer([MOUNT]), re.MULTILINE)
+        else:  # `<where>` is the fifth field, a blank, a line break and `\` in it as `\<octal>`
+            rows = [line.split(b" ")[4] for line in Path(MOUNTINFO).read_bytes().split(b"\n") if line]
+            found = [re.sub(rb"\\([0-7]{3})", lambda code: bytes([int(code[1], 8)]), row) for row in rows]
+    except OSError as error:
+        why = f"steward cannot tell what is mounted there: {error.strerror or error}"
+        return str(path), OSError(error.errno or errno.EIO, why)
+    for at in map(os.fsdecode, found):
+        if f"{folded(at)}/".startswith(f"{folded(str(path))}/"):
+            return at, OSError(errno.EBUSY, MOUNTED)
+    return None
 
 
 class Bounded(OSError):
@@ -194,14 +225,20 @@ def walk(
 
 def disk_use(top: Path) -> str:
     """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), entering no link (`walk`):
-    what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0."""
-    total = 0
-    for at, names, files in walk(top):
-        for name in (*names, *files):
-            with contextlib.suppress(OSError):
-                total += os.lstat(os.path.join(at, name)).st_blocks * 512
+    what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0.
+    Past MEASURED seconds it counts no further, and says `at least`; what may lead to a mount, slow and on
+    another disk, it does not count (#842)."""
+    if mounted(Path(os.path.realpath(top))):
+        return "an unknown size, as something may be mounted there"
+    total, most, until = 0, "", time.monotonic() + MEASURED
+    for path in (os.path.join(at, name) for at, names, files in walk(top) for name in (*names, *files)):
+        with contextlib.suppress(OSError):
+            total += os.lstat(path).st_blocks * 512
+        if time.monotonic() > until:
+            most = "at least "
+            break
     power = min(len(SIZE_UNITS) - 1, (total.bit_length() - 1) // 10) if total else 0
-    return f"{total} bytes" if power == 0 else f"{total / 1024**power:.1f} {SIZE_UNITS[power]}"
+    return most + (f"{total} bytes" if power == 0 else f"{total / 1024**power:.1f} {SIZE_UNITS[power]}")
 
 
 def directories(

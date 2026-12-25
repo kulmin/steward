@@ -8,16 +8,16 @@
     "app": {
       "running": true,
       "pid": 4242,
-      "desktopWindowStatus": "available"
+      "desktopWindowStatus": "blocked"
     },
     "runtime": {
       "state": "ready",
       "reachable": true,
       "connectionState": "connected",
-      "runtimeId": "9a953aca-134f-4e53-a5f7-095d2c58a258",
-      "appVersion": "1.4.309",
+      "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be",
+      "appVersion": "1.4.322",
       "remoteUpdateSupport": {
-        "installMode": "interactive",
+        "installMode": "unsupported-headless-serve",
         "automatic": false,
         "reason": "manual-service-update-required"
       },
@@ -25,13 +25,14 @@
         "emulator.opening-preferences.v1",
         "emulator.shutdown-active-device.v1",
         "emulator.shared-workspace-stream.v1"
-      ]
+      ],
+      "degradations": []
     },
     "graph": {
       "state": "ready"
     }
   },
   "_meta": {
-    "runtimeId": "9a953aca-134f-4e53-a5f7-095d2c58a258"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

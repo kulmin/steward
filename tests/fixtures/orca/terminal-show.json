@@ -1,22 +1,22 @@
 {
-  "id": "529e19ba-cff9-4697-b775-d1a9b9f2dc28",
+  "id": "c97b5075-a1c6-4103-8eea-2569350c7351",
   "ok": true,
   "result": {
     "terminal": {
-      "handle": "term_520c6e5b-877f-409d-8228-a19a7b175adb",
-      "ptyId": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XVXNC@@2877b287",
-      "incarnationId": "bfae7b87-6671-461d-91c4-ee45e1303fae",
+      "handle": "term_a424b3ad-56e6-4a60-85f5-1119b5fb3569",
+      "ptyId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04@@791d58a3",
+      "incarnationId": "fbc663a1-1f68-4b29-86cf-08dc6295ff69",
       "orphaned": false,
-      "worktreeId": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XVXNC",
-      "worktreePath": "/Projects/project/local/worktrees/lane_01XVXNC",
-      "branch": "refs/heads/steward/lane_01xvxnc",
-      "tabId": "e1268e8b-73c3-4736-8d97-cb2686aa06fc",
-      "leafId": "13d59d44-acbd-4058-83d3-8be5513649e9",
-      "title": "lane_01XVXNC",
+      "worktreeId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04",
+      "worktreePath": "/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04",
+      "branch": "refs/heads/steward/lane_01manm2tkzc8f199djjs5tbz04",
+      "tabId": "59cb47ba-271c-4a9f-8105-0de666bd83f4",
+      "leafId": "5ad499c5-885a-4d79-a6de-7daf216c6b28",
+      "title": "lane_01MANM2TKZC8F199DJJS5TBZ04",
       "connected": true,
       "writable": true,
-      "lastOutputAt": 1797317790871,
-      "preview": "/bin/steward --project /Projects/project launch --role author\n>\nworking\nsteward lane heartbeat --phase testing: exit 0\nsteward lane check: exit 0\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_520c6e5b-877f-409d-8228-a19a7b175adb`.",
+      "lastOutputAt": 1798169522227,
+      "preview": "user@host:/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04$ exec /steward/bin/steward --project /Projects/project launch --role author\n❯",
       "executionHostId": "local",
       "agentIdentity": "claude",
       "paneRuntimeId": -1,
@@ -25,6 +25,6 @@
     }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

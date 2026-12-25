@@ -163,7 +163,7 @@ def _run(
         pinned := lanerecord.owned(root, lane).get("tmp_env")
     ) is not None:  # as its first spawn recorded (#427)
         env = {name: value for name, value in env.items() if name not in TMP_NAMES}
-        env |= {name: pinned[name] for name in TMP_NAMES if pinned.get(name) is not None}
+        env |= {name: value for name, value in pinned.items() if value is not None}
     try:
         child = subprocess.Popen(
             argv,

@@ -126,4 +126,5 @@ without your launch's flags. In place of step 2, with every other step as writte
   absent, a link, an error path, a concurrent caller), a caller it breaks, what the issue or a rule asks
   that it does not do, and a test that cannot fail. Note each candidate with its file and line.
 - **Probe.** Show a candidate's input by the tests of the changed code, by a probe script in
-  `${TMPDIR:-/tmp}`, never in the worktree, or by a mutant (step 3). Step 7 alone rules it, as for any gate.
+  your `Scratch` folder, never in the worktree, or by a mutant (step 3). Step 7 alone rules it, as for any
+  gate.

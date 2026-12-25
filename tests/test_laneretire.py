@@ -12,12 +12,12 @@ import plainfixtures
 import pytest
 from gitfixtures import removed_as_told
 from helpers import steward
-from lanefixtures import git
+from lanefixtures import git, kept
 from plainfixtures import AS_STEP, worktree_of
 from startfixtures import assert_retired_again_closes
 from systemfixtures import needs
 
-from steward import cli, filesystem, lanerecord, lanes, process
+from steward import cli, lanerecord, lanes, process
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -121,22 +121,25 @@ def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_rec
     lane = lab.started("--kind", "author")
     lanerecord.update_record(lab.root, lane, gitdir=None)
     worktree = worktree_of(lab, lane)
-    kept = steward("lane", "retire", lane, cwd=lab.root)
-    held = f"not retired, its worktree kept ({filesystem.disk_use(worktree)})"
+    refusal = steward("lane", "retire", lane, cwd=lab.root)
+    held = f"not retired, {kept(lab.root, lane)}"
     refused = f"steward lane retire: stopped {lane}, {held}: the worktree {worktree} "
-    assert kept.returncode == 1 and kept.stderr.startswith(refused) and kept.stderr.count("\n") == 1
+    assert refusal.returncode == 1 and refusal.stderr.startswith(refused) and refusal.stderr.count("\n") == 1
     assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
 
 
 def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_are_pushed(lab):
-    # Kept, the retire says what the tree takes on disk; once pushed, it removes the tree (#687).
+    # Kept, the retire says what the tree and the lane's own folder take on disk; once pushed, it removes
+    # the tree (#687).
     unpushed = 'git commit --quiet --allow-empty -m "not pushed"'
     lane = lab.worked("--kind", "author", "--branch", "steward/fix-it", did=unpushed)
-    kept = steward("lane", "retire", lane, cwd=lab.root)
+    refusal = steward("lane", "retire", lane, cwd=lab.root)
     worktree = worktree_of(lab, lane)
-    held = f"not retired, its worktree kept ({filesystem.disk_use(worktree)}): "
-    assert kept.returncode == 1 and kept.stderr.startswith(f"steward lane retire: stopped {lane}, {held}")
-    assert "(1 commits not pushed, at HEAD " in kept.stderr
+    held = f"not retired, {kept(lab.root, lane)}: "
+    assert refusal.returncode == 1 and refusal.stderr.startswith(
+        f"steward lane retire: stopped {lane}, {held}"
+    )
+    assert "(1 commits not pushed, at HEAD " in refusal.stderr
     assert os.path.isdir(worktree)
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
     # Pushed is what origin holds, asked of it (#122): a branch there never fetched here refuses nothing.
@@ -278,11 +281,11 @@ def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_dir
     shutil.rmtree(worktree)
     shutil.rmtree(gitdir)
     worktree.write_text("a file\n")
-    kept = steward("lane", "retire", lane, cwd=lab.root)
-    refused = f"steward lane retire: stopped {lane}, not retired: "
-    assert kept.returncode == 1 and kept.stderr.startswith(refused), kept.stderr
-    assert kept.stderr.count("\n") == 1 and worktree.is_file()
-    assert removed_as_told(kept.stderr)
+    refusal = steward("lane", "retire", lane, cwd=lab.root)
+    refused = f"steward lane retire: stopped {lane}, not retired, {kept(lab.root, lane, tree=False)}: "
+    assert refusal.returncode == 1 and refusal.stderr.startswith(refused), refusal.stderr
+    assert refusal.stderr.count("\n") == 1 and worktree.is_file()
+    assert removed_as_told(refusal.stderr)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 

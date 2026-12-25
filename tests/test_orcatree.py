@@ -11,16 +11,20 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
-from helpers import steward
-from lanefixtures import git
-from orcafixtures import commands
+from helpers import CHECKOUT, TIMEOUT, run, steward
+from lanefixtures import git, kept
+from orcafixtures import commands, fake_orca, raw, worker_running
 from wording import STEP
 
-from steward import filesystem, lanerecord, lanewatch, orca, orcarepos, orcatree
+from steward import cli, lanerecord, lanewatch, orca, orcarepos, orcatree
 from steward.orcabackend import OrcaBackend
 
 # The fixtures of the Orca lane tests
 lab = orcafixtures.lab
+
+# KiB of address space for a retire: twice what one needs, too little to read a file of LARGE bytes
+MEMORY = 400_000
+LARGE = 2**30
 
 
 @pytest.mark.parametrize("removal", ["refused start", "retire"])
@@ -56,7 +60,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     # what steward left there is none.
     (worktree / "notes").write_text("the owner's\n")
     again = steward("lane", "retire", lane, cwd=lab.root)
-    held = f"its worktree kept ({filesystem.disk_use(worktree)}): the worktree {worktree} holds work; "
+    held = f"{kept(lab.root, lane)}: the worktree {worktree} holds work; "
     assert again.returncode == 1 and held in again.stderr and worktree.is_dir()
     assert "the work there (uncommitted changes); " in again.stderr
     (worktree / "notes").unlink()
@@ -243,9 +247,8 @@ def test_a_worktree_rm_orca_never_answered_is_retried_not_cleared(lab, monkeypat
 
 
 def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab):
-    # The tree's `.git` is gone, its directory there: git refuses to remove the tree, so Orca's removal fails,
-    # as Orca answers once it ended it (`worktree-rm-refused.json`), and its git directory stays. Steward then
-    # removes what is left, rather than leave it to a retry, which git refuses alike (#118).
+    # The tree's `.git` is gone, its directory there: Orca drops the tree from git and answers that it removed
+    # it (`worktree-rm.json`), all in it left. Steward then removes what is left (#118).
     lab.set_behaviour("exec sleep 60")
     launch = lanerecord.owned(lab.root, lane := lab.started("--kind", "author"))
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
@@ -253,3 +256,70 @@ def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab):
 
     assert OrcaBackend(lab.root, dict(os.environ)).remove(lane, lab.source, launch) == []
     assert not worktree.exists() and not gitdir.exists()
+
+
+@pytest.mark.parametrize(
+    "now", ["naming another", "a link to its own", "a very long path", "a very large file"]
+)
+def test_a_tree_whose_git_link_was_changed_leaves_orca_with_every_terminal_there(lab, now):
+    # Orca refuses such a tree before it ends the terminals there, at every retry (`worktree-rm-refused.json`,
+    # `worktree-rm-linked.json`). Steward puts the tree's own `.git` back first, so Orca removes the tree,
+    # ends a terminal the owner opened there too and drops its record; what the changed `.git` led to stays
+    # (#841). Whatever a lane wrote there, the retire takes no more memory than for any other (MEMORY).
+    lab.set_behaviour("exec sleep 60")
+    launch = lanerecord.owned(lab.root, lane := lab.started("--kind", "author"))
+    worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    link = worktree / ".git"
+    raw("terminal", "create", "--worktree", f"path:{worktree}", "--command", "exec sleep 60")
+    other = lab.tmp / "other"
+    shutil.copytree(gitdir, other)
+    held = {path: path.read_bytes() for path in other.rglob("*") if path.is_file()}
+    if now == "a very large file":
+        os.truncate(link, LARGE)  # git's own line, then a hole
+    elif now == "a link to its own":
+        link.unlink()
+        link.symlink_to(gitdir)
+    else:
+        named = {"naming another": other, "a very long path": "a/" * 50_000}
+        link.write_text(f"gitdir: {named[now]}\n")
+
+    limited = ["sh", "-c", f'ulimit -v {MEMORY}; exec "$0" "$@"', CHECKOUT / "bin" / "steward"]
+    retired = run([*limited, "lane", "retire", lane], lab.root, os.environ, None, True, TIMEOUT, execed=True)
+    assert retired.returncode == 0 and not worktree.exists() and not gitdir.exists(), retired.stderr
+    assert not worker_running(lab) and str(worktree) not in fake_orca(lab)["worktrees"]
+    assert held and {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+
+
+def test_a_retire_killed_as_it_puts_the_git_link_back_leaves_the_next_its_check_for_work(lab, monkeypatch):
+    # Killed before the rename, it leaves the changed `.git` whole and its own file in the git directory:
+    # so the next retire still finds a file added since and keeps the tree, and once that is gone removes the
+    # tree, taking no file of steward's for the lane's work (#841).
+    launch = lanerecord.owned(lab.root, lane := lab.worked("--kind", "author"))
+    worktree, gitdir, replace = Path(launch["worktree"]), Path(launch["gitdir"]), os.replace
+    (worktree / ".git").write_text("gitdir: /nowhere\n")
+    held = set(gitdir.iterdir())
+
+    class Killed(BaseException):
+        """What no cleanup of steward's catches by its kind, as a kill."""
+
+    monkeypatch.chdir(lab.root)
+    with monkeypatch.context() as patched, pytest.raises(Killed):
+
+        def killed(staging, name, **directories):
+            if name != ".git":
+                return replace(staging, name, **directories)
+            patched.setattr(os, "unlink", lambda *_, **__: None)  # a killed steward deletes nothing after
+            raise Killed
+
+        patched.setattr(os, "replace", killed)
+        cli.main(["lane", "retire", lane])
+    assert (worktree / ".git").read_text() == "gitdir: /nowhere\n"
+    assert len([path for path in gitdir.iterdir() if path not in held and ".git." in path.name]) == 1
+
+    (added := worktree / "added.txt").write_text("mine\n")
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and "holds work" in kept.stderr and added.exists(), kept.stderr
+    added.unlink()
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not worktree.exists() and not gitdir.exists(), retired.stderr
+    assert str(worktree) not in fake_orca(lab)["worktrees"]

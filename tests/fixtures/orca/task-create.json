@@ -1,30 +1,30 @@
 {
-  "id": "ce6e3f08-b203-4758-bb5a-23ef606549b8",
+  "id": "204bf6b5-0c83-452b-910e-407a33c5ca03",
   "ok": true,
   "result": {
     "task": {
-      "id": "task_9eb1150433f6",
-      "run_id": "run_529a6f87ea6e",
+      "id": "task_8359aebcae80",
+      "run_id": "run_7e15ae3d7184",
       "parent_id": null,
-      "created_by_terminal_handle": "term_e73c18ce-dad4-4500-ac56-bdca100a69cc",
-      "created_by_pane_key": "fe7b8e0e-fc63-4f6e-9635-bbd3391b9647:5ddbe6a5-4180-4b5b-a266-1d88638e4355",
-      "created_by_process_incarnation": "415f7251-d238-455e-a655-43a009d07243::/Projects/project@@baadbdd4:5f66115f-2c95-4db9-b0e0-1a1fa94c1799",
+      "created_by_terminal_handle": "term_4c09c9bf-f4aa-41d4-a4d5-299ae0943cbf",
+      "created_by_pane_key": "5231fe0d-731d-4c82-a8f0-3aac12929980:16dfe89e-95ab-45fa-8ff1-fc709a4abdca",
+      "created_by_process_incarnation": "ac64e4c0-a5e6-4979-84d1-6308590e5b03::/Projects/project@@06801346:9db8be1f-36b9-4012-a31b-396dde4bff7f",
       "created_by_run_generation": 1,
-      "task_title": "lane_01XVXNC author app",
-      "display_name": "lane_01XVXNC author app",
+      "task_title": "slow",
+      "display_name": "slow",
       "spec": "The brief.",
       "status": "ready",
       "deps": "[]",
       "result": null,
-      "created_at": "2026-12-15 06:56:28",
+      "created_at": "2026-12-25 03:29:18",
       "completed_at": null
     },
     "mutation": {
-      "requestId": "90a5d766-9b8a-4d91-99fa-b88d2421fb26",
+      "requestId": "1ff447a3-d8c1-467b-96e9-af4f980debbf",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

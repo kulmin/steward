@@ -29,7 +29,8 @@ on and can notify, and `steward alarm test` sends a test notification from where
 
 Everything steward keeps for a project lives inside the project root. `state/` (the event logs and blobs)
 syncs between machines. `local/` is machine-local and never synced: it holds every lane's worktree, on
-both backends, and plain lanes' logs (`local/worktrees/`), the lane locks and launch records (`local/lanes/`), the watcher state
+both backends, and plain lanes' logs (`local/worktrees/`), each lane's own folder for what it makes outside its
+worktree (`local/t/`), the lane locks and launch records (`local/lanes/`), the watcher state
 (`local/monitors/`) and the cache (`local/cache/`), which is rebuilt from the logs. Steward creates no
 directory under `~/.local/share`, `~/.local/state` or `~/.cache`, and `XDG_*` never moves a project's data.
 

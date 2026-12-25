@@ -1,0 +1,102 @@
+{
+  "id": "a7ceeaea-b667-448a-af46-ad4c204e2eae",
+  "ok": true,
+  "result": {
+    "workers": [
+      {
+        "dispatchId": "ctx_87c468262d08",
+        "taskId": "task_b6f26d3cdc07",
+        "runId": "run_5be1c36f4186",
+        "workerState": "ready",
+        "dispatchStatus": "dispatched",
+        "agentTerminalHandle": "term_25e2404a-c39f-4a2b-a20b-b24462ee0ebf",
+        "terminalState": "retained",
+        "coordinatedFrom": null,
+        "resource": {
+          "id": "wtr_780476aae8fe",
+          "ownershipState": "external",
+          "releaseState": "not_requested",
+          "retainedReason": "external_terminal",
+          "terminalHandle": "term_25e2404a-c39f-4a2b-a20b-b24462ee0ebf",
+          "worktreeId": "9aa81a6f-eb68-418c-baf5-4c9bc6f9b20f::/Projects/project/local/worktrees/lane_01MANP51J30G55WE165FCTN337",
+          "endpointId": "58053d20-ca32-4cfb-a3e4-86ea0925cf21",
+          "endpointIncarnation": "9aa81a6f-eb68-418c-baf5-4c9bc6f9b20f::/Projects/project/local/worktrees/lane_01MANP51J30G55WE165FCTN337@@408c3df9:9a5578c0-6980-4ac8-ac1a-8a2b87ca48d9",
+          "originDispatchId": "ctx_87c468262d08",
+          "ownerDispatchId": "ctx_87c468262d08",
+          "priorOwnerDispatchIds": [],
+          "releaseRequestedAt": null,
+          "releaseCompletedAt": null,
+          "releaseError": null,
+          "recoveryAttemptCount": 0,
+          "lastRecoveryAt": null,
+          "autoReleaseAt": null,
+          "archive": {
+            "source": null,
+            "status": null
+          }
+        },
+        "projection": {
+          "id": "ctx_87c468262d08",
+          "dispatchId": "ctx_87c468262d08",
+          "taskId": "task_b6f26d3cdc07",
+          "runId": "run_5be1c36f4186",
+          "role": "worker",
+          "parent": null,
+          "provider": null,
+          "host": {
+            "kind": "local",
+            "id": "local"
+          },
+          "workspace": {
+            "id": "9aa81a6f-eb68-418c-baf5-4c9bc6f9b20f::/Projects/project/local/worktrees/lane_01MANP51J30G55WE165FCTN337",
+            "kind": "folder_or_worktree"
+          },
+          "stage": {
+            "worker": "ready",
+            "dispatch": "dispatched",
+            "detail": "input_accepted",
+            "activity": "unknown"
+          },
+          "outcome": "in_progress",
+          "liveness": {
+            "verdict": "unverifiable",
+            "reason": "missing_status"
+          },
+          "evidence": {
+            "durable": true,
+            "liveStatus": "unavailable",
+            "lastObservedAt": null
+          },
+          "resource": {
+            "state": "external"
+          },
+          "nextAction": {
+            "kind": "none",
+            "argv": []
+          },
+          "attention": {
+            "categories": [
+              "unverifiable"
+            ],
+            "requiresAction": true
+          }
+        }
+      }
+    ],
+    "counts": {
+      "retained": 1
+    },
+    "page": {
+      "limit": 100,
+      "total": 1,
+      "hasMore": false,
+      "nextCursor": null
+    },
+    "scope": {
+      "source": "all"
+    }
+  },
+  "_meta": {
+    "runtimeId": "58053d20-ca32-4cfb-a3e4-86ea0925cf21"
+  }
+}

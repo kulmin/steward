@@ -1,15 +1,18 @@
 """The deletion of a tree and its walk (`filesystem.delete`, `filesystem.directories`): nothing deleted
-through a link, a tree below a directory the user may only search, all of it however deep, past a directory
-steward cannot search, and no climb out through a directory moved meanwhile."""
+through a link or while something is mounted in it, a tree below a directory the user may only search, all of
+it however deep, past a directory steward cannot search, and no climb out through a directory moved
+meanwhile."""
 
 import contextlib
 import errno
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from gitfixtures import HIDDEN
+from systemfixtures import write_script
 
 from steward import filesystem, linkcheck
 
@@ -32,6 +35,36 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
         assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
     tree.unlink()
     tree.write_text("a file a lane left in its place\n")
+    assert filesystem.delete(tree) is None and not os.path.lexists(tree)
+
+
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_a_tree_is_kept_whole_while_something_is_mounted_in_it_or_steward_cannot_tell(
+    tmp_path, monkeypatch, system
+):
+    # A mount a lane made in its folder or tree or over it may outlive its agent: by Linux's list or a Mac's,
+    # whatever the names hold, the removal deletes nothing until it is gone, nor is a size counted (#842). A
+    # btrfs subvolume, which has a device of its own but is no mount, goes as any folder.
+    tree, listing = Path(os.path.realpath(tmp_path)) / "tree", tmp_path / "listing"
+    (disk := tree / "a on b (1)").mkdir(parents=True)
+    (disk / "file").write_text("kept\n")
+    row, blank = "36 35 98:0 / {} rw - fuse h:/x rw\n", "\\040"
+    if system == "darwin":  # as Apple's mount.c prints it
+        row, blank = "h:/x on /y on {} (macfuse, nodev, mounted by owner)\n", " "
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(filesystem, "MOUNTINFO", listing)
+    monkeypatch.setattr(filesystem, "MOUNT", write_script(tmp_path / "mount", f"cat {listing}"))
+    for at, why in ((tree, "steward cannot tell"), (tree, filesystem.MOUNTED), (disk, filesystem.MOUNTED)):
+        if why == filesystem.MOUNTED:
+            listing.write_text(row.format("/") + row.format(str(at).replace(" ", blank)))
+        path, error = filesystem.delete(tree)
+        assert path == str(at) and error.strerror.startswith(why) and (disk / "file").exists()
+        assert filesystem.disk_use(tree).startswith("an unknown size")
+    listing.write_text(row.format("/") + row.format(f"{tree}2"))
+    look, own = os.fstat, disk.stat().st_ino
+    monkeypatch.setattr(
+        os, "fstat", lambda fd: os.stat_result((*(st := look(fd))[:2], st[2] + (st[1] == own), *st[3:]))
+    )
     assert filesystem.delete(tree) is None and not os.path.lexists(tree)
 
 

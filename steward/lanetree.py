@@ -180,14 +180,16 @@ def git_dirs(gitdir: Path) -> list[Path]:
 
 def removal(paths: Iterable[object]) -> str:
     """The words, never a command, that remove `paths` and all they hold, whichever of them is still there:
-    once no directory above them is a link, the check `linkcheck.followed` makes, their own directories made
-    readable, writable and searchable, which a deletion alone cannot always remove, and a link among them, a
-    path itself too, deleted alone. No command: every one that deletes follows a link on the path it is given.
-    The paths are the launch record's real ones (`dispatch.resolved`), never a lane's, or words that point at
-    one a lane named, which goes behind a marker (`Marked`). A retire's refusal to remove a tree and doctor's
-    step for a lane's leftover folder both say this, so the owner meets one wording (#687)."""
+    once no directory above them is a link, the check `linkcheck.followed` makes, and nothing is mounted in
+    them (#842), their own directories made readable, writable and searchable, which a deletion alone cannot
+    always remove, and a link among them, a path itself too, deleted alone. No command: every one that deletes
+    follows a link on the path it is given. The paths are the launch record's real ones (`dispatch.resolved`),
+    never a lane's, or words that point at one a lane named, which goes behind a marker (`Marked`). A retire's
+    refusal to remove a tree and doctor's step for a lane's leftover folder both say this, so the owner meets
+    one wording (#687)."""
     return (
-        f"check that no directory above {', '.join(map(str, paths))}, from / down, is a link, then make the "
-        "directories in each readable, writable and searchable by you (u+rwx) and delete it with all it "
-        "holds, a link alone, never what it points to"
+        f"check that no directory above {', '.join(map(str, paths))}, from / down, is a link, unmount "
+        "whatever is mounted at or in each, or the deletion empties that too, then make the directories "
+        "in each readable, writable and searchable by you (u+rwx) and delete it with all it holds, a link "
+        "alone, never what it points to"
     )

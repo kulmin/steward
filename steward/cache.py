@@ -30,8 +30,8 @@ from steward.refusals import Parted, Written
 # 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root; 10: lines of a
 # shape no reader takes, or a clock far ahead, skipped (`eventread.accepted`), the latter read again once
 # near; 11: `line` the event re-encoded, every control and non-ASCII character escaped;
-# 12: lane.sent (the `sent` status) projected, only from root
-SCHEMA_VERSION = 12
+# 12: lane.sent (the `sent` status) projected, only from root; 13: each check of the prs mirror names its app
+SCHEMA_VERSION = 13
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -68,9 +68,10 @@ CREATE TABLE attachments(id TEXT PRIMARY KEY, report_id TEXT, name TEXT, mime TE
 -- blob has arrived since (`report.arrived`).
 CREATE TABLE unindexed(report_id TEXT, section TEXT);
 -- A mirror `steward watch github` writes on every tick, never projected from the logs (DESIGN §3): a rebuild
--- empties it until the next tick. `checks` holds each check on the head as {name, source, state, started,
--- at}, `gate` the last gate verdict line on the head by the account the watcher polls as. `stale_at`, two of
--- the watcher's intervals after the snapshot (`updated_at`), is when its readers stop trusting it.
+-- empties it until the next tick. `checks` holds each check on the head as {name, source, app, state,
+-- started, at}, `gate` the last gate verdict line on the head by the account the watcher polls as.
+-- `stale_at`, two of the watcher's intervals after the snapshot (`updated_at`), is when its readers stop
+-- trusting it.
 CREATE TABLE prs(repo_id TEXT, number INTEGER, title TEXT, state TEXT, head TEXT, checks TEXT, gate TEXT,
     updated_at TEXT, stale_at TEXT, PRIMARY KEY(repo_id, number));
 -- One row per lease, from the event that took it (`event`), which places it in log order (`UNDER`).

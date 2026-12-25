@@ -203,6 +203,10 @@ timezone = "{local_timezone()}"
 # watch = false                 # true: `steward watch github` polls its open PRs
 # checks = []                   # the checks CI on a head must pass; none: every check seen must, once none
 # checks_settle = {config.DEFAULT_CHECKS_SETTLE}            # has appeared or completed for this many seconds
+# checks_app = ""               # github-actions: a check `checks` names counts only as that app's run,
+#                               # never as a commit status or another app's; empty: whoever made it.
+#                               # Every workflow of the repo runs as that same app, on any branch, so one
+#                               # that may write checks can still make a run of that name
 
 # One [[checks]] entry per health check of the project's own, which `steward watch checks <group>` runs:
 # [[checks]]

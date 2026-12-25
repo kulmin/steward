@@ -25,11 +25,12 @@ from steward.refusals import Refusal
 # `fsmonitor--daemon.ipc` the socket of the core.fsmonitor daemon, which outlives the lane's agent, and the
 # rest is git's bookkeeping. And what steward refuses on apart: the lock of a tree git keeps (`locked`,
 # `laneremove.remove`) and a stale index.lock, which no git reads, a detach naming it (`orcatree`); and all
-# below `modules` (`submodules.checked_out`).
+# below `modules` (`submodules.checked_out`). `..git.<hex>` is the tree's `.git` that a retire wrote and was
+# killed before it renamed it into the tree (`orcatree._relink`).
 CLEAN = re.compile(
     r"FETCH_HEAD|COMMIT_EDITMSG|MERGE_RR|EDIT_DESCRIPTION|REPLACE_EDITOBJ|gc\.log(\.lock)?"
     r"|info/sparse-checkout|index|commondir|gitdir|config\.worktree|sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})"
-    r"|fsmonitor--daemon\.ipc|locked|index\.lock|modules/.+"
+    r"|fsmonitor--daemon\.ipc|locked|index\.lock|modules/.+|\.\.git\.[0-9a-f]{16}"
 )
 # The refs a tree's own ref store keeps, whatever the format: HEAD, ORIG_HEAD, AUTO_MERGE (the tree a merge, a
 # rebase or a stash pop wrote out), REBASE_HEAD, which a rebase that stopped leaves once continued or skipped,

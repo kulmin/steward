@@ -26,7 +26,7 @@ from steward import keep, lanerecord, lanewatch
 lab = keepfixtures.lab
 
 TOKEN = "ghp_" + "a1B2" * 9
-LEAK = f"echo {TOKEN} > s; git add s; git commit -qm s"
+LEAK = f"printf %s '\\n{TOKEN}' > s; git add s; git commit -qm s"
 REMOVED = LEAK + "; git rm -q s; git commit -qm t; "
 DESIGN = Path(__file__).parents[1] / "docs" / "design" / "DESIGN.md"
 BEAT = ("steward", "lane", "heartbeat", "--phase", "testing")
@@ -136,7 +136,7 @@ NESTED += "for each in 'ignore all' 'path deps'; do git config -f .gitmodules su
 @pytest.mark.parametrize(
     ("commits", "does", "names", "lacks"),
     [
-        ("true", f"echo 'KEY={TOKEN}' > .env; git add .env", ".env (it, or its name, holds", TOKEN),
+        ("true", f"printf %s '\\n{TOKEN}' > .env; git add .env", ".env (it, or its name, holds", TOKEN),
         ("true", "head -c 5242881 /dev/zero > huge", "huge (over 5 MB", None),
         ("true", "git init -q nested; echo '* filter=x' > nested/.gitattributes", "nested (", None),
         ("true", "echo mine > git~1", "git~1 (`git add` does not take it", "mine"),

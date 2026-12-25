@@ -2452,13 +2452,14 @@ and never repeats an unchanged state:
     of the repository's or the lane's leads it elsewhere; the owner's global config applies, as to each of
     steward's.
   - "On GitHub" is what the clone's remote-tracking refs of `origin` hold, never another remote's.
-  - Nothing steward recognises as a secret (`scrub.found`) is sent. An uncommitted file that holds one, or a
-    new one whose name does, is left out. An unpushed commit that holds one, in a file or its message, stops
-    the save, and the lane is told the commit and the file, so it can amend it. In a commit, what is on GitHub
-    does not count; an uncommitted file is read whole, one only renamed or brought by a merge under way too. A
-    file the lane changes counts anew, with the strings GitHub already has in it: once such a change is
-    committed, nothing is saved until it is pushed. A name in a commit does not count. HEAD and the branch are
-    resolved once, so the commits read are the commits sent.
+  - Nothing steward recognises as a secret (`scrub.found`) is sent, nor a token right after a JSON escape in a
+    file or a message (`scrub.exposed`), so a harmless word shaped like one there counts too. An uncommitted
+    file that holds one, or a new one whose name does, is left out. An unpushed commit that holds one, in a
+    file or its message, stops the save, and the lane is told the commit and the file, so it can amend it. In
+    a commit, what is on GitHub does not count; an uncommitted file is read whole, one only renamed or brought
+    by a merge under way too. A file the lane changes counts anew, with the strings GitHub already has in it:
+    once such a change is committed, nothing is saved until it is pushed. A name in a commit does not count.
+    HEAD and the branch are resolved once, so the commits read are the commits sent.
   - Nothing is saved, and the lane is told so, where the text of anything git reads attributes from names a
     filter other than `lfs`, in a macro too: a `.gitattributes` of HEAD, of the branch's tip, of the index, of
     an `attr.tree` or the `GIT_ATTR_SOURCE` of the lane's environment, or anywhere in the tree, in an ignored

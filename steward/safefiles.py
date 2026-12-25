@@ -242,24 +242,28 @@ def contents(
     return content
 
 
-def replace(path: Path, text: str | bytes, *, top: Path) -> None:
-    """Make `text`, as UTF-8 or its bytes, the whole of the file at `path`, by a staging file beside it and a
-    rename, both in its directory as reached from `top` (`beneath`), made first. The staging file is new, at a
-    name no lane can predict (O_EXCL, O_NOFOLLOW), so no FIFO or link a lane plants beside `path` hangs the
-    write or sends it elsewhere (#208)."""
+def replace(path: Path, text: str | bytes, *, top: Path, aside: Path | None = None) -> None:
+    """Make `text`, as UTF-8 or its bytes, the whole of the file at `path`, by a staging file beside it, or in
+    the directory `aside` on its filesystem, and a rename, in its directory as reached from `top` (`beneath`),
+    made first. The staging file is new, at a name no lane can predict (O_EXCL, O_NOFOLLOW), so no FIFO or
+    link a lane plants beside `path` hangs the write or sends it elsewhere (#208)."""
     directory = beneath(top, path.parent, make=True)
     staging = f".{path.name}.{os.urandom(8).hex()}"
     try:
-        with named(path.with_name(staging), path):
-            descriptor = os.open(
-                staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory
-            )
-            try:
-                with os.fdopen(descriptor, "wb") as file:
-                    file.write(text.encode() if isinstance(text, str) else text)
-                os.replace(staging, path.name, src_dir_fd=directory, dst_dir_fd=directory)
-            except BaseException:
-                os.unlink(staging, dir_fd=directory)
-                raise
+        staged = beneath(aside.parent, aside) if aside else os.dup(directory)
+        try:
+            with named((aside or path.parent) / staging, path):
+                descriptor = os.open(
+                    staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=staged
+                )
+                try:
+                    with os.fdopen(descriptor, "wb") as file:
+                        file.write(text.encode() if isinstance(text, str) else text)
+                    os.replace(staging, path.name, src_dir_fd=staged, dst_dir_fd=directory)
+                except BaseException:
+                    os.unlink(staging, dir_fd=staged)
+                    raise
+        finally:
+            os.close(staged)
     finally:
         os.close(directory)

@@ -62,7 +62,9 @@ class OrcaTree:
         and without `gitdir` git neither lists it nor keeps it. Orca's `worktree rm` answers once its removal
         is done (`orcarepos.remove_worktree`), so steward's deletion never runs while Orca's git still could
         find no such tree, as once steward's took it, and prune every tree of the repo whose directory is gone
-        (#118). Orca answers a removal git refused (a `.git` the lane redirected, a file it cannot delete) as
+        (#118). Orca refuses a tree whose `.git` the lane redirected or made a link, at every retry, so
+        steward first puts back the one git made (`_relink`), and Orca then ends the tree's terminals, removes
+        it and drops its record (#841). Orca answers a removal git refused (a file it cannot delete) as
         an error once it ended it, and a retry of it alike, and one of a tree whose `.git` is gone as done,
         what is in it left: so steward then deletes what is left, and names whatever neither deletion took,
         as when a lane's read-only build stopped them (#275), at the tree's path, where `restored` puts back a
@@ -100,6 +102,11 @@ class OrcaTree:
             except Refused as error:
                 return [left(worktree, gitdir, "git could not detach it from its branch: ", *parts(error))]
             try:
+                _relink(tree, gitdir)
+            except OSError as error:
+                cause = Marked(("steward could not put back the `.git` git made there",))
+                return [left(worktree, gitdir, *cause.marked("The system said", *parts(error)))]
+            try:
                 orcarepos.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
                 # Whole, as Orca keeps it, or without the git link it took; not one whose removal Orca ended
@@ -126,6 +133,20 @@ class OrcaTree:
                 # Its tree is gone, so its record names no tree a later one may take the inode of (#702)
                 lanerecord.update_record(self.root, lane, identity=None)
                 return leftover
+
+
+def _relink(tree: Path, gitdir: Path) -> None:
+    """Put back the `.git` git made in the lane's `tree`, the one line that names its git directory, when a
+    link or a file of any other bytes is there, never through a link. One that is gone stays so: Orca removes
+    such a tree. The new one is written in the git directory and renamed over the other, so a retire cut off
+    at any step leaves the tree its `.git`, by which the next one checks it for work, and no file of steward's
+    in it."""
+    link, top, made = tree / ".git", tree.parent, os.fsencode(f"gitdir: {gitdir}\n")
+    with contextlib.suppress(OSError), safefiles.opened(link, top=top) as file:  # a link, a FIFO, no file
+        if os.read(file.fileno(), len(made) + 1) == made:  # never all of a file a lane may make any size
+            return
+    if os.path.lexists(link):
+        safefiles.replace(link, made, top=top, aside=gitdir)
 
 
 def _identity(path: Path) -> str | None:

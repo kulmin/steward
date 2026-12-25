@@ -1,22 +1,22 @@
 {
-  "id": "f43d80db-ee12-4a85-ae92-8d8e0682cf81",
+  "id": "8825cba8-6f0b-4e11-900f-fb7984aaaeaf",
   "ok": true,
   "result": {
     "terminal": {
-      "handle": "term_520c6e5b-877f-409d-8228-a19a7b175adb",
-      "ptyId": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XVXNC@@2877b287",
-      "incarnationId": "bfae7b87-6671-461d-91c4-ee45e1303fae",
+      "handle": "term_0cf41f56-b8e1-406e-b443-89b562b16dae",
+      "ptyId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4@@0d16d266",
+      "incarnationId": "fbdcee0a-e4de-4181-be27-429b32cd9b42",
       "orphaned": true,
-      "worktreeId": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XVXNC",
-      "worktreePath": "/Projects/project/local/worktrees/lane_01XVXNC",
-      "branch": "refs/heads/steward/lane_01xvxnc",
-      "tabId": "pty:d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XVXNC@@2877b287",
-      "leafId": "pty:d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XVXNC@@2877b287",
-      "title": "lane_01XVXNC",
+      "worktreeId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4",
+      "worktreePath": "/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4",
+      "branch": "refs/heads/steward/lane_01manm2ep3r3b3qydyev0q1yk4",
+      "tabId": "pty:87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4@@0d16d266",
+      "leafId": "pty:87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4@@0d16d266",
+      "title": "lane_01MANM2EP3R3B3QYDYEV0Q1YK4",
       "connected": false,
       "writable": false,
-      "lastOutputAt": 1797317848056,
-      "preview": "sage. Run `orca orchestration check --terminal term_520c6e5b-877f-409d-8228-a19a7b175adb`.\nsteward lane ask --question Live check: pick a or b? --options a,b: exit 0\nsteward lane check: exit 0\nsteward lane done --outcome succeeded --body Live check stand-in: heartbeat, ask and reply, done.: exit 0\n>",
+      "lastOutputAt": 1798169518628,
+      "preview": "eat --phase testing: exit 0\n● steward lane check: exit 0\n● steward lane ask --question 'Live check: pick a or b?' --options a,b: exit 0\n● rec terminal show --terminal term_0cf41f56-b8e1-406e-b443-89b562b16dae --json: exit 0\n● steward lane done --outcome succeeded --body 'Live check stand-in': exit 0",
       "exitCause": {
         "kind": "operator_close"
       },
@@ -27,6 +27,6 @@
     }
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

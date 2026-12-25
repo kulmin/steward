@@ -239,6 +239,11 @@ def unlimited(monkeypatch):
     monkeypatch.setattr(githubwatch, "_SAID", set(), raising=False)
 
 
+def slug(app):
+    """The slug GitHub gives the app of id `app`."""
+    return "github-actions" if app == 15368 else f"app-{app}"
+
+
 def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request", app=15368):
     """A check run of app `app` in check suite `suite`, a run of Actions workflow `workflow` on `event` unless
     `workflow` is None, on the head as the watcher's GraphQL reads it, started at `at` and completed then
@@ -255,7 +260,7 @@ def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_reques
         "completedAt": at if done else None,
         "checkSuite": {
             "databaseId": suite,
-            "app": {"databaseId": app},
+            "app": {"databaseId": app, "slug": slug(app)},
             "workflowRun": workflow and {"event": event, "workflow": {"databaseId": workflow}},
         },
     }

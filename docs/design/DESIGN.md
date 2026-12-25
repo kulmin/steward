@@ -517,9 +517,8 @@ takes descriptors.
   `orca`, the one in `$ORCA_CLI_BIN_DIR`, which Orca's terminals set there, else in `/Applications/Orca.app`,
   #610; never a bare `orca`, which may be another program, on Linux the GNOME screen reader) and
   which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite
-  proved (`orca.PROVEN`, orca-ide 1.4.317, whose answers on a scratch serve were compared with the recorded
-  ones, #772), else a WARN naming the
-  version to re-prove (#546); whether it is
+  proved (`orca.PROVEN`, orca-ide 1.4.322, whose answers on a scratch serve are the recorded ones, #841),
+  else a WARN naming the version to re-prove (#546); whether it is
   reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
   (`TMUX`, `STY` and `ZELLIJ` are unset; a tmux, screen or zellij server started from an Orca terminal hands its
@@ -833,10 +832,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   directory is gone, so steward never deletes while Orca's removal may still run (#118): orca-ide 1.4.269
   on answers `worktree rm` only once that removal ended, and steward deletes what is left only after Orca
   answered that it removed the tree (1.4.305 so answers one whose `.git` the lane deleted, all in it left),
-  has no record of it, or ended a removal git refused (`Failed to force delete worktree at …`, as for a
-  `.git` the lane redirected, which git refuses on every retry alike, Orca keeping its record of the tree),
-  and names whatever neither deletion took. Orca-ide 1.4.305 deletes a tree whose `.git` git's removal left
-  (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
+  has no record of it, or ended a removal git refused (`Failed to force delete worktree at …`, as for a file
+  it cannot delete, Orca keeping its record of the tree), and names whatever neither deletion took. A `.git`
+  the lane redirected or made a link, which 1.4.322 refuses at every retry before it ends the tree's
+  terminals, steward first puts back as git made it, so Orca ends them, removes the tree and drops its record
+  (#841): it writes the file in the lane's git directory and renames it over the changed one, so a retire cut
+  off at any step leaves the tree its `.git`, by which the next one checks it for work. Orca-ide 1.4.305 deletes a tree
+  whose `.git` git's removal left (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
   delete, also after steward stopped waiting for it, and so while a later retire deletes. Each time
   steward's deletion finds nothing at the tree's path, steward moves a directory of Orca's names
   (`.orca-trash-<uuid>`, `<name>-orca-restored-<uuid>`) with the device and inode the start recorded for
@@ -1160,7 +1162,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `info/sparse-checkout` (patterns, which `sparse-checkout disable` leaves), `sharedindex.<id>` (a split
   index's shared part, under `core.splitIndex`, kept after it is rewritten until git expires it),
   `fsmonitor--daemon.ipc` (the socket of the
-  `core.fsmonitor` daemon, which outlives the lane's agent), `index`, `commondir`, `gitdir` and
+  `core.fsmonitor` daemon, which outlives the lane's agent), `..git.<hex>` (the tree's `.git` that a retire
+  wrote and was killed before it renamed it into the tree, #841), `index`, `commondir`, `gitdir` and
   `config.worktree`; and what steward refuses on apart, `locked` (a tree git keeps), a stale `index.lock`,
   which no git reads and a detach names, and all below `modules` (submodules, below). A failed `tag -a` leaves
   its message in `TAG_EDITMSG`, which counts. The tree's own refs: `HEAD`, `ORIG_HEAD`, `AUTO_MERGE` (the tree
@@ -2643,7 +2646,12 @@ and never repeats an unchanged state:
   it, and a namesake in another workflow, or the same workflow's run on another event, is judged too. CI
   has failed once any check seen completed otherwise than success, neutral or skipped. A repo's `checks = [...]` names the checks a
   head must pass, and CI has passed once every named check completed successfully, whatever other checks
-  still run. With no list, it has passed once every check seen completed successfully and none appeared or
+  still run. A repo's `checks_app = "github-actions"` names the one app, by the slug GitHub gives it and shows
+  on each check run it made, whose runs count for the checks `checks` names: a commit status of such a name,
+  which whoever may write to the repository can set by hand, or another app's run of it is as if it were not
+  there, and what waits for the check names who made it instead (#850). Without `checks` it is refused, as it
+  would guard nothing. The limit: any workflow of the repository runs as `github-actions`.
+  With no list, it has passed once every check seen completed successfully and none appeared or
   completed within the last `checks_settle` seconds (60 by default), by GitHub's own times (a check run's
   completion, a status's creation), so the gh read and the cache agree at the same clock. The limit: a check
   that starts after that window is missed; name the checks to close it. A head with no check is pending.
@@ -2885,7 +2893,7 @@ lanes(id PK /*lane_<ulid>*/, dispatch_id /*Orca only*/, task_id, run_id, host, n
       started_at, done_at, retired_at, retire_receipt JSON, redispatched_as)
 expectations(id PK, lane, what, check_cmd, created_at, due_at, msg_id, state /*open|met|overdue|closed*/,
              met_at, closed_reason)
-prs(repo_id, number, title, state, head, checks JSON /*{name, source, state, started, at} each*/,
+prs(repo_id, number, title, state, head, checks JSON /*{name, source, app, state, started, at} each*/,
     gate /*last verdict line*/, updated_at, stale_at, PRIMARY KEY(repo_id, number))
     -- mirror, written by `watch github` each tick (§2), never logged
 pr_heads(repo_id, pr, sha, first_seen, ci_final)

@@ -1,11 +1,11 @@
 {
-  "id": "7ffcb767-8f55-4a57-b1a6-fcf5db3cc925",
+  "id": "9093ce73-6c65-46e8-bf34-0e1a2393b60d",
   "ok": false,
   "error": {
     "code": "runtime_error",
-    "message": "Failed to force delete worktree at /Projects/project/local/worktrees/probe_a. fatal: validation failed, cannot remove working tree: '/Projects/project/local/worktrees/probe_a' does not point back to '.git/worktrees/probe_a'"
+    "message": "Orca cannot confirm the checkout at /Projects/project/local/worktrees/probe_a, so it left the folder in place. Inspect the folder before removing it."
   },
   "_meta": {
-    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
   }
 }

@@ -5,14 +5,16 @@ worktree of a repo Orca has, or one git made less than FAKE_ORCA_SCAN_DELAY seco
 discovered yet (it rescans every 30 s).
 
 FAKE_ORCA_RM_FAILS fails `worktree rm`, which otherwise answers once its removal is done, as orca-ide 1.4.269
-on waits for Orca's removal, and a removal git refused with Orca's error (recorded:
-`worktree-rm-refused.json`), Orca keeping its record of the tree, as orca-ide 1.4.305 does: a tree whose
-`.git` is gone it drops from git and answers removed, what is in it left, and one whose `.git` git's removal
-left it moves aside to `.orca-trash-<uuid>`, deletes there and names what it could not delete (recorded:
-`worktree-rm-trashed.json`); it deletes no branch. The removal runs apart from the CLI, as Orca's own, so it
-goes on when its caller stops waiting; with FAKE_ORCA_RM_GATE it starts only once the file that names exists,
-the state's `removing` naming the tree from when the removal runs apart from the CLI until it is done.
-`worktree set` keeps the name and links it is given, which `worktree show` then answers.
+on waits for Orca's removal, and a removal git refused with Orca's error, Orca keeping its record of the tree,
+as orca-ide 1.4.305 does. A tree whose `.git` does not name its git directory, or is a link to it, Orca
+refuses before it touches it, as 1.4.322 does (recorded: `worktree-rm-refused.json`,
+`worktree-rm-linked.json`); one whose `.git` is gone it drops from git and answers removed, what is in it
+left, and one whose `.git` git's removal left it moves aside to `.orca-trash-<uuid>`, deletes there and names
+what it could not delete (recorded: `worktree-rm-trashed.json`); it deletes no branch. The removal runs apart
+from the CLI, as Orca's own, so it goes on when its caller stops waiting; with FAKE_ORCA_RM_GATE it starts
+only once the file that names exists, the state's `removing` naming the tree from when the removal runs apart
+from the CLI until it is done. `worktree set` keeps the name and links it is given, which `worktree show` then
+answers.
 
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
 repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
@@ -155,6 +157,13 @@ def worktree_rm(args):
     gitdir = discovered(path)
     if not gitdir:
         emit(fixture("worktree-not-found"), 1)
+    link = path / ".git"
+    if os.path.lexists(link) and (link.is_symlink() or not names(link, gitdir)):
+        own = link.is_symlink() and os.path.realpath(link) == os.path.realpath(gitdir)
+        answer = fixture("worktree-rm-linked" if own else "worktree-rm-refused")
+        said = answer["error"]["message"]
+        answer["error"]["message"] = re.sub(r"/[^ ]*/local/worktrees/[^ ,]+", lambda _: str(path), said)
+        emit(answer, 1)
     refused = mark("refused", path.name)
     refused.unlink(missing_ok=True)
     removal = os.fork()
@@ -205,10 +214,16 @@ def worktree_rm(args):
             os._exit(0)
     os.waitpid(removal, 0)
     if refused.exists():
-        answer = fixture("worktree-rm-refused")
+        answer = fixture("worktree-rm-trashed")
         answer["error"]["message"] = f"Failed to force delete worktree at {path}. {refused.read_text()}"
         emit(answer, 1)
     ok(fixture("worktree-rm")["result"])
+
+
+def names(link, gitdir):
+    """Whether a tree's `.git` is the file git writes there, naming the tree's git directory."""
+    named = link.read_text().strip().removeprefix("gitdir: ") if link.is_file() else ""
+    return os.path.realpath(link.parent / named) == os.path.realpath(gitdir)
 
 
 def trashed(path):

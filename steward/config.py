@@ -46,6 +46,8 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # A GitHub repo, `owner/name`, as GitHub names one, never `.` nor `..` for a name: a project's repo, and a
 # submodule's that a URL relative to it names (`submodules._github`).
 SLUG = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?\Z)[A-Za-z0-9._-]+")
+# A GitHub app's slug, which GitHub gives to one app alone
+APP = re.compile(r"[a-z0-9_-]+")
 # A machine's ssh address, a host, `user@host` or a name of ssh's own config: never one ssh reads as an option
 SSH_ADDRESS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]*")
 DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
@@ -84,6 +86,7 @@ class Repo(NamedTuple):
     setup: str
     watch: bool  # whether `steward watch github` polls its open PRs
     checks: tuple[str, ...]  # the checks CI on a head must pass; none: every check seen, once settled
+    checks_app: str  # the slug of the GitHub app whose runs alone count for `checks`; empty: any maker's
     checks_settle: int  # seconds no check may appear or complete before CI with no `checks` has passed
 
 
@@ -270,9 +273,14 @@ def load(root: Path) -> Config:
                 setup=table.get("setup", str, ""),
                 watch=table.get("watch", bool, False),
                 checks=table.strings("checks"),
+                checks_app=table.get("checks_app", str, ""),
                 checks_settle=table.get("checks_settle", int, DEFAULT_CHECKS_SETTLE),
             )
         )
+        if (app := repos[-1].checks_app) and not APP.fullmatch(app):
+            raise table.error("checks_app", f"must be a GitHub app's slug, as github-actions, not {app!r}")
+        if app and not repos[-1].checks:  # it would guard nothing
+            raise table.error("checks_app", "needs `checks`, the checks the app has to have made")
         if repos[-1].checks_settle < 0:
             raise table.error("checks_settle", f"must be 0 or more seconds, not {repos[-1].checks_settle}")
 

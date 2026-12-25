@@ -6,6 +6,7 @@ import pytest
 
 from steward import config, doctor
 
+REPO = '[[repos]]\nname = "app"\nslug = "o/a"\n'
 CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
 
 
@@ -32,6 +33,10 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         # ssh would read it as an option
         ('[[machines]]\nname = "far"\nssh = "-oProxyCommand=id"\nroot = "/r"', "machines[0].ssh"),
         ('[[machines]]\nname = "far"\nssh = "far"\nroot = "r"', "machines[0].root"),
+        # GitHub's name of the app, not its slug, would match no run
+        (f'{REPO}checks = ["test"]\nchecks_app = "GitHub Actions"', "repos[0].checks_app"),
+        # With no `checks` it would guard nothing
+        (f'{REPO}checks_app = "github-actions"', "repos[0].checks_app"),
         (CHECK + CHECK, "checks[1].name"),
         (CHECK.replace('group = "g"', 'group = "../g"'), "checks[0].group"),
         # One lock and monitor file on a case-folding filesystem, as macOS's
@@ -68,6 +73,8 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         "keepassxc-cli-relative",
         "machine-ssh-option",
         "machine-root-relative",
+        "checks-app-name",
+        "checks-app-without-checks",
         "check-name-twice",
         "check-group-path",
         "check-groups-fold-alike",

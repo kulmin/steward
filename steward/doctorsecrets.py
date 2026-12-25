@@ -4,10 +4,12 @@ that holds a secret-shaped string, and each file `secret get --to-file` left (`s
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 from steward import dispatch, eventread, safefiles, scrub, secretrequest, secrettool, shapes
@@ -15,10 +17,13 @@ from steward.config import Config
 from steward.refusals import Marked, Written
 
 # What the secret scan found in each file, in `local/`, which a file whose size, mtime and inode are unchanged
-# reuses while the scrub's patterns are too: a rescan of every log and blob takes seconds once they hold some
-# tens of MiB
+# reuses while the scrub's patterns are too: a rescan of every log and blob takes over a minute once they hold
+# some 2 GB
 SCANNED = "secret-scan.json"
 SCAN = {"path": str, "size": int, "mtime": int, "inode": int, "scrub": str, "found": str}
+# Seconds of a scan after which it keeps what it has found so far, so one that is cut off, by a signal or its
+# caller's time limit, loses no more than that and the file it was reading (#839)
+KEEP_EVERY = 2
 # A JSON escape, which a day file, a Codex lane's log (`codex exec --json`) and a moved field's blob hold for
 # the character it stands for
 ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
@@ -53,12 +58,18 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     its agent's output. And each file a `secret get --to-file` of this host made that is still there, by
     this host's record of them in `local/` alone (`secretrequest.left`), never a path a lane may write into
     the log (#451). A file is read again only once it or the scrub's patterns changed since the last scan
-    (SCANNED), whose entries are untrusted: one without every key is dropped, and its file read again. A place
+    (SCANNED), whose entries are untrusted: one without every key is dropped, and its file read again. A scan
+    keeps its entries as it goes (KEEP_EVERY), so the next one goes on from where a cut one ended. A place
     that cannot be read is a WARN by its path."""
     local = safefiles.local_dir(root)
     entries = shapes.stored(local / SCANNED, [SCAN], top=local) or []
     memo = {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
-    found, kept = [], []
+    found, kept, saved = [], {}, time.monotonic()
+
+    def keep(entries: dict[str, dict]) -> None:
+        with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
+            safefiles.replace(local / SCANNED, json.dumps([*entries.values()]), top=local)
+
     # As `eventread.log_files` lists them, each unreadable directory a WARN
     hosts = [
         host for host in _entries(eventread.log_dir(root), found, dirs=True) if not host.name.startswith(".")
@@ -96,12 +107,14 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
                 ("WARN", f"{path} cannot be scanned for secrets: {getattr(error, 'strerror', None) or error}")
             )
             continue
-        kept.append(entry)
+        kept[str(path)] = entry
+        if entry is not memo.get(str(path)) and time.monotonic() - saved >= KEEP_EVERY:
+            keep(memo | kept)  # with the entries of the files this scan has yet to reach
+            saved = time.monotonic()
         if entry.get("found"):
             rotate = "rotate that secret, and remove it there"
             found.append(("FAIL", f"{path} holds a secret-shaped string ({entry['found']}), {why}: {rotate}"))
-    with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
-        safefiles.replace(local / SCANNED, json.dumps(kept), top=local)
+    keep(kept)
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
     found += [
         ("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in secretrequest.left(root)
@@ -119,14 +132,16 @@ def _scanned(content: bytes, decoded: bool | None) -> str | None:
     moved field's that is no text does: every blob that parses as one, and a text that only starts like one,
     told without building a parse."""
     views = [content]
-    # A lone surrogate's escape stands for no UTF-8 character, so its bytes stay its own
     if decoded or (decoded is None and re.match(rb"[ \t\n\r]*+[{[]", content)):
-        views.append(
-            scrub.replaced(
-                ESCAPE, content, lambda each: json.loads(b'"%s"' % each[0]).encode(errors="surrogatepass")
-            )
-        )
+        views.append(scrub.replaced(ESCAPE, content, lambda each: _unescaped(each[0])))
     return next(filter(None, map(scrub.found, views)), None)
+
+
+@functools.lru_cache(maxsize=1024)  # a text repeats a few escapes, and each parse costs more than the rest
+def _unescaped(escape: bytes) -> bytes:
+    """The character a JSON escape stands for. A lone surrogate's stands for no UTF-8 character, so its bytes
+    stay its own."""
+    return json.loads(b'"%s"' % escape).encode(errors="surrogatepass")
 
 
 def _entries(directory: Path, unread: list[tuple[str, ...]], *, dirs: bool = False) -> list[Path]:

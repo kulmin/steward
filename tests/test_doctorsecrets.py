@@ -1,6 +1,7 @@
 """Doctor's `secret` and `secret.scan` lines (`doctorsecrets`): where it finds the backend's tool, a
 secret-shaped string in the logs or blobs, and a file `get --to-file` left."""
 
+import contextlib
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from steward import (
     eventread,
     events,
     lanerecord,
+    safefiles,
     scrub,
     secretclient,
     secretrequest,
@@ -63,6 +65,7 @@ FOUND = [
     "a blob of JSON lines",
     "a line cut short",
     "a duplicate key",
+    "an escaped letter after a token",
     "an escaped color",
     "an escaped ESC",
     "an escaped C1",
@@ -77,11 +80,14 @@ ESC = chr(0x1B)
 # What stands right before a token in a stored line, which JSON writes as an escape
 BEFORE = {"an escaped color": f"{ESC}[1m", "an escaped ESC": ESC, "an escaped C1": chr(0x9B)}
 # A day file's line whose token its JSON escape's letter guards, cut short or whole; one whose token a
-# duplicate key's later value hides from a parse
+# duplicate key's later value hides from a parse; one whose token only the text as stored shows, as the letter
+# an escape there stands for makes it too long
 STORED = {
     "a line cut short": json.dumps({"kind": "note", "data": {"text": f"a\n{TOKEN}"}})[:-2],
     "a new escape view": json.dumps({"kind": "note", "data": {"text": f"a\n{TOKEN}"}}),
     "a duplicate key": json.dumps({"kind": "note", "data": {"text": TOKEN}})[:-2] + ', "text": "x"}}',
+    "an escaped letter after a token": '{"kind": "note", "data": {"text": "AKIA'
+    + 'IOSFODNN7EXAMPLE\\u0041"}}',
 }
 
 
@@ -161,7 +167,8 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         printed = {"type": "item.completed", "item": {"aggregated_output": f"# deploy token\n{TOKEN}\n"}}
         path.write_text(json.dumps(printed) + "\n")
     if found not in ("a file left", "a long path", "a path through a link"):
-        pattern = "new key" if found == "a new pattern" else "GitHub token"
+        named = {"a new pattern": "new key", "an escaped letter after a token": "AWS access key id"}
+        pattern = named.get(found, "GitHub token")
         flagged = [("FAIL", f"{path} holds a secret-shaped string ({pattern}), {why}: {rotate}")]
         assert scanned(project) == flagged and scanned(project) == flagged
         return
@@ -184,6 +191,44 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     assert scanned(project) == [("WARN", f"{remove}. The file: {out}")] == scanned(project)
     out.unlink()
     assert clean(project)
+
+
+def test_a_scan_cut_off_part_of_the_way_keeps_what_it_read_and_the_next_goes_on_from_there(
+    project, monkeypatch
+):
+    # At the third of four blobs, by what a signal raises: neither a first scan nor one after a blob changed
+    # makes the next one read again a blob that was done, before the cut or by a scan before it
+    blobs = [project / "state" / "blobs" / "ab" / ("ab" + f"{number:062}") for number in range(4)]
+    blobs[0].parent.mkdir(parents=True)
+    for blob in blobs:
+        blob.write_text(f"{blob.name}\n")
+    blobs[0].write_text(f"KEY={TOKEN}\n")
+    monkeypatch.setattr(doctorsecrets, "KEEP_EVERY", 0)
+    contents = safefiles.contents
+
+    def reads(cut=None):
+        read = []
+
+        def reading(path, **options):
+            if path in blobs:
+                if path == cut:
+                    raise KeyboardInterrupt
+                read.append(path)
+            return contents(path, **options)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(safefiles, "contents", reading)
+            with pytest.raises(KeyboardInterrupt) if cut else contextlib.nullcontext():
+                [(status, detail)] = doctorsecrets.scan(project, {})
+                assert status == "FAIL" and detail.startswith(f"{blobs[0]} holds ")
+        return read
+
+    assert reads(cut=blobs[2]) == blobs[:2]
+    assert reads() == blobs[2:]
+    for blob in blobs[1:3]:
+        blob.write_text("changed since\n")
+    assert reads(cut=blobs[2]) == [blobs[1]]
+    assert reads() == [blobs[2]]
 
 
 @pytest.mark.parametrize(

@@ -41,8 +41,8 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     if removal != "refused start":
         lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
         if lost:
-            link = Path(lanerecord.owned(lab.root, lane)["worktree"], ".git")
-            asked = f'case "$*" in *"worktree rm"*) rm "{link}";; esac'
+            took = "cd '{worktree}' && rm .git README".format(**lanerecord.owned(lab.root, lane))
+            asked = f'case "$*" in *"worktree rm"*) {took};; esac'
             write_script(fake_bin / "orca-ide", f"{asked}\n{ORCA_FAKES['stateful']}")
         result = steward("lane", "retire", lane, cwd=lab.root)
         named = "could not remove the "
@@ -66,18 +66,22 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
 
     monkeypatch.delenv("FAKE_ORCA_FAILS")
     # The tree Orca kept is checked, launched or not, so work the owner added since is kept (#70), its `.git`
-    # lost too, which then leaves the removal to the owner (#864); what steward left there is none.
-    (worktree / "notes").write_text("the owner's\n")
-    again = steward("lane", "retire", lane, cwd=lab.root)
+    # and a tracked file lost too, as Orca's removal may take them (#864); what steward left there is none.
     why = "lost its git link" if lost else "holds work"
-    held = f"{kept(lab.root, lane)}: the worktree {worktree} {why}; "
-    assert again.returncode == 1 and held in again.stderr and worktree.is_dir()
-    assert "the work there (uncommitted changes); keep what you need; " in again.stderr
-    assert (worktree / "notes").read_text() == "the owner's\n"
-    if lost:
+    for name in ("notes", "README") if lost else ("notes",):
+        (worktree / name).write_text("the owner's\n")
+        again = steward("lane", "retire", lane, cwd=lab.root)
+        held = f"{kept(lab.root, lane)}: the worktree {worktree} {why}; "
+        assert again.returncode == 1 and held in again.stderr and worktree.is_dir()
+        assert "the work there (uncommitted changes); keep what you need; " in again.stderr
+        assert (worktree / name).read_text() == "the owner's\n"
+        (worktree / name).unlink()
+    if lost:  # a commit too, and what the refusal says to do works
+        own = ("--git-dir", lanerecord.owned(lab.root, lane)["gitdir"], "--work-tree", str(worktree))
+        git(*own, "commit", "--quiet", "--allow-empty", "-m", "late", cwd=worktree)
+        again = steward("lane", "retire", lane, cwd=lab.root)
+        assert again.returncode == 1 and "(1 commits not pushed, at HEAD" in again.stderr, again.stderr
         assert removed_as_told(again.stderr)
-    else:
-        (worktree / "notes").unlink()
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"

@@ -207,7 +207,7 @@ def retire(
         launch = laneremove.completed(root, lane, launch)
         kept = _stop(backend, lane, launch, agent_stopped)
         reasons: list[tuple[str, ...]] = [kept] if kept else []
-        head = launch.get("removing")  # what is left of a removal keeps its receipt
+        head = launch.get("removing")  # what is left of a removal that took the link keeps its receipt
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
         gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
         # A tree a lane made a link on the way to or inside its git directory, or whose path leads elsewhere
@@ -244,11 +244,13 @@ def retire(
             linked = not present or lanetree.whole(worktree, gitdir)
             # A tree whose git link is gone, or was never recorded (a start cut off before it recorded the git
             # directory, or an older steward's record), is refused: the tree's own `.git` is the lane's to
-            # redirect. Only the receipt of a removal of steward's (`removing`, see `laneremove.remove`)
+            # redirect. Only a removal of steward's that took the link (`removing`, see `laneremove.remove`)
             # says it holds no work: an earlier retire's, which found it clean and pushed at that head, its
             # agent stopped, or a refused start's, before any agent ran there. A link lost any other way may
             # have left work that only its git directory still reads, and the step deletes (#70, #79, #112).
-            head = None if linked else launch.get("removing")
+            # While that still counts as a worktree's, what was added since is looked for all the same (#864).
+            receipt = launch.get("removing")
+            head = None if linked or lanetree.counts_as_worktrees(gitdir) else receipt
             # A start killed before its checkout left no work either: no index, and a `.git` at most (#608),
             # which a tree steward cannot list never shows
             index = gitdir is not None and os.path.lexists(gitdir / "index")
@@ -270,9 +272,12 @@ def retire(
                     # tree with submodules steward cannot check is refused first.
                     slug = _slug(root, lane, launch)
                     source = root / "src" / launch["repo"]
+                    if receipt and not linked:  # the tracked files the removal took go back, none replaced
+                        with contextlib.suppress(Refused):  # one that cannot counts as a change below
+                            owngit.lane_git(source, launch, "checkout-index", "--all", "--quiet")
                     subs = submodules.checked_out(source, lane, launch, slug)
                     head, work, said, saved = lanework.work(source, launch, slug, subs)
-                    if not linked:
+                    if not linked and (work or not receipt):
                         says = " lost its git link; "
                     elif not work:
                         says = None

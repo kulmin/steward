@@ -986,13 +986,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   left; `doctor` names it (`lane.tmp`), and a retire again deletes it. A
   git directory steward counts as no worktree's is neither detached nor handed to Orca, but left to
   steward's deletion alone. A later retire does not check again what a removal of steward's left once it took
-  the tree's git link, whatever is at the tree's path without that link or a git directory steward counts as
-  no worktree's, while the launch record holds that removal's receipt (`removing`, which only a retire whose
+  the tree's git directory, or enough of it that steward counts it as no worktree's, whatever is at the
+  tree's path, while the launch record holds that removal's receipt (`removing`, which only a retire whose
   checks found the tree clean and pushed, or a refused start before any agent ran there, first writes, and a
-  removal that leaves a git directory steward counts as a worktree's clears, the tree's `.git` lost or not,
-  #864). Anything else with a git directory is checked again, launched or not, so work its owner added since
-  is kept, and whatever is at the tree's path without its link, or with none on record, is refused
-  without that receipt, since only the receipt says it holds no work.
+  removal that leaves the link whole clears). When the removal took the tree's git link alone, as Orca's may
+  before it fails, the retire first puts back each tracked file that is missing, which the removal took,
+  replacing none, then checks the tree through its git directory: it refuses for what was added since, a
+  file, a change or a commit, and else goes on with the removal (#864). Anything else with a git directory is
+  checked again, launched or not, so work its owner added since is kept, and whatever is at the tree's path
+  without its link, or with none on record, is refused without that receipt, since only the receipt says it
+  held no work.
   Steward looks first, before anything is removed (`followed`): a link a lane made at or on the
   way to the tree or its git directory, or in that git directory where git can reach it, which a sandboxed
   lane writes, keeps all of both, and the refusal names it, or what keeps steward from telling, and says

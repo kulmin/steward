@@ -130,22 +130,28 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
-@pytest.mark.parametrize("move", ["moved back", "refused", "moved back, started before #574"])
+@pytest.mark.parametrize(
+    "move", ["moved back", "refused", "moved back, started before #574", "none, its `.git` gone first"]
+)
 def test_a_tree_orca_moved_aside_after_steward_stopped_waiting_is_named_until_retired(lab, monkeypatch, move):
     # A read-only build keeps git's removal from deleting the lane's top, so orca-ide 1.4.305 moves the tree
     # to `.orca-trash-<uuid>` and leaves there what it cannot delete, after steward stopped waiting for its
     # `worktree rm`; git's removal took the tree's git directory, so the next retire asks Orca nothing. That
     # retire finds the tree by the identity its start recorded, or a start before #574 its first retire did,
     # and moves it back, where it names what is left, or, when it cannot move it, names where it is; it never
-    # retires with the tree left there (#574).
+    # retires with the tree left there (#574). When only the tree's `.git` was gone as steward stopped
+    # waiting, Orca leaves the tree at its path, and the next retire finishes that removal too (#864).
     lab.ignore("ro/")
-    lab.set_behaviour("mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d && chmod 555 .; exec sleep 60")
+    first = move.endswith("gone first")
+    top = "" if first else " && chmod 555 ."
+    lab.set_behaviour(f"mkdir -p ro/d && touch ro/d/f && chmod 555 ro/d{top}; exec sleep 60")
     removed = lab.tmp / "removed"
     monkeypatch.setenv("FAKE_ORCA_RM_GATE", str(removed))
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     launch = lanerecord.owned(lab.root, lane)
     worktree, state, call = Path(launch["worktree"]), lab.orca / "state.json", orca.call
-    lab.wait(lambda: not os.access(worktree, os.W_OK), what="the lane's build", lane=lane)
+    built = worktree / "ro" / "d" if first else worktree
+    lab.wait(lambda: built.exists() and not os.access(built, os.W_OK), what="the lane's build", lane=lane)
     if move == "moved back, started before #574":
         launch = lanerecord.update_record(lab.root, lane, identity=None)
 
@@ -154,6 +160,8 @@ def test_a_tree_orca_moved_aside_after_steward_stopped_waiting_is_named_until_re
             return call(environ, *args, **kwargs)
         with contextlib.suppress(orca.Ended):  # once Orca's removal runs, which the gate holds
             call(environ, *args, until=lambda: json.loads(state.read_text())["removing"], every=0.05)
+        if first:
+            (worktree / ".git").unlink()
         raise orca.Unanswered("worktree rm did not answer within 120 s")
 
     with monkeypatch.context() as patched:
@@ -163,8 +171,8 @@ def test_a_tree_orca_moved_aside_after_steward_stopped_waiting_is_named_until_re
     assert "worktree rm did not answer within 120 s" in "".join(left)
     removed.touch()
     lab.wait(lambda: not json.loads(state.read_text())["removing"], what="Orca's removal")
-    (trash,) = worktree.parent.glob(".orca-trash-*")
-    assert not worktree.exists() and not Path(launch["gitdir"]).exists()
+    (trash,) = [worktree] if first else worktree.parent.glob(".orca-trash-*")
+    assert worktree.exists() == first and not Path(launch["gitdir"]).exists()
     assert (trash / "ro" / "d" / "f").exists()
 
     if move == "refused":

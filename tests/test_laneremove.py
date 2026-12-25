@@ -5,6 +5,7 @@ directory removed, and what a lane made that Python 3.11 raises on, or a tree gi
 
 import contextlib
 import errno
+import json
 import os
 import shutil
 import subprocess
@@ -21,7 +22,7 @@ from lanefixtures import git, kept
 from plainfixtures import AS_STEP, worktree_of
 from systemfixtures import needs, write_script
 
-from steward import agenttmp, cli, filesystem, lanerecord, laneremove, lanes, linkcheck
+from steward import agenttmp, cli, doctorlanes, filesystem, lanerecord, laneremove, lanes, linkcheck
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -221,6 +222,8 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         )
         assert retired.returncode == 1 and gone + why in retired.stderr and gitdir.is_dir(), retired.stderr
         assert retired.stderr.count(AS_STEP) == (where == "the owner's tree"), retired.stderr
+        # The retire found it clean and took it, so doctor names no work lost with it
+        assert doctorlanes.missing_worktrees({lane: lanerecord.owned(lab.root, lane)}) == []
     if where == "the owner's tree":
         assert git("status", "--porcelain", cwd=elsewhere) == ""
 
@@ -242,6 +245,7 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
             for row in (("the git directory", "nothing"), ("both", "nothing"))
         ),
         ("orca", "the tree", "a file at the tree"),
+        ("plain", "the tree and all its git directory", "nothing"),
     ],
     indirect=["either_lab"],
 )
@@ -253,18 +257,22 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     # running as the user, may put a file or a FIFO at the tree's path or its git directory's. Once
     # the owner follows the remedy, the next retire deletes what is left, that file too, at the path the lane
     # owns: no permission change would make it deletable (#275). A link found there is never followed but
-    # refused and named (#214).
+    # refused and named (#214). A read-only git directory keeps its HEAD, by which the next retire looks at
+    # the tree: the tracked files the removal took, `.gitignore` too, are no change of the lane's (#864).
     lab = either_lab
     lab.ignore("cache/")
     # In the git directory, in its own refs, where empty directories hold no work.
-    build = "cache" if kept == "the tree" else '"$(git rev-parse --absolute-git-dir)"/refs/cache'
+    own, whole = '"$(git rev-parse --absolute-git-dir)"', kept.endswith("all its git directory")
+    build = "cache" if kept.startswith("the tree") else f"{own}/refs/cache"
     top = " ." if kept == "both" else ""  # the tree's own top too, which keeps its `.git`
+    if whole:
+        build, top = "cache", f" && touch cache/module/out && chmod 555 cache/module {own}"
     lane = lab.worked("--kind", "author", did=f"mkdir -p {build}/module && chmod 555 {build}{top}")
     launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     readonly = [
-        worktree / "cache" if kept == "the tree" else gitdir / "refs" / "cache",
-        *([worktree] if top else []),
+        worktree / "cache" if kept.startswith("the tree") else gitdir / "refs" / "cache",
+        *([worktree / "cache" / "module", gitdir] if whole else [worktree] if top else []),
     ]
     try:
         stopped = steward("lane", "retire", lane, cwd=lab.root)
@@ -353,13 +361,17 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
     [
         *((backend, directory) for backend in ("plain", "orca") for directory in ("there", "gone")),
         ("orca", "locked, a file gone, as Orca removes it"),
+        ("orca", "locked, a file and its `.git` gone, as Orca refuses to"),
     ],
     indirect=["either_lab"],
 )
-def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, fake_bin, directory):
+def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(
+    either_lab, monkeypatch, fake_bin, directory
+):
     # Git refuses to remove a locked tree, as Orca does, and so does steward: the retire keeps all of it, the
     # lock, its git directory and HEAD, and names the lock, which once the owner lifts it, the retire removes.
-    # So too when the lock comes, and a file goes, only once Orca was asked to remove the tree (#846).
+    # So too when the lock comes, and a file goes, only once Orca was asked to remove the tree (#846). When
+    # its `.git` went too as Orca refused, that file is the removal's, and Orca, asked again, drops it (#864).
     lab = either_lab
     lane = lab.worked("--kind", "author")
     launch = lanerecord.owned(lab.root, lane)
@@ -367,9 +379,15 @@ def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, 
     late, tracked = directory.startswith("locked"), worktree / "README"
     if late:
         git("checkout", "--quiet", "--detach", cwd=worktree)  # as the retire does before it asks Orca
-        locks = f"git -C '{lab.source}' worktree lock '{worktree}'; rm '{tracked}'"
+        lost = "`.git`" in directory
+        took = f"'{tracked}'" + (f" '{worktree / '.git'}'" if lost else "")
+        locks = f"git -C '{lab.source}' worktree lock '{worktree}'; rm {took}"
         asked = f'case "$*" in *"worktree rm"*) {locks};; esac'
         write_script(fake_bin / "orca-ide", f"{asked}\n{ORCA_FAKES['stateful']}")
+        if lost:
+            with monkeypatch.context() as patched:
+                patched.setenv("FAKE_ORCA_FAILS", "worktree rm")
+                assert steward("lane", "retire", lane, cwd=lab.root).returncode == 1
     else:
         git("worktree", "lock", str(worktree), cwd=lab.source)
     head = (gitdir / "HEAD").read_text()
@@ -382,8 +400,11 @@ def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, 
     assert (gitdir / "HEAD").read_text() == head and worktree.exists() == (directory != "gone")
     git("worktree", "unlock", str(worktree), cwd=lab.source)
     if late:
-        assert not tracked.exists()
-        git("checkout", "--", tracked.name, cwd=worktree)  # missing, it counts as the lane's work
+        if not lost:
+            assert not tracked.exists()
+            git("checkout", "--", tracked.name, cwd=worktree)  # missing, it counts as the lane's work
         write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and not gitdir.exists() and not worktree.exists(), retired.stderr
+    if late:
+        assert str(worktree) not in json.loads((lab.orca / "state.json").read_text())["worktrees"]

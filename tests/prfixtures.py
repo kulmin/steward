@@ -11,14 +11,17 @@ from helpers import steward
 from lanefixtures import build, git
 from systemfixtures import write_script
 
-from steward import cache, githubwatch, locks, safefiles
+from steward import cache, ci, githubwatch, locks, safefiles
 
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
 # as gh fails on a later page. The watcher's poll is answered from the PRs `pulls` holds, open or not, for the
-# one repo it names, each PR it asks for by number too, the first 100 checks on each head and the last 100
-# reviews of each PR, as GitHub answers: a number `pulls` lacks is an error beside the rest, which fails gh,
-# and a string fails it all. Each repo's issues come from `issues`, by its slug, 100 at a time in the order of
+# first repo it names, any other having none, each PR it asks for by number too, with as many checks, suites
+# and reviews as it asks for, as GitHub answers: a number `pulls` lacks is an error beside the rest, which
+# fails gh, and a string, or a poll for more than 500,000 nodes, fails it all.
+# A head's rollup holds no check of an Actions run on an event `rolled_up` leaves out, as GitHub's; its check
+# suites hold the runs of all, read by the suites' ids, and `pr ready` reads the head's commit alone.
+# Each repo's issues come from `issues`, by its slug, 100 at a time in the order of
 # their last change and number, which its cursors hold, as GitHub's do: an issue whose title is null cannot be
 # read, and a cursor of another form, or a string for the issues, is an error in their place. The checks on a
 # head and the reviews of a PR are paged too, and a check or a review that is a string fails that read with
@@ -40,13 +43,40 @@ def origin(*command):
     if done.returncode:
         sys.exit("gh: Not Found (HTTP 404)")
     return done.stdout
+def on_head(pull):
+    return pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"]
+def rolled_up(node):
+    run = isinstance(node, dict) and node.get("checkSuite", {}).get("workflowRun")
+    return not run or run["event"] in ("pull_request", "push")
+def suites(pull):
+    held = {}
+    for node in on_head(pull):
+        if isinstance(node, dict) and "checkSuite" in node:
+            held.setdefault(node["checkSuite"]["id"], []).append(node)
+    return held
+def suite(id, runs):
+    done = all(run["status"] == "COMPLETED" for run in runs)
+    at = max(run["completedAt"] or run["startedAt"] for run in runs)
+    run = runs[0]["checkSuite"]["workflowRun"] and {"id": f"WFR_{id}"}
+    return {"id": id, "status": "COMPLETED" if done else "QUEUED", "updatedAt": at, "workflowRun": run}
+def page_of(connection):
+    size = re.search(connection + r"\\((?:first|last): (\\d+)\\)", args[-1])
+    return int(size[1]) if size else 0
 def first(pull):
     pull = json.loads(json.dumps(pull))
-    rollup = pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
-    nodes = rollup["contexts"]["nodes"]
-    rollup["contexts"] = {"pageInfo": {"hasNextPage": len(nodes) > 100}, "nodes": nodes[:100]}
+    commit = pull["commits"]["nodes"][0]["commit"]
+    listed = [suite(id, runs) for id, runs in suites(pull).items()]
+    page = page_of("checkSuites")
+    commit["checkSuites"] = {"pageInfo": {"hasPreviousPage": len(listed) > page}, "nodes": listed[-page:]}
+    nodes = [node for node in on_head(pull) if rolled_up(node)]
+    page = page_of("contexts")
+    contexts = {"pageInfo": {"hasNextPage": len(nodes) > page}, "nodes": nodes[:page]}
+    commit["statusCheckRollup"]["contexts"] = contexts
+    if not nodes:
+        commit["statusCheckRollup"] = None
     reviews = pull["reviews"]["nodes"]
-    pull["reviews"] = {"pageInfo": {"hasPreviousPage": len(reviews) > 100}, "nodes": reviews[-100:]}
+    page = page_of("reviews")
+    pull["reviews"] = {"pageInfo": {"hasPreviousPage": len(reviews) > page}, "nodes": reviews[-page:]}
     return pull
 def paged(nodes, connection):
     for node in nodes:
@@ -60,6 +90,10 @@ node = next((arg.removeprefix("id=") for arg in args if arg.startswith("id=")), 
 if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
     if isinstance(served["pulls"], str):
         sys.exit(served["pulls"])
+    # A repo's 100 PRs, each with its head and these pages, and 100 issues, each with one item of its timeline
+    repos = args[-1].count("pulls: pullRequests(")
+    if repos * 100 * (4 + sum(map(page_of, ("checkSuites", "contexts", "reviews")))) > 500_000:
+        sys.exit("gh: the query exceeds the maximum limit of 500,000 nodes")
     pulls = {pull["number"]: pull for pull in served["pulls"]}
     numbers = [int(n) for n in re.findall(r"p(\\d+): pullRequest", args[-1])]
     repo = {"pulls": {"nodes": [first(pull) for pull in pulls.values() if pull["state"] == "OPEN"]}}
@@ -70,6 +104,7 @@ if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
         if n not in pulls
     ]
     answer = {"data": {"viewer": {"login": served["login"]}, "r0": repo}}
+    answer["data"] |= {f"r{index}": {"pulls": {"nodes": []}} for index in range(1, repos)}
     asked = r'(i\\d+): repository\\(owner: "(.+?)", name: "(.+?)"\\) { issues\\(states: OPEN, '
     asked += r"(last|first): 100(?:, after: (.+?))?, orderBy"
     for alias, owner, name, end, after in re.findall(asked, args[-1]):
@@ -89,9 +124,27 @@ if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
     print(json.dumps(answer | ({"errors": errors} if errors else {})))
     if errors:
         sys.exit("gh: GraphQL: " + errors[0]["message"])
+elif args[:2] == ["api", "graphql"] and "object(oid: " in args[-1]:
+    oid = re.search(r'object\\(oid: "(\\w+)"\\)', args[-1])[1]
+    head = next(first(pull) for pull in served["pulls"] if pull["headRefOid"] == oid)
+    print(json.dumps({"data": {"repository": {"object": head["commits"]["nodes"][0]["commit"]}}}))
+elif args[:2] == ["api", "graphql"] and "nodes(ids: " in args[-1]:
+    if served.get("unread"):
+        sys.exit(served["unread"])
+    held = {id: runs for pull in served["pulls"] for id, runs in suites(pull).items()}
+    found = []
+    for id in json.loads(re.search(r"ids: (\\[.*?\\])", args[-1])[1]):
+        info = {"hasNextPage": len(held[id]) > 100}
+        found.append({"id": id, "checkRuns": {"pageInfo": info, "nodes": held[id][:100]}})
+    print(json.dumps({"data": {"nodes": found}}))
+elif args[:2] == ["api", "graphql"] and any("on CheckSuite" in arg for arg in args):
+    paged(next(suites(pull)[node] for pull in served["pulls"] if node in suites(pull)), "checkRuns")
+elif args[:2] == ["api", "graphql"] and any("on Commit" in arg for arg in args):
+    head = next(pull for pull in served["pulls"] if pull["commits"]["nodes"][0]["commit"]["id"] == node)
+    paged([suite(id, runs) for id, runs in suites(head).items()], "checkSuites")
 elif args[:2] == ["api", "graphql"] and any("on StatusCheckRollup" in arg for arg in args):
-    rollups = [pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"] for pull in served["pulls"]]
-    paged(next(rollup["contexts"]["nodes"] for rollup in rollups if rollup["id"] == node), "contexts")
+    heads = [pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["id"] for pull in served["pulls"]]
+    paged([each for each in on_head(served["pulls"][heads.index(node)]) if rolled_up(each)], "contexts")
 elif args[:2] == ["api", "graphql"] and any("on PullRequest" in arg for arg in args):
     paged(next(pull["reviews"]["nodes"] for pull in served["pulls"] if pull["id"] == node), "reviews")
 elif args[:2] == ["pr", "view"]:
@@ -165,8 +218,8 @@ def threads(*resolved, commits=1):
 
 def served(head):
     """GitHub ready to merge PR #7 at `head`: a later CLEAN on page 2 of the reviews overrides an earlier
-    verdict, and a review after it that is no verdict does not; CI passed, by a check run and by a status
-    whose latest overrides an earlier failure; every commit is verified and every thread, on two pages,
+    verdict, and a review after it that is no verdict does not; CI passed, by a check run and by a
+    status; every commit is verified and every thread, on two pages,
     resolved."""
     reply = {**review("", head), "body": "Thanks, fixed."}
     return {
@@ -182,9 +235,7 @@ def served(head):
         },
         "login": LOGIN,
         "reviews": [[review("CHANGES REQUESTED", head)], [review("CLEAN", head), reply]],
-        "runs": [{"workflow_runs": []}],
-        "check-runs": [{"check_runs": [{"name": "test", "status": "completed", "conclusion": "success"}]}],
-        "statuses": [[{"context": "deploy", "state": "success"}, {"context": "deploy", "state": "failure"}]],
+        "pulls": [pull(head, *PASSED)],
         "commits": [[{"sha": head, "commit": {"verification": {"verified": True}}}]],
         "graphql": [threads(True), threads(True)],
     }
@@ -234,9 +285,10 @@ RUNNING = {"queued", "in_progress"}  # the states of a check the rows serve that
 @pytest.fixture(autouse=True)
 def unlimited(monkeypatch):
     """No rate-limited answer an earlier row's watcher met holds this row's back, and no line it said keeps
-    this row's from being said."""
+    this row's from being said, and no check suite it read is this row's."""
     monkeypatch.setattr(githubwatch, "_LIMITED", {"times": 0, "until": 0.0}, raising=False)
     monkeypatch.setattr(githubwatch, "_SAID", set(), raising=False)
+    monkeypatch.setattr(ci, "_READ", {}, raising=False)
 
 
 def slug(app):
@@ -259,7 +311,7 @@ def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_reques
         "startedAt": at,
         "completedAt": at if done else None,
         "checkSuite": {
-            "databaseId": suite,
+            "id": f"CS_{suite}",
             "app": {"databaseId": app, "slug": slug(app)},
             "workflowRun": workflow and {"event": event, "workflow": {"databaseId": workflow}},
         },
@@ -268,8 +320,9 @@ def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_reques
 
 def pull(head, *checks, state="OPEN", reviews=(), number=7):
     """PR `number` of kulmin/app at `head` as the watcher's GraphQL reads it, every check on its head on one
-    page, which the fake gh pages as GitHub does."""
+    page, which the fake gh pages, and leaves out of the rollup, as GitHub does."""
     rollup = {"id": f"SCR_{number}_{head}", "contexts": {"nodes": list(checks)}}
+    commit = {"id": f"C_{number}_{head}", "statusCheckRollup": rollup}
     return {
         "id": f"PR_{number}",
         "number": number,
@@ -277,9 +330,12 @@ def pull(head, *checks, state="OPEN", reviews=(), number=7):
         "state": state,
         "headRefOid": head,
         "mergeCommit": {"oid": "m" * 40} if state == "MERGED" else None,
-        "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]},
+        "commits": {"nodes": [{"commit": commit}]},
         "reviews": {"nodes": list(reviews)},
     }
+
+
+PASSED = (check("test"), check("deploy", app=None))  # the checks on the head `served` serves
 
 
 @contextlib.contextmanager

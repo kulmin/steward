@@ -1,5 +1,6 @@
 """gh, GitHub's command line, as steward runs it: one call, bounded in time, that refuses with what gh said
-(`gh`), and the JSON pages `gh api --paginate` prints (`pages`, `items`)."""
+(`gh`), the JSON pages `gh api --paginate` prints (`pages`, `items`), and a GraphQL connection past its
+first page (`every`)."""
 
 from __future__ import annotations
 
@@ -53,3 +54,17 @@ def pages(text: str) -> list:
 def items(text: str) -> list:
     """The items of a REST list that `gh api --paginate` printed, every page's."""
     return [item for page in pages(text) for item in page]
+
+
+def every(node: dict, connection: str, kind: str, fields: str) -> list[dict]:
+    """Every item of `connection` on `node`, a `kind` read with its id and a first page of them: those, or,
+    when GitHub says there are more, all of them read again, `fields` of each, one request per 100."""
+    if not any(node[connection]["pageInfo"].values()):
+        return node[connection]["nodes"]
+    query = f"""query($id: ID!, $endCursor: String) {{ node(id: $id) {{ ... on {kind} {{
+      {connection}(first: 100, after: $endCursor) {{
+        pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }}
+      }}
+    }} }} }}"""
+    read = pages(gh("api", "graphql", "--paginate", "-f", f"query={query}", "-f", f"id={node['id']}"))
+    return [item for page in read for item in page["data"]["node"][connection]["nodes"]]

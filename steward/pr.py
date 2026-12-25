@@ -319,45 +319,14 @@ def merge(root: Path, repo: config.Repo, number: int, record: str) -> list[tuple
 
 
 def _checks(slug: str, head: str) -> list[dict]:
-    """CI on `head` as GitHub's REST API reports it, check runs and commit statuses, each as {name, source,
-    app, state, started, at}, as `githubwatch._transitions` makes them of the watcher's GraphQL; a check run's
-    workflow and event are its check suite's workflow run's. The combined /status reads "pending" when there
-    is no status, so the list itself is read: of each context, the latest status, which GitHub lists first."""
-    runs = github.pages(
-        github.gh("api", "--paginate", f"repos/{slug}/actions/runs?head_sha={head}&per_page=100")
-    )
-    workflows = {
-        run["check_suite_id"]: (run["workflow_id"], run["event"])
-        for page in runs
-        for run in page["workflow_runs"]
-    }
-    pages = github.pages(
-        github.gh("api", "--paginate", f"repos/{slug}/commits/{head}/check-runs?per_page=100")
-    )
-    checks = [
-        {
-            "name": run["name"],
-            "source": ci.source(
-                (run.get("app") or {}).get("id"), workflows.get((run.get("check_suite") or {}).get("id"))
-            ),
-            "app": (run.get("app") or {}).get("slug"),
-            "state": run["conclusion"] or run["status"],
-            "started": run.get("started_at"),
-            "at": run.get("completed_at"),
-        }
-        for page in pages
-        for run in page["check_runs"]
-    ]
-    statuses: dict[str, dict] = {}
-    for status in github.items(
-        github.gh("api", "--paginate", f"repos/{slug}/commits/{head}/statuses?per_page=100")
-    ):
-        context, at = status["context"], status.get("created_at")
-        statuses.setdefault(
-            context,
-            {"name": context, "source": None, "app": None, "state": status["state"], "started": at, "at": at},
-        )
-    return checks + list(statuses.values())
+    """Every check on `head` as GitHub reports it now, read as the github watcher reads it."""
+    owner, name = slug.split("/")
+    query = f"""{{ repository(owner: "{owner}", name: "{name}") {{
+      object(oid: "{head}") {{ ... on Commit {{ {ci.HEAD} }} }}
+    }} }}"""
+    answer = json.loads(github.gh("api", "graphql", "-f", f"query={query}"))
+    nodes, left = ci.rolled(answer["data"]["repository"]["object"])
+    return ci.checks([*nodes, *(run for found in ci.runs(left).values() for run in found)])
 
 
 def _conflict(slug: str, head: str, base: str) -> tuple[str, list[tuple[str, ...]]]:

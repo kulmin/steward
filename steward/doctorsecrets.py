@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from steward import dispatch, eventread, safefiles, scrub, secretrequest, secrettool, shapes
+from steward import dispatch, eventread, plainargv, safefiles, scrub, secretrequest, secrettool, shapes
 from steward.config import Config
 from steward.refusals import Marked, Written
 
@@ -26,8 +26,8 @@ SCAN = {"path": Path, "size": int, "mtime": NUMBER, "inode": NUMBER, "scrub": st
 # Seconds of a scan after which it keeps what it has found so far, so one that is cut off, by a signal or its
 # caller's time limit, loses no more than that and the file it was reading (#839)
 KEEP_EVERY = 2
-# A JSON escape, which a day file, a Codex lane's log (`codex exec --json`) and a moved field's blob hold for
-# the character it stands for
+# A JSON escape, which a day file, the log of a lane whose agent prints JSON (`plainargv.prints_json`) and a
+# moved field's blob hold for the character it stands for
 ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 
 
@@ -95,10 +95,14 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     patterns = [(name, each.pattern, each.flags) for name, each in views]
     version = hashlib.sha256(repr(patterns).encode()).hexdigest()
     made, agents = "which no write of steward's makes", "which its lane's agent printed"
-    # Whether each file's text is JSON (`_scanned`): a day file's and a Codex lane's log are by construction,
-    # and a blob's (None) by its first byte. A lane's log is read as text alone only when a readable launch
-    # record names another agent, as without one it may be Codex's
-    text = {f"{lane}.log" for lane, launch in launches.items() if launch.get("agent") not in (None, "codex")}
+    # Whether each file's text is JSON (`_scanned`): a day file's is by construction, and a blob's (None) by
+    # its first byte. A lane's log is read as text alone only when a readable launch record says that its
+    # agent prints text, as without one it may be JSON
+    text = {
+        f"{lane}.log"
+        for lane, launch in launches.items()
+        if (agent := launch.get("agent")) and not plainargv.prints_json(agent, launch.get("argv") or [])
+    }
     files = [
         *((day, made, True) for day in logs),
         *((blob, made, None) for blob in stored),

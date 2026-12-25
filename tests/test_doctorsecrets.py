@@ -55,12 +55,19 @@ def test_doctor_names_the_backend_and_where_it_finds_secret_tool(vault, project,
     assert ("secret", "OK", f"{named}keepassxc-cli at {tool}") in checks()
 
 
+# The arguments of a Claude lane that prints JSON, as `plain.claude_args` may give them
+JSON_CLAUDE = {
+    "a Claude lane log, stream-json": ["--verbose", "--output-format", "stream-json"],
+    "a Claude lane log, =stream-json": ["--verbose", "--output-format=stream-json"],
+    "a Claude lane log, json last": ["--output-format=text", "--output-format", "json"],
+}
 FOUND = [
     "a day file",
     "a blob",
     "a lane log",
     "a colored lane log",
     "a Codex lane log",
+    *JSON_CLAUDE,
     "a moved list's blob",
     "a blob of JSON lines",
     "a line cut short",
@@ -103,12 +110,13 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     # A secret-shaped string no write of steward's makes, though a JSON escape's letter stands right before
     # it, by the file and the pattern alone, at every scan, also once the file is read no more; one appended
     # to a file scanned before; one a lane's agent printed into its log, also right after a color or in a
-    # Codex lane's JSON lines, whether or not steward can read its launch record; one in a moved list's blob,
-    # in a blob of JSON lines, which is no one JSON value but starts as one, or in a line cut short or behind
-    # a duplicate key; one right after a color, ESC or a C1 in a stored line, as the write path refuses it;
-    # one a pattern or a view added since a scan saw the file clean finds. And a file `get --to-file` of this
-    # host made while it is there, however long its path, by this host's record, which names it by the path it
-    # resolves to.
+    # Codex lane's JSON lines, whether or not steward can read its launch record, or in a Claude lane's whose
+    # arguments make it print JSON, also once a scan read that log as text and saw it clean (#852); one in a
+    # moved list's blob, in a blob of JSON lines, which is no one JSON value but starts as one, or in a line
+    # cut short or behind a duplicate key; one right after a color, ESC or a C1 in a stored line, as the write
+    # path refuses it; one a pattern or a view added since a scan saw the file clean finds. And a file `get
+    # --to-file` of this host made while it is there, however long its path, by this host's record, which
+    # names it by the path it resolves to.
     if found == "a long path":
         needs("paths past 1024 bytes")
     rotate = "rotate that secret, and remove it there"
@@ -158,7 +166,7 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         with monkeypatch.context() as patched:
             patched.setattr(doctorsecrets, "ESCAPE", re.compile(rb"(?!)"))
             assert clean(project)
-    if found in ("a lane log", "a colored lane log", "a Codex lane log"):
+    if found in ("a lane log", "a colored lane log", "a Codex lane log", *JSON_CLAUDE):
         path = project / "local" / "worktrees" / "lane_x.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"KEY={TOKEN}\n" if found == "a lane log" else f"KEY={ESC}[31m{TOKEN}{ESC}[0m\n")
@@ -166,6 +174,12 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     if found == "a Codex lane log":  # `codex exec --json`
         printed = {"type": "item.completed", "item": {"aggregated_output": f"# deploy token\n{TOKEN}\n"}}
         path.write_text(json.dumps(printed) + "\n")
+    if found in JSON_CLAUDE:
+        printed = {"type": "result", "result": f"# deploy token\n{TOKEN}\n"}
+        path.write_text(json.dumps(printed) + "\n")
+        lanerecord.write_record(project, "lane_x", {"backend": "plain", "agent": "claude"})
+        assert clean(project)
+        lanerecord.update_record(project, "lane_x", argv=["claude", "-p", *JSON_CLAUDE[found]])
     if found not in ("a file left", "a long path", "a path through a link"):
         named = {"a new pattern": "new key", "an escaped letter after a token": "AWS access key id"}
         pattern = named.get(found, "GitHub token")
@@ -311,17 +325,23 @@ def test_doctor_tells_the_owner_to_remove_no_file_a_lane_names(vault, project, t
     assert clean(project)
 
 
-def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, project):
-    # Quoted JSON in a Claude lane's log, and in a blob of text, is text, where `\n` is two characters: a
-    # token-shaped word after one is no finding, as its write passed. A blob is never removed, so a false FAIL
-    # there would stay; the log's, scanned before its launch record is there, goes once it is (#847).
+@pytest.mark.parametrize(
+    "argv",
+    [["claude", "-p"], ["claude", "-p", "--output-format", "json", "--output-format=text"]],
+    ids=["plain", "text last"],
+)
+def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, project, argv):
+    # Quoted JSON in the log of a Claude lane that prints text, and in a blob of text, is text, where `\n` is
+    # two characters: a token-shaped word after one is no finding, as its write passed. A blob is never
+    # removed, so a false FAIL there would stay; the log's, scanned before its launch record is there, goes
+    # once it is (#847).
     quoted = '{"x":"a\\nsk-learn-compatible-estimators"}'
     log = project / "local" / "worktrees" / "lane_x.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(quoted + "\n")
     [(status, _)] = scanned(project)
     assert status == "FAIL"
-    lanerecord.write_record(project, "lane_x", {"backend": "plain", "agent": "claude"})
+    lanerecord.write_record(project, "lane_x", {"backend": "plain", "agent": "claude", "argv": argv})
     assert steward("blob", "put", stdin=f"run: {quoted}\n", cwd=project).returncode == 0
     assert clean(project)
 

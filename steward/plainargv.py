@@ -1,9 +1,10 @@
 """A plain lane's agent's argv (DESIGN §2): its headless launch with the narrowest permissions that still run
 it (`launch_args`), and the same resumed in its session (`relaunch_args`), which a session id must be fit to
-name (`resumable`)."""
+name (`resumable`); and whether an agent of that argv prints JSON (`prints_json`)."""
 
 from __future__ import annotations
 
+import itertools
 import re
 from pathlib import Path
 
@@ -23,6 +24,7 @@ NO_SERVERS_CODEX = [
 # A session id (a UUID, as Claude and Codex make them), never an option, and bounded: the lane may write it,
 # and a relaunch's `lane.resumed` holds it
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+CLAUDE_FORMAT = "--output-format"  # `text`, its default, or `json` or `stream-json`, which print JSON
 
 
 def launch_args(
@@ -88,6 +90,18 @@ def launch_args(
         noask.NO_ASK_CODEX,
     ]
     return argv + list(config.codex_args)
+
+
+def prints_json(agent: str, argv: list[str]) -> bool:
+    """Whether the agent prints JSON: Codex always (`launch_args`), and Claude when `plain.claude_args` gives
+    it a format other than text, as `--output-format json` or `--output-format=json`, the last one given
+    counting, as Claude reads it (verified, claude 2.1.358)."""
+    formats = [
+        following if argument == CLAUDE_FORMAT else argument.partition("=")[2]
+        for argument, following in itertools.pairwise([*argv, ""])
+        if argument.partition("=")[0] == CLAUDE_FORMAT
+    ]
+    return agent == "codex" or (bool(formats) and formats[-1] != "text")
 
 
 def _toml(path: object) -> str:

@@ -25,14 +25,14 @@ def test_a_claude_lane_s_worktree_is_recorded_trusted_in_claude_s_config_and_not
     # that worktree trusted before the launch, as Orca does for every agent it launches: that one record,
     # under Claude's own lock, the rest of the file as Claude wrote it, byte for byte, and its mode kept.
     config = Path(os.environ["HOME"]) / ".claude.json"
-    config.chmod(0o600)
+    config.chmod(0o640)
     lab.set_behaviour("exec sleep 60")
     lanes_ = [lab.started("--kind", "author") for _ in range(2)]
     trees = [data_of(lab, lane, "lane.started")["worktree"] for lane in lanes_]
     trusted = {tree: {"hasTrustDialogAccepted": True} for tree in trees}
     expected = {**CLAUDE_CONFIG, "projects": {**CLAUDE_CONFIG["projects"], **trusted}}
     assert config.read_text() == claude_config(expected)
-    assert config.stat().st_mode & 0o777 == 0o600 and not Path(f"{config}.lock").exists()
+    assert config.stat().st_mode & 0o777 == 0o640 and not Path(f"{config}.lock").exists()
 
 
 @pytest.mark.parametrize(

@@ -42,21 +42,21 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
 def test_a_tree_is_kept_whole_while_something_is_mounted_in_it_or_steward_cannot_tell(
     tmp_path, monkeypatch, system
 ):
-    # A lane may mount a remote or another disk in its folder or tree, or over it, and the mount may outlive
-    # its agent: by the system's list, as Linux's /proc writes it or a Mac's `mount` prints it, the removal
-    # deletes nothing until it is gone, and its size is not counted (#842). A btrfs subvolume, which has a
-    # device of its own but is no mount, goes as any folder.
+    # A mount a lane made in its folder or tree or over it may outlive its agent: by Linux's list or a Mac's,
+    # whatever the names hold, the removal deletes nothing until it is gone, nor is a size counted (#842). A
+    # btrfs subvolume, which has a device of its own but is no mount, goes as any folder.
     tree, listing = Path(os.path.realpath(tmp_path)) / "tree", tmp_path / "listing"
-    (disk := tree / "a b").mkdir(parents=True)
+    (disk := tree / "a on b (1)").mkdir(parents=True)
     (disk / "file").write_text("kept\n")
-    row = "36 35 98:0 / {} rw - fuse h:/x rw\n" if system == "linux" else "h:/x on {} (macfuse, nodev)\n"
+    row, blank = "36 35 98:0 / {} rw - fuse h:/x rw\n", "\\040"
+    if system == "darwin":  # as Apple's mount.c prints it
+        row, blank = "h:/x on /y on {} (macfuse, nodev, mounted by owner)\n", " "
     monkeypatch.setattr(sys, "platform", system)
     monkeypatch.setattr(filesystem, "MOUNTINFO", listing)
     monkeypatch.setattr(filesystem, "MOUNT", write_script(tmp_path / "mount", f"cat {listing}"))
     for at, why in ((tree, "steward cannot tell"), (tree, filesystem.MOUNTED), (disk, filesystem.MOUNTED)):
         if why == filesystem.MOUNTED:
-            named = str(at).replace(" ", "\\040") if system == "linux" else at
-            listing.write_text(row.format("/") + row.format(named))
+            listing.write_text(row.format("/") + row.format(str(at).replace(" ", blank)))
         path, error = filesystem.delete(tree)
         assert path == str(at) and error.strerror.startswith(why) and (disk / "file").exists()
         assert filesystem.disk_use(tree).startswith("an unknown size")

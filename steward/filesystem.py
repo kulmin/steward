@@ -125,8 +125,8 @@ def mounted(path: Path) -> tuple[str, OSError] | None:
     too, but no btrfs subvolume, a folder with a device of its own; or `path` when steward cannot read that,
     never taken for none (DESIGN §6.6); and why, as `delete` returns it; else None."""
     try:
-        if sys.platform == "darwin":  # `<what> on <where> (<options>)`, a line break in `<where>` as it is
-            found = re.findall(rb"^.*? on (/.*?)(?: \([^()]*\))?$", process.answer([MOUNT]), re.MULTILINE)
+        if sys.platform == "darwin":  # `<what> on <where> (<options>)`, unescaped, so from each ` on /`
+            found = re.findall(rb"(?= on (/.*?)(?: \([^()]*\))?$)", process.answer([MOUNT]), re.MULTILINE)
         else:  # `<where>` is the fifth field, a blank, a line break and `\` in it as `\<octal>`
             rows = [line.split(b" ")[4] for line in Path(MOUNTINFO).read_bytes().split(b"\n") if line]
             found = [re.sub(rb"\\([0-7]{3})", lambda code: bytes([int(code[1], 8)]), row) for row in rows]

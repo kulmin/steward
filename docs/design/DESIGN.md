@@ -633,11 +633,10 @@ takes descriptors.
   says what it takes too, and what the lane's own folder does. The same line names what a lane left where no
   retire looks (#842, `doctorlanes.outside_folders`): each folder of this user's in `~/.cache`, `TMPDIR` or
   `/tmp` whose name carries, in any case, the id of a lane this host's record says is retired. Never one with
-  the id of any other lane, stopped ones too, as it may be resumed, or of one this host has no record of,
-  which it cannot tell about; nor one a process works in, any while the processes cannot be listed, or a link.
-  It counts what they take for 5 seconds in all, shared evenly, and past that says `at least`. Doctor names no
-  docker container or volume: the lane contract has a lane remove its own, and steward deletes none, as an
-  unused volume may hold the only copy of something.
+  the id of any other lane, a stopped one's too, as it may be resumed, nor one a process works in, any while
+  the processes cannot be listed, or a link. It counts what they take for 5 seconds in all, shared evenly, and
+  past that says `at least`. Doctor names no docker container or volume: the lane contract has a lane remove
+  its own, and steward deletes none, as an unused volume may hold the only copy of something.
 - **Left processes** (`lane.process`): the coordinator's `doctor` warns about each process of this user's whose
   working directory is a deleted folder in `local/worktrees/`, or was below one, by PID, program, age and
   memory, never its arguments: the five largest by memory, then a count of the rest (#776). None in a tree

@@ -18,7 +18,7 @@ from helpers import steward
 from lanefixtures import orca_lab, plain_lab
 from plainfixtures import at_depth, supervise
 
-from steward import agenttmp, cli, doctor, filesystem, lanerecord, laneremove, lanes, plainrelaunch
+from steward import agenttmp, cli, doctor, lanerecord, laneremove, lanes, plainrelaunch
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -279,7 +279,6 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delattr(os, "O_PATH", raising=False)
     monkeypatch.setattr(os, "O_NOFOLLOW_ANY", 0, raising=False)  # Linux has none; the path is real
-    monkeypatch.setattr(filesystem, "mounted", lambda path: None)  # nor a Mac's `mount`
     folders = f"{scratch}/var/folders/zz/T/"
     monkeypatch.setattr(os, "confstr", lambda name: folders if name == 65537 else pytest.fail(name))
     (scratch / "private" / "var" / "folders" / "zz" / "T").mkdir(parents=True)

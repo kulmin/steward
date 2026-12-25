@@ -221,9 +221,12 @@ assert resumecode.stale_virtualenvs(root, root / "src") is False
 LEFT = """
 from steward import dispatch, doctorlanes, process
 top = dispatch.worktrees_dir(root)
-process.cwds = lambda: dict.fromkeys(range(5), f"{top}{long} (deleted)") | dict.fromkeys(range(5, 10), long)
+top.mkdir(parents=True, exist_ok=True)
+(top / "l").symlink_to("l/a")  # leads through itself, where a lane's deleted worktree was
+gone = dict.fromkeys(range(4), f"{top}{long} (deleted)") | {4: f"{top}/l/a (deleted)"}
+process.cwds = lambda: gone | dict.fromkeys(range(5, 10), long)
 process.usage = lambda folders: dict.fromkeys(folders, ("01:02", 1, "node"))
-assert [line[-1] for line in doctorlanes.left_processes(root, {})] == [f"{top}/a"] * 5
+assert [line[-1] for line in doctorlanes.left_processes(root, {})] == [f"{top}/a"] * 4 + [f"{top}/l"]
 """
 WRITTEN = """
 from steward import owngit

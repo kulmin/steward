@@ -6,13 +6,13 @@ no more of it than the system opens (#853)."""
 from __future__ import annotations
 
 import contextlib
-import errno
 import os
 from collections.abc import Iterator
 from pathlib import Path
 
 # The longest path the system opens by name, in bytes with the NUL that ends it: Linux's 4,096, macOS's 1,024
 PATH_MAX = os.pathconf("/", "PC_PATH_MAX")
+Identity = tuple[tuple[int, int], tuple[str, ...]]  # as `identity` gives it
 
 
 def real(path: Path | str) -> str:
@@ -46,8 +46,11 @@ def same(one: Path | str, other: Path | str) -> bool:
 
 def within(path: Path | str, top: Path | str) -> bool:
     """Whether `path` is `top` or below it, by identity (`same`), past every link on the way to `path`."""
-    (found, parts), (key, below) = _walked(path), identity(top)
-    return any(at == key and parts[depth : depth + len(below)] == below for at, depth in found)
+    if too_long(path):
+        return same(path, top)
+    key, below = identity(top)
+    walk = passed(Path(real(path)), links=False)
+    return any(at == key and names[: len(below)] == below for _, _, (at, names) in walk)
 
 
 def cwd_within(cwd: Path | str, top: Path | str) -> bool:
@@ -58,7 +61,7 @@ def cwd_within(cwd: Path | str, top: Path | str) -> bool:
     return within(os.fsdecode(name[:PATH_MAX].rpartition(b"/")[0]) if too_long(name) else cwd, top)
 
 
-def identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
+def identity(path: Path | str) -> Identity:
     """The device and inode of the deepest of `path`'s real path (`real`) and its parents that steward can
     stat, and the names below it, as text: a path compared before it is made or after it is gone is the same
     as another only where the names that do not exist yet, or no longer do, are the same text below one
@@ -70,27 +73,34 @@ def identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     with contextlib.suppress(OSError):
         stat = os.stat(path)
         return (stat.st_dev, stat.st_ino), ()
-    found, parts = _walked(path)
-    key, depth = found[-1]
-    return key, parts[depth:]
+    found = (0, 0), (os.fspath(path),)  # no file has that device and inode
+    if not too_long(path):
+        for _, _, each in passed(Path(real(path)), links=False):
+            found = each
+    return found
 
 
-def passed(path: Path) -> Iterator[tuple[str, str, tuple[tuple[int, int], tuple[str, ...]]]]:
+def passed(path: Path, links: bool = True) -> Iterator[tuple[str, str, Identity]]:
     """Each directory the absolute `path` names, from / down, and `path` itself, up to the longest the system
     opens (`too_long`): its text, its real path (`real`) and its identity (`identity`); before one that is a
     link, each on the way to where it leads. In one walk, as each name is looked up once, below the real path
-    of the one before: a caller that asks `identity` of each parent walks each from / (#862)."""
+    of the one before: a caller that asks `identity` of each parent walks each from / (#862). Without `links`,
+    `path` is a real one (`real`): a link or a `..` still in it leads nowhere, so it is a name like any other,
+    and where links made it longer than the system opens, it comes last, whole."""
     named, at, key, below = "", "", (0, 0), ()
-    for name in path.parts:
+    for depth, name in enumerate(path.parts):
         named, step = os.path.join(named, name), os.path.join(at, name)
         if too_long(named):
+            if not links:
+                yield str(path), str(path), (key, (*below, *path.parts[depth:]))
             return
-        if name == "..":
+        if links and name == "..":
             at = os.path.dirname(at)
             key, below = (key, below[:-1]) if below else identity(at)
-        elif os.path.islink(step) and (at := real(step)) != step:  # a loop's real path is a link still
-            yield from passed(Path(at))
-            key, below = identity(at)
+        elif links and os.path.islink(step):
+            at = real(step)
+            yield from passed(Path(at), links=False)
+            key, below = identity(at if too_long(at) else step)  # a loop's `at` would go round once more
         else:
             at = step
             try:
@@ -99,27 +109,6 @@ def passed(path: Path) -> Iterator[tuple[str, str, tuple[tuple[int, int], tuple[
             except OSError:
                 below = (*below, name)
         yield named, at, (key, below)
-
-
-def _walked(path: Path | str) -> tuple[list[tuple[tuple[int, int], int]], tuple[str, ...]]:
-    """The device and inode of each directory on the way to `path`'s real path, and of that itself, which
-    steward can stat, from / down, each with how many of the path's parts lead to it, after a (0, 0) that no
-    file has; and those parts. In one walk, which ends where the system takes no longer path, as a short
-    path's links may lead to a real one of any length."""
-    if too_long(path):
-        return [((0, 0), 0)], (os.fspath(path),)
-    parts = Path(real(path)).parts
-    found, up = [((0, 0), 0)], ""
-    for depth, part in enumerate(parts, 1):
-        up = os.path.join(up, part)
-        try:
-            stat = os.stat(up)
-        except OSError as error:
-            if error.errno == errno.ENAMETOOLONG:
-                break
-        else:
-            found.append(((stat.st_dev, stat.st_ino), depth))
-    return found, parts
 
 
 def too_long(path: Path | str | bytes) -> bool:

@@ -60,7 +60,8 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     the log (#451). A file is read again only once it or the scrub's patterns changed since the last scan
     (SCANNED), whose entries are untrusted: one without every key is dropped, and its file read again. A scan
     keeps its entries as it goes (KEEP_EVERY), so the next one goes on from where a cut one ended, and beside
-    them those another scan stored meanwhile. A place that cannot be read is a WARN by its path."""
+    them those it finds stored by then, another scan's too: of a file both hold, the one with the later mtime.
+    A place that cannot be read is a WARN by its path."""
     local = safefiles.local_dir(root)
 
     def remembered() -> dict[str, dict]:
@@ -112,8 +113,11 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
             continue
         kept[str(path)] = entry
         if entry is not memo.get(str(path)) and time.monotonic() - saved >= KEEP_EVERY:
-            # With the entries of the files it has yet to reach, another scan's since its start among them
-            keep(remembered() | kept)
+            # With the entries of the files it has yet to reach, and another scan's newer one of a file that
+            # changed after this one read it
+            now = remembered()
+            own = {name: each for name, each in kept.items() if now.get(name, each)["mtime"] <= each["mtime"]}
+            keep(now | own)
             saved = time.monotonic()
         if entry.get("found"):
             rotate = "rotate that secret, and remove it there"

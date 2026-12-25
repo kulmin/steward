@@ -4198,10 +4198,10 @@ writing the URL as the password.
   `local/secret-scan.json`, whose entries it reads as untrusted, dropping one without every key and reading its
   file again, and it reads a file again only once its size, mtime or inode changed, or the scrub's patterns or
   view did: a whole scan of some 2 GB takes over a minute, and doctor runs at every wake of the coordinator.
-  It writes that file every 2 seconds of a scan (`KEEP_EVERY`) and at its end, with the entries of the files
-  it has yet to reach, those another scan stored since it started included, so a scan that a signal or a time
-  limit cuts off, `SIGKILL` included, loses at most the last 2 seconds and the file it was reading, and the
-  next one goes on from there (#839).
+  It writes that file every 2 seconds of a scan (`KEEP_EVERY`) and at its end. Each write before the end keeps
+  the entries it finds stored of the files the scan has yet to reach and of those that changed after it read
+  them, another scan's included, so a scan that a signal or a time limit cuts off, `SIGKILL` included, loses
+  at most the last 2 seconds and the file it was reading, and the next one goes on from there (#839).
   Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot

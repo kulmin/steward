@@ -198,7 +198,7 @@ def test_a_scan_cut_off_part_of_the_way_keeps_what_it_read_and_the_next_goes_on_
 ):
     # At the third of four blobs, by what a signal raises: neither a first scan nor one after a blob changed
     # makes the next one read again a blob that was done, before the cut, by a scan before it or by one that
-    # ran while it did
+    # ran while it did, which also read one that changed after the cut scan had
     blobs = [project / "state" / "blobs" / "ab" / ("ab" + f"{number:062}") for number in range(4)]
     blobs[0].parent.mkdir(parents=True)
     for blob in blobs:
@@ -216,6 +216,7 @@ def test_a_scan_cut_off_part_of_the_way_keeps_what_it_read_and_the_next_goes_on_
                     raise KeyboardInterrupt
                 read.append(path)
                 if path == meanwhile:  # another scan, whole, while this one reads that blob
+                    blobs[0].write_text(f"NEW_KEY={TOKEN}\n")
                     with monkeypatch.context() as other:
                         other.setattr(safefiles, "contents", contents)
                         doctorsecrets.scan(project, {})

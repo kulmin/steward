@@ -84,11 +84,12 @@ Every wake runs the same steps, in one turn:
 2. **Drain.** `steward inbox drain` prints every pending delivery under its `DELIVERY <id> <count> <types>`
    line: worker_done reports, asks and escalations.
 3. **Process** each entry:
-   - a lane's done: read its body and the PR it names, and decide what comes next: a gate for a new head,
-     an author round for new REAL findings, the merge for a clean gate. Dispatch it in step 6, after its ack,
-     since the ack's retire is what shows a tree that still holds work. A gate's PRE-EXISTING findings you
-     file, never the gate: one issue per cause with every instance, label `found-by-gate`, after searching
-     the open issues (a match gets a comment instead), and a lane for each, dispatched in the same turn.
+   - a lane's done: read its body and the PR it names, and decide what comes next: a gate for a new head
+     (after a fix of tests or words alone your own verdict: `steward-gate` › Dispatching a gate), an author
+     round for new REAL findings, the merge for a clean gate. Dispatch it in step 6, after its ack, since the
+     ack's retire is what shows a tree that still holds work. A gate's PRE-EXISTING findings you file, never
+     the gate: one issue per cause with every instance, label `found-by-gate`, after searching the open
+     issues (a match gets a comment instead), and a lane for each, dispatched in the same turn.
    - an ask: answer it with `steward lane reply <lane> --body "<answer>"`;
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
@@ -99,7 +100,7 @@ Every wake runs the same steps, in one turn:
      `--issue <N>` where it has no PR.
    - `LONG` from `watch lanes`: a lane at work without a word for 90 minutes: leave it, unless its task should
      not take that long. One that waits for the run the line names never gets a `STALL`: check that run.
-   - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head (gate it), a review
+   - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head, a review
      on its head, CI passed or failed on it, its merge or close. Dispatch what comes next as for a done, in
      step 6, so a done drained beside it is acknowledged first.
    - `ISSUE <repo>#<N> <title>` from `watch github`: an issue opened or reopened in a watched repo, often
@@ -194,7 +195,8 @@ Every wake runs the same steps, in one turn:
   check must fail when the request is recorded, so run it once first: a login file that is already there
   passes before the owner logs in again. Leave it out only when no command can tell, such as a payment.
 - **Root never authors, reviews or investigates.** Evidence goes to a lane, and review to a gate
-  (`steward-gate`). "give it to the investigator, do not do it yourself, you are a coordinator"
+  (`steward-gate`, which leaves you only a fix of tests or words alone). "give it to the investigator, do not
+  do it yourself, you are a coordinator"
 - **No idle time.** Review during CI, accept during review, and keep one owner per PR until it merges.
   "overthink parallelism so we do not lose time"
 - **Never end a turn with stated intent.** Do what you announce in the same turn, or do not announce it.

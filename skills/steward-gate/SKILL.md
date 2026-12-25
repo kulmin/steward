@@ -19,6 +19,12 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 - **Circuit breaker:** once the PR's last 3 gated heads each got CHANGES REQUESTED, `steward lane start
   --kind gate` refuses until one audit of the whole PR (`steward lane start --kind investigate --pr <N>`),
   started after them, reports done; then fix what it lists in one round and gate that head.
+- **Tests or words alone need no second gate.** When the last gate marked every new REAL finding so (step 7),
+  the author fixes them and names in the PR body the mutant each new or changed test kills. Read the whole
+  diff since the gated head, and the PR body. When they cure every finding and nothing but tests and words
+  changed, post CLEAN on the PR's head yourself, as step 8 does and with its exact first line. Below it, say
+  that the coordinator wrote it and no gate ran on this head, name the gate's review and head it rests on,
+  and say what the diff touches, or that the PR body alone changed. Anything else gets a gate.
 
 ## Running a gate (gate lane)
 
@@ -57,7 +63,9 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    one; a pre-existing one blocks nothing and goes under its own heading, for the coordinator to file (owner,
    2026-12-19), or as "known: #N" when it matches an open issue your brief names. A REAL finding names its
    class, not just the line: look for the other instances and list them, so the author fixes the class in one
-   round. "every valid finding from now on, we have no time pressure anymore"
+   round. "every valid finding from now on, we have no time pressure anymore" End a new REAL finding with
+   `Cure: tests or words alone.` when it needs no change outside tests, docs, docstrings, comments and the PR
+   body; a skill or a prompt is no doc, since agents act on it.
 8. **Post the verdict** as one pull-request review, which is one write: `commit_id` the head, `event`
    `COMMENT`, the verdict as `body` and no `comments`. Every finding goes in the body with its file and line:
    an inline comment opens a thread that blocks the merge until someone resolves it, even under a CLEAN
@@ -71,7 +79,7 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    Gate verdict for <sha>: CLEAN   (or: CHANGES REQUESTED, only for a new REAL finding)
 
    ## REAL
-   - <file>:<line>: <the input or rule it breaks, its class and every instance>   (or: None.)
+   - <file>:<line>: <the input or rule it breaks, its class, every instance; the cure by step 7>   (or: None.)
 
    ## PRE-EXISTING
    - <file>:<line>: <the input, and why it is pre-existing by step 7>   (or: known: #N, or: None.)

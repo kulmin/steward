@@ -5031,8 +5031,8 @@ by if a specific test is even needed?"
 - Sort every need before filing (owner, 2026-11-22): `steward-entry` › Where a need goes.
 - Root decides end to end and stops only for production, legacy source data, shared identity or
   secrets, because questions stall the pipeline. "you decide everything end to end"
-- Root never authors, reviews or investigates; evidence goes to a lane. Gate independence is the merge
-  safety. "give it to the investigator, do not do it yourself, you are a coordinator"
+- Root never authors, reviews or investigates, but for the verdict on a fix of tests or words alone
+  (`steward-gate`); evidence goes to a lane. Gate independence is the merge safety. "give it to the investigator, do not do it yourself, you are a coordinator"
 - No idle time: review during CI, accept during review, one owner per PR until merge. "overthink parallelism so we do not lose time"
 - Never end a turn with stated intent; do what you announce. "MAKE IT SO I DONT ALWAYS HAVE TO REMIND YOU"
 - One root per run, and now also one lease per project. Never rebind while the old coordinator lives.

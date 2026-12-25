@@ -57,9 +57,10 @@ def test_doctor_names_the_backend_and_where_it_finds_secret_tool(vault, project,
 
 # The arguments of a Claude lane that prints JSON, as `plain.claude_args` may give them
 JSON_CLAUDE = {
-    "a Claude lane log, stream-json": ["--verbose", "--output-format", "stream-json"],
-    "a Claude lane log, =stream-json": ["--verbose", "--output-format=stream-json"],
-    "a Claude lane log, json last": ["--output-format=text", "--output-format", "json"],
+    "a Claude lane log, stream-json": "--verbose --output-format stream-json",
+    "a Claude lane log, =stream-json": "--verbose --output-format=stream-json",
+    "a Claude lane log, json midway": "--output-format=text --output-format json -- --output-format=text",
+    "a Claude lane log, --json-schema": '--json-schema={"type":"object"}',
 }
 FOUND = [
     "a day file",
@@ -179,7 +180,7 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         path.write_text(json.dumps(printed) + "\n")
         lanerecord.write_record(project, "lane_x", {"backend": "plain", "agent": "claude"})
         assert clean(project)
-        lanerecord.update_record(project, "lane_x", argv=["claude", "-p", *JSON_CLAUDE[found]])
+        lanerecord.update_record(project, "lane_x", argv=["claude", "-p", *JSON_CLAUDE[found].split()])
     if found not in ("a file left", "a long path", "a path through a link"):
         named = {"a new pattern": "new key", "an escaped letter after a token": "AWS access key id"}
         pattern = named.get(found, "GitHub token")
@@ -325,22 +326,17 @@ def test_doctor_tells_the_owner_to_remove_no_file_a_lane_names(vault, project, t
     assert clean(project)
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [["claude", "-p"], ["claude", "-p", "--output-format", "json", "--output-format=text"]],
-    ids=["plain", "text last"],
-)
-def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, project, argv):
-    # Quoted JSON in the log of a Claude lane that prints text, and in a blob of text, is text, where `\n` is
-    # two characters: a token-shaped word after one is no finding, as its write passed. A blob is never
-    # removed, so a false FAIL there would stay; the log's, scanned before its launch record is there, goes
-    # once it is (#847).
+def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, project):
+    # Quoted JSON in a Claude lane's log, and in a blob of text, is text, where `\n` is two characters: a
+    # token-shaped word after one is no finding, as its write passed. A blob is never removed, so a false FAIL
+    # there would stay; the log's, scanned before its launch record is there, goes once it is (#847).
     quoted = '{"x":"a\\nsk-learn-compatible-estimators"}'
     log = project / "local" / "worktrees" / "lane_x.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(quoted + "\n")
     [(status, _)] = scanned(project)
     assert status == "FAIL"
+    argv = ["claude", "-p", "--output-format", "text"]
     lanerecord.write_record(project, "lane_x", {"backend": "plain", "agent": "claude", "argv": argv})
     assert steward("blob", "put", stdin=f"run: {quoted}\n", cwd=project).returncode == 0
     assert clean(project)

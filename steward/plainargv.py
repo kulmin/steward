@@ -24,7 +24,6 @@ NO_SERVERS_CODEX = [
 # A session id (a UUID, as Claude and Codex make them), never an option, and bounded: the lane may write it,
 # and a relaunch's `lane.resumed` holds it
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-CLAUDE_FORMAT = "--output-format"  # `text`, its default, or `json` or `stream-json`, which print JSON
 
 
 def launch_args(
@@ -93,15 +92,14 @@ def launch_args(
 
 
 def prints_json(agent: str, argv: list[str]) -> bool:
-    """Whether the agent prints JSON: Codex always (`launch_args`), and Claude when `plain.claude_args` gives
-    it a format other than text, as `--output-format json` or `--output-format=json`, the last one given
-    counting, as Claude reads it (verified, claude 2.1.358)."""
-    formats = [
-        following if argument == CLAUDE_FORMAT else argument.partition("=")[2]
+    """Whether the agent may print JSON: Codex always (`launch_args`), and Claude when its arguments hold a
+    `--json-schema`, whose answer is JSON in the text format too, or an `--output-format` other than `text`,
+    wherever it stands: a text log read as JSON is the cheaper error than a token unseen."""
+    return agent == "codex" or any(
+        name == "--json-schema" or (name == "--output-format" and (value if equals else following) != "text")
         for argument, following in itertools.pairwise([*argv, ""])
-        if argument.partition("=")[0] == CLAUDE_FORMAT
-    ]
-    return agent == "codex" or (bool(formats) and formats[-1] != "text")
+        for name, equals, value in [argument.partition("=")]
+    )
 
 
 def _toml(path: object) -> str:

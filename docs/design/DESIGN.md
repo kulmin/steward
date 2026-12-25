@@ -4184,10 +4184,10 @@ writing the URL as the password.
   as stored, and in JSON text the text with each JSON escape read as the character it stands for, as its
   writer's scrub read its strings. That view also reads a line cut short and every value of a duplicate key,
   and walks no parse, so no depth stops doctor. JSON text is a day file's, a lane's log unless its launch
-  record says that its agent prints text (`plainargv.prints_json`: Codex never does, and Claude does unless the
-  last `--output-format` of its arguments names another format, #852), and a blob whose first byte past JSON
-  whitespace is `[` or `{`, as a moved field's that is no text does, told without building a parse; every other
-  lane's log and blob are text, where a backslash is just a backslash. So a lane's log whose
+  record says that its agent prints text (`plainargv.prints_json`: Codex never does, and Claude does unless its
+  arguments hold a `--json-schema` or an `--output-format` other than `text`, #852), and a blob whose first
+  byte past JSON whitespace is `[` or `{`, as a moved field's that is no text does, told without building a
+  parse; every other lane's log and blob are text, where a backslash is just a backslash. So a lane's log whose
   launch record is missing or cannot be read is never taken for text alone, and one that quotes JSON may FAIL
   until that record can be read (#847). No byte tells a moved list's blob from a text blob that is
   itself such JSON or only starts like it (JSON lines, a TOML table's `[name]`), so a token-shaped word right

@@ -3,6 +3,7 @@ whether the project has a vault here yet (`unmade`)."""
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import csv
 import datetime
@@ -63,6 +64,16 @@ def unmade(root: Path) -> bool:
             "restore what it links to"
         )
     return not probe(lambda mode: True, vault, follow=False)
+
+
+def _saved(version: ET.Element) -> datetime.datetime:
+    """When the `version` of an entry in an XML export was saved, to the second: in ISO 8601 or, where the
+    vault is KDBX 4, in base64 of the seconds since the year 1."""
+    text = version.findtext("Times/LastModificationTime") or ""
+    if "-" in text:
+        return datetime.datetime.fromisoformat(text)
+    seconds = int.from_bytes(base64.b64decode(text), "little")
+    return datetime.datetime(1, 1, 1, tzinfo=datetime.UTC) + datetime.timedelta(seconds=seconds)
 
 
 class KeePassXC:
@@ -188,38 +199,58 @@ class KeePassXC:
         raise Refusal(*Marked((f"refused: {why}",)).marked("The entry", Written(entry)))
 
     def _attribute(self, entry: str, field: str, value: str, by: float) -> None:
-        """Make `value` the entry's `field` as KeePassXC's own setup keeps it (ATTRIBUTES): the URL in `URL`;
-        a TOTP secret, an otpauth URI, in the protected attribute `otp`, dropping every other attribute that
-        holds a secret (SEEDS): KeePassXC reads the legacy `TOTP Settings` first, and an old secret must not
-        stay beside the new one. keepassxc-cli writes no attribute, so the agent exports the vault as XML,
-        sets it on the entry with a later modified time, imports that into a vault of its own, which the same
-        password alone opens, and merges that in: the merge takes the newer entry alone, keeping the one it
-        replaces in the entry's history, and the vault its kind, even one changed since the export. The
-        export reaches the import through a pipe alone, never a file, whose blocks would keep the whole vault
-        in plain text after its unlink; the imported vault is in a folder of its own beside the socket,
-        removed after. An entry the export lacks refuses: `set` makes one with its password. The import and
-        the merge each start only while `self.live()` holds, as the export did (`answer`)."""
-        tree = ET.fromstring(self.call(["export", "-f", "xml"], [], "entry", entry, by))
+        """Make `value` the entry's `field` as KeePassXC's own setup keeps it (ATTRIBUTES), and change nothing
+        else: the URL in `URL`; a TOTP secret, an otpauth URI, in the protected attribute `otp`, dropping
+        every other attribute that holds a secret (SEEDS): KeePassXC reads the legacy `TOTP Settings` first,
+        and an old secret must not stay beside the new one. keepassxc-cli writes no attribute, so the agent
+        exports the vault as XML, sets it on the entry with a later modified time, imports that into a vault
+        of its own, which the same password alone opens, and merges that in: the merge takes the newer entry
+        whole, keeping the one it replaces in the entry's history, and the vault its kind, even one changed
+        since the export. It rebuilds the history of each entry it is given, dropping versions
+        (`_merges_whole`), so it is given this entry alone, without its history, which the vault keeps. The
+        export of a KDBX 4 vault holds no attachment's content, so the agent reads each of the entry's first.
+        All that reaches the import through a pipe alone, never a file, whose blocks would keep it in plain
+        text after its unlink; the imported vault is in a folder of its own beside the socket, removed after.
+        An entry the export lacks refuses: `set` makes one with its password. Each call starts only while
+        `self.live()` holds, as the export did (`answer`)."""
+        cr = (b"\r", b"&#13;")  # which the export writes as it is, so XML would read it as a line feed
+        tree = ET.fromstring(self.call(["export", "-f", "xml"], [], "entry", entry, by).replace(*cr))
         *groups, title = entry.split("/")
         nodes = tree.findall("Root/Group")  # the root group, whose name no path holds
         for name in groups:
             nodes = [one for node in nodes for one in node.iterfind("Group") if one.findtext("Name") == name]
         titled = (node for group in nodes for node in group.iterfind("Entry"))
-        found = [node for node in titled if node.findtext("String[Key='Title']/Value") == title]
-        if not found:
+        found = next((node for node in titled if node.findtext("String[Key='Title']/Value") == title), None)
+        if found is None:
             refused = "refused: the vault holds no such entry; `steward secret set` makes it with a password"
             raise Refusal(*Marked((refused,)).marked("The entry", Written(entry)))
+        saved = [_saved(version) for version in (found, *found.iterfind("History/Entry"))]
+        self._merges_whole(entry, int(tree.findtext("Meta/HistoryMaxItems", "0")), saved)
+        for group in list(tree.iter("Group")):
+            for other in group.findall("Entry"):
+                if other is not found:
+                    group.remove(other)
+        for history in found.findall("History"):
+            found.remove(history)
+        for attachment in found.iterfind("Binary"):
+            if not self.live():
+                return
+            # Its own `--stdout` garbles what is not text; `--` as a name may start with a dash
+            after = [entry, attachment.findtext("Key") or "", "/dev/stdout"]
+            content = self.call(["attachment-export", "--"], after, "entry", entry, by)
+            held = attachment.find("Value")
+            held.attrib.clear()  # its reference to a content the export lacks
+            held.text = base64.b64encode(content).decode()
         key, protected, replaced = ATTRIBUTES[field]
-        for string in found[0].findall("String"):
+        for string in found.findall("String"):
             if (string.findtext("Key") or "").casefold() in replaced:
-                found[0].remove(string)
-        added = ET.SubElement(found[0], "String")
+                found.remove(string)
+        added = ET.SubElement(found, "String")
         ET.SubElement(added, "Key").text = key
         ET.SubElement(added, "Value", {"ProtectInMemory": "True"} if protected else {}).text = value
-        modified, form = found[0].find("Times/LastModificationTime"), "%Y-%m-%dT%H:%M:%SZ"
-        then = datetime.datetime.strptime(modified.text or "", form) + datetime.timedelta(seconds=1)
-        modified.text = max(then, datetime.datetime.now(datetime.UTC).replace(tzinfo=None)).strftime(form)
-        xml, (read, write) = ET.tostring(tree), os.pipe()
+        modified = max(max(saved) + datetime.timedelta(seconds=1), datetime.datetime.now(datetime.UTC))
+        found.find("Times/LastModificationTime").text = modified.strftime("%Y-%m-%dT%H:%M:%SZ")
+        xml, (read, write) = ET.tostring(tree).replace(*cr), os.pipe()
         with (
             open(read, "rb") as source,
             open(write, "wb") as pipe,
@@ -244,6 +275,25 @@ class KeePassXC:
                 feeder.join()
             if self.live():  # merge reads the vault's password, then the imported one's
                 self.call(["merge"], [imported], "entry", entry, by, self.password)
+
+    def _merges_whole(self, entry: str, most: int, saved: list[datetime.datetime]) -> None:
+        """Refuse an entry of which a merge would drop a version, before anything is written: KeePassXC's
+        `Merger::mergeHistory` keeps one version for each second they were `saved` in, and none where the
+        vault keeps under 2 history items an entry (`most`), or any number, which is -1."""
+        if most < 2:
+            why = (
+                "the vault keeps under 2 history items an entry, or any number, and keepassxc-cli would then "
+                "drop the entry's history; in the KeePassXC app, set the field there, or set `Max. history "
+                "items` in the database's settings to 2 or more"
+            )
+        elif len(set(saved)) < len(saved):
+            why = (
+                "two versions of the entry were saved in the same second, of which keepassxc-cli would drop "
+                "one; open the entry in the KeePassXC app and set the field there"
+            )
+        else:
+            return
+        raise Refusal(*Marked((f"refused: {why}",)).marked("The entry", Written(entry)))
 
     def _rows(self, what: str, name: str, by: float) -> list[tuple[str, str, str]]:
         """Each entry's path, modified time and TOTP secret, an otpauth URI or empty. `show` and `ls` print no

@@ -84,9 +84,10 @@ Doctor's `sync` line FAILs, naming why, until `~/Projects` is shared with anothe
 says WARN instead of OK while that is so: the memory it links to syncs nowhere.
 
 A new project has no vault yet. Once `secrets.agent_prefix` in its `project.toml` names its group, such as
-`agents/<project>/`, make the vault once, on this host, in a terminal of your own outside any agent and
-outside Orca, as `create` refuses in an agent's, and Orca keeps in a file what its terminals show, an ssh
-session's in one too, so none shows a new password:
+`agents/<project>/`, make the vault once, on this host, in a terminal of your own outside any agent, as
+`create` refuses in an agent's. Orca keeps in a file what its terminals show, that of an ssh session typed in
+one too, so ask for a new password in neither: an Orca terminal shows none, but steward cannot tell such an
+ssh session, and shows it there:
 
 ```sh
 cd ~/Projects/kulmin/steward
@@ -117,12 +118,14 @@ to be made, and resume goes on.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
   `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, and needs its password and nothing
   else. A vault made before #883 needs its key file until `steward secret drop-key-files`, run in a terminal
-  of your own outside Orca, takes it off. It changes each vault only on the machine that holds its project's
-  lease and has the key file, and says which machine that is for the others. Type it there first, then on each
-  other machine once the vaults have synced: there it asks for a new password that the OS keyring lacks and
-  keeps it. If anything cuts it, type it again: it does what is left. A vault of the format KDBX 4 it leaves
-  as it was, and says how to take the key file off in the KeePassXC app. Where `unlock` says so before that,
-  copy `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
+  of your own outside Orca, nor over ssh from an Orca terminal, takes it off. It changes each vault only on
+  the machine that holds its project's lease and has the key file. On another one it leaves the vault as it was
+  and says which machine holds the lease. Type it there first, then on each other machine once the vaults have
+  synced. There it replaces the password the OS keyring has, where that no longer opens the vault: it asks for
+  the new one once. Where the keyring has none, an agent runs until that terminal closes, and `steward secret
+  remember` keeps the password. If anything cuts it, type it again: it does what is left. A vault of the format
+  KDBX 4 it leaves as it was, and says how to take the key file off in the KeePassXC app. Where `unlock` says
+  so before that, copy `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
 ## 2. Clear the Mac's `~/Projects`, then give it steward

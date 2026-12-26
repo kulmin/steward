@@ -9,7 +9,6 @@ import contextlib
 import ctypes
 import datetime
 import os
-import shlex
 import signal
 import subprocess
 import sys
@@ -53,24 +52,13 @@ class Turn:
         self.keyed: bool | None = None  # whether it needed its key file, once a password opened it
         self.offered = False  # the owner asked for a new password, and may have saved it
         self.original: Path | None = None  # where the original is, from the moment the exchange stands
-        self.look = "missing"  # what the OS keyring keeps (`_opened`)
-        self.kept = False  # this run gave it the password that opens the vault now
-        self.unserved = False  # no agent runs, though one ran or the OS keyring starts none
+        self.unserved = False  # an agent is to be started: one ran, or the OS keyring starts none
         self.cause: tuple[str, ...] = ()  # what first went wrong
 
     @property
     def changed(self) -> bool:
         """Whether its password alone opens it now, by this run or before it."""
         return bool(self.original) or self.keyed is False
-
-    @property
-    def unkept(self) -> bool:
-        """Whether this machine's OS keyring may hold another password than the one that opens the vault."""
-        if self.kept or self.look == "missing":
-            return False
-        if self.keyed is False:  # a run here or on another machine may have changed the password
-            return self.look != "stored"
-        return self.look == "differs" or bool(self.original and self.offered)
 
     @contextlib.contextmanager
     def noted(self) -> Iterator[None]:
@@ -84,19 +72,17 @@ class Turn:
             raise
 
     def end(self) -> tuple[str, ...]:
-        # A keyring that keeps the password starts the agent too
-        step = "remember" if self.unkept else "unlock" if self.unserved else ""
-        typed = f"cd {shlex.quote(str(self.root))} && steward secret {step}"
-        left = f"; one step is left on this machine: `{typed}`" if step else ""
         if not self.changed:
-            unused = "; a new password shown for it is not in use" if self.offered else ""
+            unused = "; any new password shown for it is not in use" if self.offered else ""
             if self.keyed is None:
                 unused = "; keep any new password an earlier run gave it"
-            return Marked(("stays as it was: ", *(self.cause or STOPPED))).then(unused + left)
-        said = f"{'changed' if self.cause else 'done'}{'' if self.original else ' already'}: its "
-        said += f"{'new ' if self.offered else ''}password alone opens it"
+            return Marked(("stays as it was: ", *(self.cause or STOPPED))).then(unused)
+        which = "the password it had" if self.original else "its password"
+        said = f"{'changed' if self.cause else 'done'}{'' if self.original else ' already'}: "
+        said += f"{'its new password' if self.offered else which} alone opens it"
         said += f"; the original is at {self.original}" if self.original else ""
-        return Marked((said + left,)).marked("What went wrong", *self.cause)
+        said += "; type this command here again" if self.cause else ""
+        return Marked((said,)).marked("What went wrong", *self.cause)
 
 
 STOPPED = ("the command was stopped",)
@@ -146,12 +132,13 @@ def _dropped(turn: Turn, environ: dict[str, str]) -> None:
     a run here or on another machine did, give this one the password that opens it now. No agent runs from
     before the copy until the OS keyring keeps the password (`_agentless`), so no write of a lane's crosses
     the exchange and brings the old vault back. Then one is started at this terminal, with the password that
-    opens the vault now, where one ran or the keyring starts none: a cut run may have ended it."""
+    opens the vault now, where one ran, maybe with the old one, or the keyring starts none: a cut run may have
+    ended it."""
     settings = config.load(turn.root)
     vault, keyring = keepassxc.KeePassXC(settings), oskeyring.keyring(settings)
     vault.vault = Path(samefile.real(vault.vault))
     secretagent.openable(vault)
-    turn.look = _opened(vault, keyring)
+    look = _opened(vault, keyring, environ)
     turn.keyed = vault.keyed
     password, new = vault.password.removesuffix(b"\n"), b""
     if turn.keyed:
@@ -166,38 +153,39 @@ def _dropped(turn: Turn, environ: dict[str, str]) -> None:
         if _app_runs():
             quit_it = "The KeePassXC app runs and may have it open: quit the app, then press Enter, for"
             secretowner._typed(vault.vault, quit_it)
-    elif turn.look == "stored":
-        return
-    turn.unserved = settings.secret_backend == "keepassxc" and turn.look not in ("stored", "differs")
+    # Whether the OS keyring may hold another password than the one that is to open the vault
+    stale = look == "differs" or (look != "missing" and bool(new or (look != "stored" and not turn.keyed)))
+    turn.unserved = settings.secret_backend == "keepassxc" and look not in ("stored", "differs")
     with _agentless(turn):
         try:
             with turn.noted():
                 if turn.keyed:
                     _changed(turn, settings, vault, new, environ)
-                if turn.unkept:
-                    keyring.store(new or password)
-                    # A store's exit proves nothing kept (`oskeyring.Keychain.store`)
-                    if keyring.look() != "stored" or keyring.read() != (new or password):
-                        raise Refusal("the OS keyring did not keep the password; it may be locked")
-                    turn.kept = True
+                if stale:
+                    kept = False  # a store's exit proves nothing kept (`oskeyring.Keychain.store`)
+                    with contextlib.suppress(Refusal):
+                        keyring.store(new or password)
+                        kept = keyring.look() == "stored" and keyring.read() == (new or password)
+                    if not kept:
+                        raise Refusal(
+                            "the OS keyring did not keep the password: it is locked or does not answer; "
+                            "unlock it first, as logging in at the desktop does"
+                        )
         finally:  # at a Ctrl-C too
             if turn.unserved:
                 with turn.noted(), children.unstopped():
                     secretowner.start(turn.root, (turn.original and new) or password, held=True)
-                    turn.unserved = False
 
 
-def _leased(root: Path, environ: dict[str, str]) -> None:
-    """Refuse unless this machine holds the project's lease, as origin says now, or the project has no repo
-    and so no lease (`lease.hold`): two machines that changed one vault would make two versions of it."""
+def _leased(root: Path, environ: dict[str, str], *wrong: str) -> None:
+    """Refuse, after what else is `wrong`, unless this machine holds the project's lease, as origin says now,
+    or the project has no repo and so no lease (`lease.hold`): two machines that changed one vault would make
+    two versions of it."""
     try:
         lease.hold(root, environ)
-    except Refusal as error:  # held elsewhere, by no machine, or not read
-        there = (
-            "; only the machine that holds the project's lease, as GitHub says it now, changes its vault: "
-        )
-        first = "type this there first, and here again once the vault has synced"
-        raise Refusal(*Marked(parts(error)).then(there + first)) from None
+    except lease.Unheld as error:
+        there = "; type this on the machine that holds it, and here again once the vault has synced"
+        raise lease.Unheld(*Marked((*wrong, *parts(error))).then(there)) from None
 
 
 @contextlib.contextmanager
@@ -274,7 +262,7 @@ def _comparable(kdbx: bytes) -> None:
         )
 
 
-def _opened(vault: keepassxc.KeePassXC, keyring: oskeyring.Keyring | None) -> str:
+def _opened(vault: keepassxc.KeePassXC, keyring: oskeyring.Keyring | None, environ: dict[str, str]) -> str:
     """What the OS keyring keeps, once the password it has, or else the one the owner types, opened the
     vault: `stored`, or `differs` for one that does not open it, or its look's word (`missing`, `locked`), or
     `unreached`. `vault.keyed` then says whether the vault needs its key file."""
@@ -289,7 +277,15 @@ def _opened(vault: keepassxc.KeePassXC, keyring: oskeyring.Keyring | None) -> st
         except Refusal:
             look = "unreached"
     if not _opens(vault, os.fsencode(secretowner._typed(vault.vault, asked))):
-        raise Refusal(f"the password typed does not open it{vault.keyless()}")
+        wrong = "the password typed does not open it"
+        old = ": it is wrong, or the vault here is still the one from before the change. "
+        try:
+            _leased(vault.root, environ, wrong + old)
+        except lease.Unheld:
+            raise
+        except ERRORS:  # origin not read, which is not why
+            pass
+        raise Refusal(f"{wrong}{vault.keyless()}")
     return look
 
 

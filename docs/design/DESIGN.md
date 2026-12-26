@@ -3715,19 +3715,22 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
   `unlock` does under agent markers or without a terminal on stdin. It names the vaults first. The present
   password comes from the OS keyring where that keeps one that opens the vault, else from a prompt.
   - **What the end says** of each vault comes from one record, noted as its turn goes (`secretkeyfiles.Turn`).
-    Before the exchange stands: `stays as it was`, the first cause, and that a new password shown for it is not
-    in use. From then on: `done`, or `changed` where something failed after it, which password opens it, and
-    the one command left on this machine: `remember` where the OS keyring may still hold another password, as
-    one that is locked, refuses or does not keep the new one, else `unlock` where no agent runs that should
-    (below). A stop waits for the exchange's own step. A failure leaves the other vaults to go on and exits
-    1; a Ctrl-C stops the command, says the same of every vault and exits 130, and any after it is ignored,
-    as is one while the end is said. An agent just forked takes no stop until it has left the terminal.
+    Before the exchange stands: `stays as it was`, the first cause, with its own step, and that any new password
+    shown for it is not in use. From then on: `done`, or `changed` where something failed after it, as an OS
+    keyring that is locked, does not answer or does not keep the new password; which password alone opens it,
+    its new one or the one it had, as an earlier run that was cut may have shown one never used; where the
+    original is, if this run made it; and after `changed` the one step, to type this command there again, which
+    does all that is left. A stop waits for the exchange's own step. A failure leaves the other vaults to go
+    on and exits 1; a Ctrl-C stops the command, says the same of every vault and exits 130, and any after it
+    is ignored, as is one while the end is said. An agent just forked takes no stop until it has left the
+    terminal.
   - **The same command again,** here after whatever cut a run, a dropped connection or a SIGKILL included, or
     on another machine once the vault has synced, does what is left. A vault its password alone opens is
     changed already, so nothing is written to it and it needs no lease. The OS keyring is given the password
-    where the one it keeps does not open the vault, asked for once, and an agent is started where the keyring
-    starts none. So the end tells the owner to type the command on each machine, and, of a vault that no
-    password opened, to keep any new password an earlier run gave it.
+    where the one it keeps does not open the vault, asked for once. An agent that ran is started anew, as it
+    may hold the old password, and one is started where the keyring starts none: that one ends with its
+    terminal, and `steward secret remember` keeps the password. So the end tells the owner to type the command
+    on each machine, and, of a vault that no password opened, to keep any new password an earlier run gave it.
   - **The lease (§6.2).** A vault is changed only on the machine that holds its project's lease, as two that
     changed one would make two versions, of which Syncthing sets one aside. Origin is read before a new
     password is asked for and again right before the exchange, while steward holds the vault's lock. A handoff
@@ -3736,9 +3739,11 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
     sends the owner to the next machine, only once the changed vault has synced. Elsewhere the vault stays as
     it was, and the end names the machine that holds the lease, to type the command there first and here again
     once the vault has synced. So it does where no machine holds it, never taken or released, naming the
-    command that takes it, and where origin cannot be read, with what git said. A project without a repo has
-    no lease and passes, as for `secret set`: there the owner types the command on one machine and lets the
-    vault sync before the next.
+    command that takes it. Where origin cannot be read, it says what git said. A typed password that does not
+    open the vault there may be wrong, or the vault still the one from before the change, also one whose key
+    file is not here, so the end says both causes and the holder. A project without a repo has no lease and
+    passes, as for `secret set`: there the owner types the command on one machine and lets the vault sync
+    before the next.
   - **A checked copy.** The vault's copy, in `local/keys/`, which never syncs, loses its key file by
     `keepassxc-cli db-edit --unset-key-file`, is opened by its password alone and compared with the vault.
     An XML export shows each group, entry, attribute, attachment and old version. Any difference leaves the
@@ -3766,8 +3771,9 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
     the owner has typed or pasted it back after that, so one never saved locks nobody out. A terminal that
     cannot hide it refuses, and so does an Orca terminal, naming one outside Orca: Orca (1.4.305) appends all
     that its terminals show, the other screen too, to a file of each (`output.log`) every 5 seconds. Steward
-    knows one by `TERM_PROGRAM` or `ORCA_PANE_KEY`, which an ssh session in one does not carry, so the owner
-    is told to use neither. Then the OS keyring, where it may hold the old one, is given it and read back.
+    knows one by `TERM_PROGRAM` or `ORCA_PANE_KEY`, which an ssh session in one does not carry, so it shows one
+    there, and `docs/second-machine.md` tells the owner to use neither. Then the OS keyring, where it may hold
+    the old one, is given it and read back.
 - **Making the vault (#466).** `steward secret create`, run once per project by the owner at their own
   terminal, from the root, makes `vault/agents.kdbx` with `keepassxc-cli db-create`, opened by a password
   typed twice, or a strong one steward makes (above), and nothing else; an old key file at its path is neither
@@ -4231,7 +4237,7 @@ writing the URL as the password.
 | `steward secret create` | Run by the owner at their own terminal, once per project: asks twice for a new password, or makes a strong one on Enter alone, and makes the vault, which that password alone opens, with `keepassxc-cli db-create`, and a group for each level of `secrets.agent_prefix`; it refuses before its prompt where a vault is already there (#466, above). |
 | `steward secret remember` | Run by the owner at their own terminal: asks once for the vault's password, checks it with `keepassxc-cli ls` and keeps it in the OS keyring, so a command that needs the vault starts the agent from it with no prompt (#447, above). |
 | `steward secret forget` | Removes the vault's password from the OS keyring; an agent it started keeps it until it ends. |
-| `steward secret drop-key-files` | Run by the owner at their own terminal, on each machine: takes the key file off every vault there that still needs one and whose project's lease that machine holds, by a checked copy, keeps the original in `local/keys/` and offers each vault a new, strong password; where that was done already, here or on another machine, it gives this machine's OS keyring the password that opens the vault now (#883, above). |
+| `steward secret drop-key-files` | Run by the owner at their own terminal, on each machine: takes the key file off every vault there that still needs one and whose project's lease that machine holds, by a checked copy, keeps the original in `local/keys/` and offers each vault a new, strong password; where that was done already, here or on another machine, it replaces the password this machine's OS keyring has with the one that opens the vault now, and where the keyring has none, an agent runs until that terminal closes (#883, above). |
 | `steward secret show <entry> --reveal` | Prints the password only with the explicit flag, which it requires, **and** an interactive TTY on stdin and stdout. It also refuses when agent markers are present in the environment, those `unlock` refuses under (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`). Both refusals come before any event and any read. Its `secret.reveal` event names the entry and field as a read's does (`reads`). This exists for the owner at a terminal. |
 
 **Guardrails:**

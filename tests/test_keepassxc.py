@@ -84,7 +84,7 @@ def test_a_keepassxc_read_that_never_answers_reaches_the_caller_as_the_agent_s_r
     assert capfd.readouterr() == (
         "",
         "steward secret run: refused: keepassxc-cli gave no answer in time; it may be "
-        "locked or waiting on a prompt. The entry: agents/app/held\n",
+        "locked or waiting on a prompt; try again. The entry: agents/app/held\n",
     )
 
 
@@ -120,7 +120,7 @@ def test_a_keepassxc_read_while_a_lease_push_is_in_flight_still_reaches_the_call
         (
             "",
             "steward secret run: refused: keepassxc-cli gave no answer in time; it may be locked or waiting "
-            "on a prompt. The entry: agents/app/held\n",
+            "on a prompt; try again. The entry: agents/app/held\n",
         ),
     )
     assert [event["kind"] for event in kinds(project)].count("lease.released") == 1

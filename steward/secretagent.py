@@ -209,7 +209,7 @@ def _answer(
         if time.monotonic() >= by:  # all but its caller's whole wait went on requests it was queued behind
             raise Refusal(
                 f"refused: {vault.name} was busy with an earlier request until this one's time ran out; it "
-                "may be locked or waiting on a prompt"
+                "may be locked or waiting on a prompt; try again"
             )
         return {"code": renewal._LOADED} if "version" in request else vault.answer(request, live, by, held)
     except (

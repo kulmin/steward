@@ -55,7 +55,7 @@ BITS = (
     "or, where another user owns that one, the permissions on the path to check"
 )
 OWNERS = ": another user owns it; give it back to yours (`chown`), or remove it, and steward makes it anew"
-UNANSWERED = "refused: the agent gave no answer"
+UNANSWERED = "refused: the agent gave no answer; try again"
 
 # What a request and an answer hold, which the agent states in every answer: raised with every change to them,
 # so an agent and a caller of two versions never take each other's words for their own. An agent from before

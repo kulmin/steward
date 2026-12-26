@@ -12,6 +12,7 @@ import shutil
 import socket
 import sqlite3
 import stat
+from unittest.mock import Mock
 
 import pytest
 import resumefixtures
@@ -36,6 +37,8 @@ from steward import (
     owner,
     project,
     refusals,
+    secretclient,
+    secretsocket,
 )
 from steward.memory import claude_memory
 
@@ -273,9 +276,24 @@ def test_a_look_no_bit_of_the_owners_clears_refuses_with_no_step_of_theirs(tmp_p
     )
 
 
+# What a running agent, or the way to it, refuses resume's look with, each with the one step that works there
+REFUSED = {
+    "changed password": f"refused: keepassxc-cli could not read it (exit 1){keepassxc.SHUT}; the owner runs "
+    "`steward secret lock`, then `steward secret unlock` with the vault's present password, at their own "
+    "terminal",
+    "older agent": secretclient.STALE,
+    "no answer": secretsocket.UNANSWERED,
+    "no answer in time": "refused: the agent gave no whole answer in time; try again once that is over",
+    "full queue": "refused: the agent took no connection in 60 seconds; try again once those are done",
+}
+
+
 @pytest.mark.parametrize(
     "state",
-    ["novault", "unreached", "noagent", "planted", "planted, macOS faked", "answers", "unanswered"],
+    [
+        *("novault", "unreached", "noagent", "planted", "planted, macOS faked", "answers", "unanswered"),
+        *REFUSED,
+    ],
 )
 def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsys, monkeypatch, state):
     toml(lab, 'agent_prefix = ""', 'agent_prefix = "agents/project/"')
@@ -304,6 +322,8 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         said = "echo 'Cannot autolaunch D-Bus' >&2; " if state == "unanswered" else ""
         tool = write_script(lab.tmp / "secret-tool", f'{said}echo "$@" >> "{lab.tmp}/looked"; exit 1')
         toml(lab, 'backend = "keepassxc"', f'backend = "secret-service"\nsecret_tool = "{tool}"')
+    if state in REFUSED:
+        monkeypatch.setattr(secretclient, "asked", Mock(side_effect=refusals.Refusal(REFUSED[state])))
     try:
         said = resume(capsys)
     finally:
@@ -317,17 +337,19 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
     if state == "unreached":  # by its cause and fix, never read as no agent
         assert (
             f"WARN: secrets: the agent does not answer for agents/project/: refused: steward cannot reach "
-            f"{sockets}, the agent's folder; make {sockets.parent}{refusals.RESTORE}; the owner unlocks the "
-            f"vault with `steward secret unlock` at their own terminal. The system said: [Errno 13] "
-            f"Permission denied: '{sockets}'\n"
+            f"{sockets}, the agent's folder; make {sockets.parent}{refusals.RESTORE}. The system said: "
+            f"[Errno 13] Permission denied: '{sockets}'\n"
         ) in said.out
+        return
+    if state in REFUSED:  # by its own step alone: a second one, as an unlock while an agent runs, may refuse
+        warned = "WARN: secrets: the agent does not answer for agents/project/: "
+        assert f"{warned}{REFUSED[state]}\n" in said.out
         return
     assert {
         "noagent": f"WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret: {LOCKED}\n",
         "planted": "WARN: secrets: the agent does not answer for agents/project/: "
         f"{sockets / 'agent.sock'} is a link, a FIFO or another file steward did not make: remove it, and "
-        "steward makes it anew; the owner unlocks the vault with `steward secret unlock` at their own "
-        "terminal\n",
+        "steward makes it anew\n",
         "answers": f"secrets: secret-service: the desktop keyring answers, through {lab.tmp}/secret-tool\n",
         "unanswered": "WARN: secrets: the desktop keyring gave secret-tool no answer. It said: Cannot "
         "autolaunch "

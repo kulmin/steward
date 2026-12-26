@@ -316,7 +316,8 @@ def test_only_the_owner_s_uid_reaches_the_agent(vault, project, tmp_path):
                 (Path("/proc") / str(pid) / name).read_bytes()
     with unlocked(project, tmp_path, uid=os.getuid() + 1):
         done = steward("secret", "run", "--env", "T=agents/app/api", "--", "true", cwd=project)
-    assert (done.returncode, done.stderr) == (1, "steward secret run: refused: the agent gave no answer\n")
+    said = "steward secret run: refused: the agent gave no answer; try again\n"
+    assert (done.returncode, done.stderr) == (1, said)
     assert vault.read_text() == 2 * keepassxc(project, "ls", "")
 
 
@@ -334,8 +335,8 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
     held = {**READ, "reads": [{"entry": "agents/app/held", "field": "password"}]}
     shown = keepassxc(project, "show", "-s", "-a", "password", "agents/app/held")
     timed_out = (
-        "refused: keepassxc-cli gave no answer in time; it may be locked or waiting on a prompt. The entry: "
-        "agents/app/held"
+        "refused: keepassxc-cli gave no answer in time; it may be locked or waiting on a prompt; try again. "
+        "The entry: agents/app/held"
     )
     with unlocked(project, tmp_path, wait=secretsocket.WAIT, margin=2):
         first = connected(project)  # a caller that would lengthen the agent's time
@@ -355,7 +356,7 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
             [
                 False,
                 "refused: keepassxc-cli was busy with an earlier request until this one's time ran out; it "
-                "may be locked or waiting on a prompt",
+                "may be locked or waiting on a prompt; try again",
             ]
         ],
         **SPOKEN,

@@ -144,7 +144,7 @@ def remembered(
                         with open(reading, "rb") as word:
                             said = word.read()
                     if said != b"{}":  # its refusal, or nothing from an agent that ended first
-                        ended = [(False, "refused: the agent ended")]
+                        ended = [(False, "refused: the agent ended; try again")]
                         refused = json.loads(said)["refused"] if said else ended
                         raise secretsocket.NoAgent(
                             *(Written(text) if written else text for written, text in refused)

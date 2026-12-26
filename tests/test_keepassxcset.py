@@ -66,7 +66,7 @@ def test_a_write_starts_no_call_once_the_session_ended_during_the_last(
     "importing, wait, refused",
     [
         ("exit 1", secretsocket.WAIT, "could not write it (exit 1)"),
-        ("sleep 60", 2, "gave no answer in time; it may be locked or waiting on a prompt"),
+        ("sleep 60", 2, "gave no answer in time; it may be locked or waiting on a prompt; try again"),
     ],
     ids=["the import refuses at once", "the import is killed at its deadline"],
 )

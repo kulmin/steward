@@ -87,12 +87,11 @@ def openable(vault: keepassxc.KeePassXC) -> None:
 
 
 def listening(listener: socket.socket, vault: keepassxc.KeePassXC) -> os.stat_result:
-    """In the agent's folder, with the password `vault` holds: its check (`keepassxc-cli ls`, which refuses
-    a wrong one, a vault damaged past its signature and one whose key file is not here), then a killed agent's
-    socket removed and `listener` bound there, mode 600 from the start, and listening. Its stat, by which the
-    agent's exit removes that socket and never one put in its place."""
-    # A wrong one refuses
-    vault.call(["ls"], [], "vault", str(vault.vault), time.monotonic() + secretsocket.WAIT)
+    """In the agent's folder, with the password `vault` holds: its check (`KeePassXC.opened`, which refuses a
+    wrong one and a vault damaged past its signature), then a killed agent's socket removed and `listener`
+    bound there, mode 600 from the start, and listening. Its stat, by which the agent's exit removes that
+    socket and never one put in its place."""
+    vault.opened(time.monotonic() + secretsocket.WAIT)
     with contextlib.suppress(FileNotFoundError):  # a killed agent's: a live one holds the lock
         os.unlink(secretsocket.SOCKET)
     mask = os.umask(0o177)  # so the socket is mode 600 from the start
@@ -131,7 +130,7 @@ def serve(
         stops = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         for number in stops:
             signal.signal(number, signal.default_int_handler)
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)  # held back over its fork (`secretowner.start`)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)  # held back over its fork (`secretowner.unlock`)
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
             os.dup2(null, fd)

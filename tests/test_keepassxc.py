@@ -11,21 +11,17 @@ from helpers import CHECKOUT, TIMEOUT, soon, steward
 from lanefixtures import build
 from secretagentfixtures import keepassxc, unlocked
 from secretfixtures import (
-    ALONE,
-    KEYED,
+    KDBX,
     PASSWORD,
     READ,
     SEED,
-    SHAPED,
     TOKEN,
     VALUE,
     configure,
-    keyfile,
     kinds,
     logged,
 )
 from systemfixtures import write_script
-from wording import keyless
 
 from steward import cli, config, secretagent, secretsocket
 from steward.keepassxc import KeePassXC
@@ -195,57 +191,20 @@ def test_a_lane_gets_an_entry_s_current_totp_code_and_never_its_secret(vault, pr
     assert not [each for each in done + seeds if SEED in each.stdout + each.stderr]
 
 
-@pytest.mark.parametrize("key", ["stays", "goes"])
-def test_a_running_agent_opens_the_vault_through_each_change_of_its_kind_a_sync_brings(
-    vault, project, tmp_path, key
-):
-    # The owner unlocked an old vault, which needs its key file. Another machine takes the key file off it, an
-    # older version comes back by sync: each command goes on with no new unlock, whether the key file stays
-    # here or goes with the change. The agent finds the kind once per change and keeps to it, so an old vault
-    # costs no second try each time.
-    configure(project, "keepassxc")
-    kdbx, path = project / "vault" / "agents.kdbx", keyfile(project)
-    kdbx.write_bytes(KEYED)
-    show = ["show", "-s", "-a", "password", "agents/app/api"]
-
-    def used():
-        script = f'printf %s "$X" > "{tmp_path / "got"}"'
-        for argv, stdin in (
-            (["run", "--env", "X=agents/app/api", "--", "sh", "-c", script], ""),
-            (["list", "agents/app"], ""),
-            (["set", "agents/app/new"], SHAPED),
-            (["set", "agents/app/api", "--field", "url"], "https://dokploy.example/api"),
-        ):
-            done = steward("secret", *argv, cwd=project, stdin=stdin)
-            assert (done.returncode, done.stderr) == (0, ""), argv
-        assert (tmp_path / "got").read_text() == VALUE and (tmp_path / "written").read_text() == SHAPED
-
-    with unlocked(project, tmp_path):
-        used()
-        ls = keepassxc(project, "ls", "") + keepassxc(project, "ls", "", keyed=True)
-        assert vault.read_text().startswith(
-            ls + keepassxc(project, *show, keyed=True) + "keepassxc-cli export"
-        )
-        kdbx.write_bytes(ALONE)
-        if key == "goes":
-            path.unlink()
-        used()
-        keyfile(project)
-        kdbx.write_bytes(KEYED)
-        used()
-
-
-def test_a_read_from_a_vault_changed_back_with_no_key_file_here_says_so_and_a_missing_entry_does_not(
+def test_an_agent_whose_vault_got_another_password_names_the_owner_s_step_and_a_missing_entry_does_not(
     vault, project, tmp_path
 ):
-    # keepassxc-cli's exit 1 does not tell an entry the vault lacks from a vault that does not open. With no
-    # key file here, steward looks which it is, so a lane that names a wrong entry is sent after no key file.
+    # The owner changed the vault's password on another machine and a sync brought it under the agent here.
+    # keepassxc-cli's exit 1 does not tell that from an entry the vault lacks, so steward looks which it is.
     configure(project, "keepassxc")
     kdbx, refused = project / "vault" / "agents.kdbx", "steward secret run: refused: keepassxc-cli could not "
     argv = ["secret", "run", "--env", "X=agents/app/gone", "--", "true"]
     with unlocked(project, tmp_path):
         missing = steward(*argv, cwd=project)
-        kdbx.write_bytes(KEYED)
+        kdbx.write_bytes(KDBX + b"changed")
         shut = steward(*argv, cwd=project)
     assert missing.stderr == f"{refused}read it (exit 1). The entry: agents/app/gone\n"
-    assert shut.stderr == f"{refused}read it (exit 1){keyless(project)}. The vault: {kdbx}\n"
+    assert shut.stderr == (
+        f"{refused}read it (exit 1); the owner runs `steward secret lock`, then `steward secret unlock` with "
+        f"the vault's present password, at their own terminal. The vault: {kdbx}\n"
+    )

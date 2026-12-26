@@ -10,10 +10,15 @@ import pytest
 import secretfixtures
 from helpers import CHECKOUT, TIMEOUT, steward
 from secretagentfixtures import LOOKS, keepassxc, nowhere, on_path, os_keyring, terminal, unlocked
-from secretfixtures import KEYED, PASSWORD, SEEN, SHAPED, configure, keyfile, logged, owned, secret_events
-from wording import LOCKED, keyless
+from secretfixtures import PASSWORD, SEEN, SHAPED, configure, logged, owned, secret_events
+from wording import LOCKED
 
 from steward import cli, safefiles, secretsocket
+
+SHUT = (  # what a typed password that does not open the vault says, before its path
+    "refused: keepassxc-cli could not read it (exit 1); run it again with the vault's present password. "
+    "The vault: "
+)
 
 # The fixture of secret's tests
 vault = secretfixtures.vault
@@ -138,30 +143,15 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
     assert not vault.exists()
 
 
-@pytest.mark.parametrize("key", ["here", "absent", "empty", "unreadable", "a FIFO"])
-def test_a_vault_that_does_not_open_names_its_key_file_only_where_none_is_here(vault, project, tmp_path, key):
-    # keepassxc-cli exits 1 for a wrong password and for a key file it was not given alike. With a key file
-    # here, a wrong password takes one try of each kind and no more; with none it could use, the password may
-    # as well be right and the vault an old one, so the refusal names each cause and that step, after one try.
+def test_unlock_with_a_password_that_does_not_open_the_vault_says_to_run_it_again_with_the_present_one(
+    vault, project, tmp_path
+):
     configure(project, "keepassxc")
-    (project / "vault" / "agents.kdbx").write_bytes(KEYED)
-    path = keyfile(project, b"" if key == "empty" else b"key")
-    if key in ("absent", "a FIFO"):
-        path.unlink()
-    if key == "a FIFO":  # which keepassxc-cli would wait on until its deadline
-        os.mkfifo(path)
-    if key == "unreadable":
-        path.chmod(0)
-    with terminal(
-        project, tmp_path, "secret", "unlock", system=str(os_keyring(project, tmp_path))
-    ) as session:
-        session.type("not-" + PASSWORD if key == "here" else PASSWORD)
+    with terminal(project, tmp_path, "secret", "unlock") as session:
+        session.type("not-" + PASSWORD)
         said = session.done()
-    either = "" if key == "here" else keyless(project)
-    refused = f"refused: keepassxc-cli could not read it (exit 1){either}. The vault: "
-    assert said == (1, "", f"steward secret unlock: {refused}{project / 'vault' / 'agents.kdbx'}\n")
-    keyed = keepassxc(project, "ls", "", keyed=True) if key == "here" else ""
-    assert vault.read_text() == keepassxc(project, "ls", "") + keyed
+    assert said == (1, "", f"steward secret unlock: {SHUT}{project / 'vault' / 'agents.kdbx'}\n")
+    assert vault.read_text() == keepassxc(project, "ls", "")
 
 
 @pytest.mark.parametrize("case", ["agent markers", "no terminal", "unreachable", "wrong password"])
@@ -184,8 +174,7 @@ def test_remember_keeps_only_a_password_that_opens_the_vault(vault, project, tmp
         "agent markers": owned("steward secret remember", SEEN, "CLAUDECODE"),
         "no terminal": owned("steward secret remember", "stdin is no terminal"),
         "unreachable": f"refused: {LOOKS} could not look for it (exit 1). The vault: {vault_path}",
-        "wrong password": f"refused: keepassxc-cli could not read it (exit 1){keyless(project)}. The vault: "
-        f"{vault_path}",
+        "wrong password": f"{SHUT}{vault_path}",
     }[case] + "\n"
     assert not (tmp_path / "keyring" / "stored").exists()
 

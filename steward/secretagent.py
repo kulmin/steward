@@ -126,9 +126,12 @@ def serve(
     other end, a signal's included, goes through one exit, which removes the socket it bound, never one put in
     its place, and takes the password with the process."""
     try:
-        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(number, signal.default_int_handler)
         os.setsid()
+        signal.signal(signal.SIGINT, signal.SIG_IGN)  # drops a Ctrl-C at the terminal it has just left
+        stops = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        for number in stops:
+            signal.signal(number, signal.default_int_handler)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)  # held back over its fork (`secretowner.start`)
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
             os.dup2(null, fd)

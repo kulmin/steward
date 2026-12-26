@@ -195,6 +195,17 @@ def leave(number: int, frame: object) -> None:
     os.kill(os.getpid(), number)
 
 
+@contextlib.contextmanager
+def unstopped() -> Iterator[None]:
+    """Hold a SIGINT, SIGTERM or SIGHUP back until the block is left; it acts then."""
+    masked = signal.pthread_sigmask(signal.SIG_BLOCK, ())  # apart: the next raises for a stop before it
+    try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, masked)
+
+
 def cancel() -> None:
     """End every group in flight and make every block of `group` raise Cancelled, for a watcher that stops.
     Safe in a signal handler, which is where a watcher calls it."""

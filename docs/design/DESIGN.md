@@ -3713,39 +3713,44 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
 - **Taking the key file off (#883).** `steward secret drop-key-files`, run once by the owner on each machine,
   changes every vault of the projects registered there, from whichever of them it is started. It refuses as
   `unlock` does under agent markers or without a terminal on stdin. It names the vaults first. The present
-  password comes from the OS keyring where it keeps it, else from a prompt.
+  password comes from the OS keyring where that keeps one that opens the vault, else from a prompt.
   - **What the end says** of each vault comes from one record, noted as its turn goes (`secretkeyfiles.Turn`).
     Before the exchange stands: `stays as it was`, the first cause, and that a new password shown for it is not
     in use. From then on: `done`, or `changed` where something failed after it, which password opens it, and
-    the one command left on this machine: `remember` where the OS keyring may still hold the old password, as
-    one that is locked, refuses or does not keep the new one, else `unlock` where the agent that ran does not
-    run again. A stop waits for the exchange's own step. A failure leaves the other vaults to go on and exits
-    1; a Ctrl-C stops the command, says the same of every vault and exits 130. A rerun does what is left.
+    the one command left on this machine: `remember` where the OS keyring may still hold another password, as
+    one that is locked, refuses or does not keep the new one, else `unlock` where no agent runs that should
+    (below). A stop waits for the exchange's own step. A failure leaves the other vaults to go on and exits
+    1; a Ctrl-C stops the command, says the same of every vault and exits 130, and any after it is ignored,
+    as is one while the end is said. An agent just forked takes no stop until it has left the terminal.
+  - **A rerun does what is left,** whatever cut the run before, a dropped connection or a SIGKILL included. A
+    vault its password alone opens is changed already, so nothing is written to it and it needs no lease. The
+    OS keyring is given the password where the one it keeps does not open the vault, and an agent is started
+    where the keyring starts none. The new password counts as new, and the line for the other machines is
+    said again, while that password does not open the newest original in `local/keys/`. Where an original is
+    there and no password opened the vault, the end says to keep the new password an earlier run showed.
   - **The lease (§6.2).** A vault is changed only on the machine that holds its project's lease, as two that
     changed one would make two versions, of which Syncthing sets one aside. Origin is read before the first
-    question and again right before the exchange, while steward holds the vault's lock, for which a handoff
-    waits; only a steal or a `lease release` in the moment after that second read goes unseen. Elsewhere the
+    question and again right before the exchange, while steward holds the vault's lock. A handoff that comes to
+    that lock meanwhile waits for it. One that passed it before may release the lease right after the second
+    read, as a steal or a `lease release` may: unseen here, but that handoff ends, and so sends the owner to
+    the next machine, only once the changed vault has synced. Elsewhere the
     vault stays as it was, and the end names the machine that holds the lease. So it does where no machine
     holds it, never taken or released, naming the command that takes it, and where origin cannot be read, with
     what git said. A project without a repo has no lease and passes, as for `secret set`: there the owner types
     the command on one machine and lets the vault sync before the next.
   - **A checked copy.** The vault's copy, in `local/keys/`, which never syncs, loses its key file by
     `keepassxc-cli db-edit --unset-key-file`, is opened by its password alone and compared with the vault.
-    An XML export shows each group, entry, attribute and old version, but of a KDBX 4 vault no attachment's
-    content, so there `merge --dry-run` compares each entry and old version too, attachments included. It
-    tells a difference by a Qt warning alone, which steward has Qt write to stderr. Any difference leaves the
-    vault as it was, but for the white space between an export's elements, the order of custom data and its
-    times, as KeePassXC 2.8.0 stamps an entry's custom data with the time it reads it. Where that stamp
-    differs between the two vaults of one merge, it warns as well, so steward repeats a merge that warned: a
-    real difference warns each time. What still warns of the vault against itself is not compared, which the
-    end says: in a KDBX 4 vault, the attachments of old versions of one entry saved in the same second, and
-    those of an entry with custom data where reading a vault takes a second or more.
+    An XML export shows each group, entry, attribute, attachment and old version. Any difference leaves the
+    vault as it was, but for the white space between an export's elements, the order of the vault's custom
+    data, and the filler and the stamp KeePassXC sets anew in it. Of a KDBX 4 vault the export lacks the
+    attachments' content, so steward leaves such a vault as it was and names the way in the KeePassXC app.
   - **No agent meanwhile.** An agent's write that opened the vault before the exchange and saved it after would
     bring the old vault back. So after the prompts steward ends the agent, which first answers the request it
     is at, and holds the vault's lock from before the copy until the OS keyring keeps a new password, so none
     starts. A lane's command waits for that lock, as it does while an agent starts; one queued at the ending
-    agent is refused, as at `steward secret lock`. An agent that ran is started anew at this terminal, also
-    where the vault stayed as it was.
+    agent is refused, as at `steward secret lock`. Then one is started at this terminal, with the password
+    that opens the vault now, also where the vault stayed as it was: where one ran, and, as a run that was cut
+    may have ended it, wherever the OS keyring starts none.
   - **One exchange.** The copy and the vault change places in one step of the system's (`renameat2` with
     `RENAME_EXCHANGE`, macOS's `renamex_np` with `RENAME_SWAP`), so the path never lacks a vault that opens,
     and the original is then in `local/keys/` as `agents.<time>.kdbx`, which steward never deletes, nor the
@@ -3761,8 +3766,8 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
     cannot hide it refuses, and so does an Orca terminal, naming one outside Orca: Orca (1.4.305) appends all
     that its terminals show, the other screen too, to a file of each (`output.log`) every 5 seconds. Steward
     knows one by `TERM_PROGRAM` or `ORCA_PANE_KEY`, which an ssh session in one does not carry, so the owner
-    is told to use neither. Then the OS keyring, where it may hold the old one, is given it and read back, an
-    agent that ran is started anew with it, and the end names what to type on the other machines.
+    is told to use neither. Then the OS keyring, where it may hold the old one, is given it and read back,
+    and the end names what to type on the other machines.
 - **Making the vault (#466).** `steward secret create`, run once per project by the owner at their own
   terminal, from the root, makes `vault/agents.kdbx` with `keepassxc-cli db-create`, opened by a password
   typed twice, or a strong one steward makes (above), and nothing else; an old key file at its path is neither

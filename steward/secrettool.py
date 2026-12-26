@@ -37,25 +37,17 @@ def tool_path(name: str, key: str, configured: str) -> str:
 
 
 def called(
-    tool: str,
-    argv: list[str],
-    given: bytes,
-    what: str,
-    name: str,
-    by: float,
-    verb: str,
-    fds: tuple = (),
-    **options,
+    tool: str, argv: list[str], given: bytes, what: str, name: str, by: float, verb: str, fds: tuple = ()
 ) -> bytes:
     """What `argv`, which would `verb` it, printed, `given` on its stdin, never in argv, and the descriptors
-    `fds` open in it, with Popen's `options`, by the deadline `by` (time.monotonic's): a call that has not
-    answered by then, as a locked item's prompt keeps it, is ended, its whole process group SIGKILLed as
-    `children.group` leaves it, and none starts once it has passed. A failure or a timeout names `tool` and
-    the `what` called `name`, never what the tool said, part of a value included; a failure keeps the tool's
-    exit code (`Exited`), by which the Keychain tells causes apart."""
+    `fds` open in it, by the deadline `by` (time.monotonic's): a call that has not answered by then, as a
+    locked item's prompt keeps it, is ended, its whole process group SIGKILLed as `children.group` leaves it,
+    and none starts once it has passed. A failure or a timeout names `tool` and the `what` called `name`,
+    never what the tool said, part of a value included; a failure keeps the tool's exit code (`Exited`), by
+    which the Keychain tells causes apart."""
     said = None
     if (left := by - time.monotonic()) > 0:
-        pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL, **options}
+        pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
         with (
             children.group(argv, pass_fds=fds, **pipes) as child,
             contextlib.suppress(subprocess.TimeoutExpired),

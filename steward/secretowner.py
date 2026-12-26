@@ -304,10 +304,11 @@ def start(root: Path, password: bytes = b"", held: bool = False) -> None:
             bound = secretagent.listening(listener, vault)
             leader = os.getsid(0)  # the terminal's shell, whose session's end ends the agent
             started = process.start_time(leader)
-            if not os.fork():
-                with contextlib.suppress(OSError):  # the agent serves as well with one it could not close
-                    secretagent.unheld(listener.fileno())
-                secretagent.serve(listener, vault, bound, lambda: process.alive(leader, started))
+            with children.unstopped():  # so no stop takes the agent back into its starter's code
+                if not os.fork():
+                    with contextlib.suppress(OSError):  # it serves as well with one it could not close
+                        secretagent.unheld(listener.fileno())
+                    secretagent.serve(listener, vault, bound, lambda: process.alive(leader, started))
 
 
 def strong(vault: Path) -> str:

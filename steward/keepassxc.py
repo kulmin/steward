@@ -279,7 +279,7 @@ class KeePassXC:
         with the key file too, where one is here (`keyless`), first as it last opened. The tool exits 1 for
         the wrong kind as for a wrong password or an entry it lacks, and then has written nothing, so each
         such exit is tried the other way, once, while `self.live()` holds. Where no key file is here, `ls`
-        tells an entry the vault lacks from a vault that does not open, whose refusal names the key file."""
+        tells an entry the vault lacks from a vault that does not open, whose refusal names each cause."""
         verb = "write" if command[0] in ("edit", "add", "mkdir", "merge") else "read"
         keyless = self.keyless()
         for keyed in (self.keyed, not self.keyed) if self.key_file and not keyless else (False,):
@@ -301,14 +301,16 @@ class KeePassXC:
         raise refused
 
     def keyless(self) -> str:
-        """What the refusal of a vault that does not open adds where it may still need its key file and none
-        steward can use is here: missing, empty (by its size, never a read) or one it cannot open."""
+        """What the refusal of a vault that does not open adds where no key file steward can use is here:
+        missing, empty (by its size, never a read) or one it cannot open. The tool's exit 1 tells none of
+        the causes it names from another."""
         if self.key_file is None:
             return ""
         with contextlib.suppress(OSError), open(safefiles.regular(self.key_file, os.O_RDONLY), "rb") as key:
             if os.fstat(key.fileno()).st_size:
                 return ""
         return (
-            "; either the password is wrong or the vault still needs its key file: copy that to "
-            f"{self.key_file}, mode 600, from a machine that has it"
+            "; the password may be wrong, the vault may be missing, damaged or unreadable, or it may be an "
+            f"old one that needs its key file: then copy that to {self.key_file}, mode 600, from a machine "
+            "that has it"
         )

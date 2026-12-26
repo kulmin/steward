@@ -3681,8 +3681,8 @@ root is not under `~/Projects`.
 ### 6.5 Secrets: KeePassXC, shared and encrypted
 
 **The KeePassXC CLI exists.** `keepassxc-cli` ships with KeePassXC and supports `show`, `ls`, `add`, `edit`,
-`rm`, `merge`, `export`, key files (`-k`) and YubiKey challenge-response (`-y`). KeePassXC 2.8.0 and its
-CLI are installed on this host. The Secret Service provider stays `gnome-keyring-daemon` (#447, below).
+`rm`, `merge`, `export`, key files (`-k`) and YubiKey challenge-response (`-y`). KeePassXC and its CLI
+are installed on this host. The Secret Service provider stays `gnome-keyring-daemon` (#447, below).
 
 - **Vaults.** There are two, so that personal secrets stay out of agents' reach by construction, not just
   by policy:
@@ -3705,8 +3705,9 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
   which it is, and `keepassxc-cli` exits 1 for the wrong kind as for a wrong password. So a call that exits
   so is tried once more the other way where a key file is here, first as the vault last opened. A sync that
   changes the kind under a running agent, either way, needs no new unlock. Where no key file is here (missing,
-  empty or unreadable), a vault that does not open refuses saying that the password is wrong or the vault
-  still needs that file, and where to copy it; `ls` tells it from an entry the vault lacks.
+  empty or unreadable), a vault that does not open refuses saying that the password may be wrong, the
+  vault missing, damaged or unreadable, or an old one that needs that file, and where to copy it; `ls`
+  tells it from an entry the vault lacks.
 - **Making the vault (#466).** `steward secret create`, run once per project by the owner at their own
   terminal, from the root, makes `vault/agents.kdbx` with `keepassxc-cli db-create`, opened by a password
   typed twice and nothing else; an old key file at its path is neither used nor changed. It then makes a
@@ -4115,7 +4116,9 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
   a conflict copy of `agents.kdbx` (`syncrules.CONFLICT`), `handoff` and `resume` stop and name the copy.
   They never merge it themselves, since only the owner's own process holds the vault password (#373): the
-  owner runs `keepassxc-cli merge -s <vault> <conflict copy>` at their terminal, then archives the copy.
+  owner runs `keepassxc-cli merge <vault> <conflict copy>` at their terminal, then archives the copy. Where
+  the vault still needs its key file they add `-k <key file>`, and where the copy does,
+  `--key-file-from <key file>`.
 - **Existing secret sources** are mapped by name in `project.toml`:
   - the e2e keyring items and the Resend admin key move into the agent vault;
   - BWS stays the runtime store for the migration and deploys, with its access token as a vault entry;

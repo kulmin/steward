@@ -142,7 +142,7 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
 def test_a_vault_that_does_not_open_names_its_key_file_only_where_none_is_here(vault, project, tmp_path, key):
     # keepassxc-cli exits 1 for a wrong password and for a key file it was not given alike. With a key file
     # here, a wrong password takes one try of each kind and no more; with none it could use, the password may
-    # as well be right and the vault an old one, so the refusal says both and names the step, after one try.
+    # as well be right and the vault an old one, so the refusal names each cause and that step, after one try.
     configure(project, "keepassxc")
     (project / "vault" / "agents.kdbx").write_bytes(KEYED)
     path = keyfile(project, b"" if key == "empty" else b"key")

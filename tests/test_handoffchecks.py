@@ -355,7 +355,7 @@ def test_a_handoff_refuses_on_a_conflict_copy_of_the_vault(lab, syncthing, capsy
     copy = vault / "agents.sync-conflict-20261106-120000-PEERPEE.kdbx"
     copy.write_bytes(b"kdbx")
     said = refused(capsys)
-    assert f"keepassxc-cli merge -s {vault / 'agents.kdbx'} <the copy>" in said and copy.name in said
+    assert f"keepassxc-cli merge {vault / 'agents.kdbx'} <the copy>" in said and copy.name in said
     assert unchanged(lab)
     copy.unlink()
     assert cli.main(["handoff"]) == 0

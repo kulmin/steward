@@ -38,6 +38,7 @@ ADOPT = (
 def keyless(project):
     """What the refusal of a vault that does not open adds where `project` has no key file to try."""
     return (
-        "; either the password is wrong or the vault still needs its key file: copy that to "
-        f"{project / 'local' / 'keys' / 'agents.keyx'}, mode 600, from a machine that has it"
+        "; the password may be wrong, the vault may be missing, damaged or unreadable, or it may be an old "
+        f"one that needs its key file: then copy that to {project / 'local' / 'keys' / 'agents.keyx'}, mode "
+        "600, from a machine that has it"
     )

@@ -79,11 +79,12 @@ def left(root: Path) -> list[str]:
     return [path for path in paths if os.path.realpath(path) == path and os.path.isfile(path)]
 
 
-def allowed(prefix: str, name: str, what: str) -> None:
-    """Refuse `name` (an entry, or a group with its slash) outside `secrets.agent_prefix`, before any read."""
+def allowed(prefix: str, name: str, what: str, why: str = "") -> None:
+    """Refuse `name` (an entry, or a group with its slash) outside `secrets.agent_prefix`, before any read.
+    The agent, whose prefix may be another than project.toml's now, says `why` (`keepassxc.EARLIER`)."""
     if not prefix or not name.startswith(prefix):
-        unset = "" if prefix else ", which project.toml leaves empty"
-        refused = Marked((f"refused: the {what} is outside secrets.agent_prefix{unset}",))
+        why = why or ("" if prefix else ", which project.toml leaves empty")
+        refused = Marked((f"refused: the {what} is outside secrets.agent_prefix{why}",))
         refused = refused.marked(f"The {what}", Written(name))
         raise Refusal(*refused.marked("secrets.agent_prefix", *((Written(prefix),) if prefix else ())))
 

@@ -3976,14 +3976,15 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
     | chdir; connect | `ENOENT` | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | An absent folder or socket holds no agent: `lock` succeeds. | chdir: absent; connect: absent |
     | connect | `ECONNREFUSED` or `EAGAIN` or `ENOTSOCK`, and the vault's lock is free | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | A killed agent's socket: the agent holds the lock for its life. | `test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault[killed]` |
     | connect | `ECONNREFUSED` or `EAGAIN`, and the vault's lock is held once 60 seconds of tries have passed | ``refused: the agent took no connection in 60 seconds, as other callers' requests fill its queue or an unlock is still at its prompt; try again once those are done, with fewer callers at once`` | A live agent, or an unlock at its prompt, holds the lock: until then the connect is tried again every 50 ms (below). | `test_a_caller_the_agent_s_full_queue_…`, `test_a_caller_refused_while_the_vault_s_lock_is_held_…` |
-    | send; receive | `ECONNRESET` or `EPIPE` | ``refused: the agent gave no answer; try again`` | The peer closed without reading, as for another uid. | `test_the_caller_refuses_by_its_cause_an_answer_…[closed unread]` |
+    | send; receive | `ECONNRESET` or `EPIPE` | ``refused: the agent gave no answer, as when it ended or another user started it; try again as the user who unlocked the vault`` | The peer closed without reading, as for another uid. | `test_the_caller_refuses_by_its_cause_an_answer_…[closed unread]` |
     | every step | any other errno | the system's words | Not checked. | prepare: another errno; chdir: another errno; connect: another errno; come back: another errno; send: another errno; receive: another errno; `test_at_the_open_file_limit_each_step_…` (socket, cwd) |
 
     Three refusals on the way are not an errno's, and the table leaves them out. A send or a receive
     past the caller's 60 seconds, as for a stopped agent, refuses as ``refused: the agent gave no whole
     answer in time, as when it is stopped or this machine is overloaded; try again once that is over``
     (`[silent]`), since `lock` gets no answer there either; an agent that ends its answer before it sent any,
-    as ``refused: the agent gave no answer; try again``. Descriptors cut short with `--file` (`MSG_CTRUNC` on
+    as ``refused: the agent gave no answer, as when it ended or another user started it; try again as the user
+    who unlocked the vault``. Descriptors cut short with `--file` (`MSG_CTRUNC` on
     Linux; on macOS `EMFILE`, as 27.2.1 answers, or `EMSGSIZE`, which the receive with `--file` takes before the table) refuse as ``refused: not
     every --file's descriptor reached steward, as its open-file limit (`ulimit -n`) leaves no room for them; raise that
     limit or run with fewer descriptors open`` only when `os.dup` of as many descriptors as were asked then

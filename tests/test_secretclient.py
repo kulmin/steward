@@ -281,7 +281,7 @@ UNHELD = (
         ("none", UNHELD),
         ("one of two", UNHELD),
         ("cut off", "the agent's answer ended before it was whole; try again"),
-        ("closed unread", "the agent gave no answer; try again"),
+        ("closed unread", secretsocket.UNANSWERED.removeprefix("refused: ")),
         (
             "silent",
             "the agent gave no whole answer in time, as when it is stopped or this machine is overloaded; "
@@ -379,7 +379,7 @@ def test_a_lookup_that_never_answers_is_stopped_and_refused(vault, project, tmp_
     assert capfd.readouterr() == (
         "",
         "steward secret run: refused: secret-tool gave no answer in time; it may be locked "
-        "or waiting on a prompt; try again. The entry: agents/app/api\n",
+        "or waiting on a prompt. The entry: agents/app/api\n",
     )
     soon(
         lambda: all(process.start_time(int(pid)) is None for pid in pids.read_text().split()),

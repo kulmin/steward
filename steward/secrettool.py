@@ -60,8 +60,7 @@ def called(
         raise Exited(child.returncode, *failed.marked(f"The {what}", Written(name)))
     else:
         return said
-    # The step is a part of its own, as `oskeyring.unreached` gives the first alone, before its own remedies
-    raise Refusal(*Marked((failed, "; try again")).marked(f"The {what}", Written(name)))
+    raise Refusal(*Marked((failed,)).marked(f"The {what}", Written(name)))
 
 
 class Exited(Refusal):

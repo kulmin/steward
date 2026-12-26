@@ -50,6 +50,13 @@ UNMADE = (  # what resume and doctor say while `unmade`
 )
 # Why a vault may not open, before each step a refusal of one names: keepassxc-cli exits 1 for all alike
 SHUT = "; the password may be wrong, or the vault missing, damaged or unreadable"
+# The owner's step where a running agent holds what was so as it started: an unlock alone refuses beside it
+ANEW = "the owner runs `steward secret lock`, then `steward secret unlock`"
+# Why the agent's own prefix check refuses what its caller's let through, and the step: a lane may have
+# changed project.toml, so the owner looks first
+EARLIER = (
+    f", as it was when the agent started; if project.toml has the right one now, {ANEW} at their own terminal"
+)
 
 CR = (b"\r", b"&#13;")  # as an XML export of keepassxc-cli's holds it, and as XML keeps it
 # In UTF-8, each character that export drops (`KdbxXmlWriter::stripInvalidXml10Chars`)
@@ -132,7 +139,7 @@ class KeePassXC:
             raise ValueError("a request names no lane")
         if "list" in request:
             group = secretrequest.text(request["list"])
-            secretrequest.allowed(self.prefix, f"{group}/", "group")
+            secretrequest.allowed(self.prefix, f"{group}/", "group", EARLIER)
             events.append(
                 self.root, "secret.list", actor=lanes.actor(lane), data={"group": group}, environ=os.environ
             )
@@ -143,7 +150,7 @@ class KeePassXC:
             entry = secretrequest.text(request["write"])
             field = next((name for name in ATTRIBUTES if name in request), "password")
             value = secretrequest.text(request[field if field in ATTRIBUTES else "value"])
-            secretrequest.allowed(self.prefix, entry, "entry")
+            secretrequest.allowed(self.prefix, entry, "entry", EARLIER)
             # Its form refuses before the event
             value = totpcode.stored(entry, value) if field == totpcode.TOTP else value
             data = {"entry": entry, "field": field}
@@ -161,7 +168,7 @@ class KeePassXC:
             return {}
         kind, data = secretrequest.logged(request)
         for read in data["reads"]:
-            secretrequest.allowed(self.prefix, read["entry"], "entry")
+            secretrequest.allowed(self.prefix, read["entry"], "entry", EARLIER)
             if read["field"].casefold() in SEEDS:
                 refused = (
                     f"refused: no read hands out a TOTP secret; `steward secret {totpcode.TOTP}` "
@@ -366,11 +373,7 @@ class KeePassXC:
             return secrettool.called(self.name, argv, self.password + entered, what, name, by, verb)
         except secrettool.Exited:
             if what != "vault" and self.live():
-                self.opened(
-                    by,
-                    "; the owner runs `steward secret lock`, then `steward secret unlock` with the vault's "
-                    "present password, at their own terminal",
-                )
+                self.opened(by, f"; {ANEW} with the vault's present password, at their own terminal")
             raise
 
     def opened(self, by: float, step: str = "; run it again with the vault's present password") -> None:

@@ -19,6 +19,7 @@ from secretfixtures import PASSWORD, READ, SHAPED, VALUE, agents, configure, kin
 from wording import LOCKED
 
 from steward import cli, process, secretclient, secretsocket
+from steward.keepassxc import EARLIER
 from steward.refusals import Refusal
 
 # The fixture of secret's tests
@@ -102,17 +103,17 @@ def test_unlock_then_a_keepassxc_read_delivers_the_value_and_never_the_password(
     [
         (
             ["run", "--env", "K=agents/other/key", "--", "sh", "-c", "touch ran"],
-            "refused: the entry is outside secrets.agent_prefix. The entry: agents/other/key. "
+            f"refused: the entry is outside secrets.agent_prefix{EARLIER}. The entry: agents/other/key. "
             "secrets.agent_prefix: agents/app/",
         ),
         (
             ["list", "agents/other"],
-            "refused: the group is outside secrets.agent_prefix. The group: agents/other/. "
+            f"refused: the group is outside secrets.agent_prefix{EARLIER}. The group: agents/other/. "
             "secrets.agent_prefix: agents/app/",
         ),
         (
             ["set", "agents/other/key"],
-            "refused: the entry is outside secrets.agent_prefix. The entry: agents/other/key. "
+            f"refused: the entry is outside secrets.agent_prefix{EARLIER}. The entry: agents/other/key. "
             "secrets.agent_prefix: agents/app/",
         ),
     ],
@@ -316,7 +317,7 @@ def test_only_the_owner_s_uid_reaches_the_agent(vault, project, tmp_path):
                 (Path("/proc") / str(pid) / name).read_bytes()
     with unlocked(project, tmp_path, uid=os.getuid() + 1):
         done = steward("secret", "run", "--env", "T=agents/app/api", "--", "true", cwd=project)
-    said = "steward secret run: refused: the agent gave no answer; try again\n"
+    said = f"steward secret run: {secretsocket.UNANSWERED}\n"
     assert (done.returncode, done.stderr) == (1, said)
     assert vault.read_text() == 2 * keepassxc(project, "ls", "")
 
@@ -335,7 +336,7 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
     held = {**READ, "reads": [{"entry": "agents/app/held", "field": "password"}]}
     shown = keepassxc(project, "show", "-s", "-a", "password", "agents/app/held")
     timed_out = (
-        "refused: keepassxc-cli gave no answer in time; it may be locked or waiting on a prompt; try again. "
+        "refused: keepassxc-cli gave no answer in time; it may be locked or waiting on a prompt. "
         "The entry: agents/app/held"
     )
     with unlocked(project, tmp_path, wait=secretsocket.WAIT, margin=2):
@@ -356,7 +357,7 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
             [
                 False,
                 "refused: keepassxc-cli was busy with an earlier request until this one's time ran out; it "
-                "may be locked or waiting on a prompt; try again",
+                "may be locked or waiting on a prompt",
             ]
         ],
         **SPOKEN,

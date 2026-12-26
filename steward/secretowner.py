@@ -8,6 +8,7 @@ import argparse
 import contextlib
 import getpass
 import os
+import secrets
 import shlex
 import signal
 import socket
@@ -38,6 +39,8 @@ from steward.refusals import Marked, Refusal, Written
 
 # Bytes at most of a value `set` writes: its request, however JSON escapes it, is under secretsocket.LIMIT
 VALUE = 1 << 16
+# What a password steward makes is of (`strong`): 32 signs, none easily read as another
+SIGNS = "abcdefghijkmnpqrstuvwxyz23456789"
 
 
 def set_entry(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -115,17 +118,17 @@ def owned(environ: dict[str, str], seen: str, *streams: int) -> None:
 
 def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Make the project's vault with `keepassxc-cli db-create`, opened by a password the owner types twice at
-    their own terminal and nothing else, then a group for each level of `secrets.agent_prefix` (#466, #883).
-    As for `unlock`, a lane's process never asks: agent markers or no terminal refuse; and every check that
-    needs no password comes before the prompt: the tool, the prefix, and no vault already there, a link
-    included. The password goes onto the tool's stdin alone. What it makes is the owner's alone from the start
-    (umask 077). The tool never writes at the vault's path: the vault is made, groups included, in a folder of
-    this run's own beside it, then linked in, as a link never replaces a name. So a vault put there meanwhile,
-    by Syncthing or a second create, refuses and stays as it was. A failure, or a SIGINT, SIGTERM or SIGHUP
-    while the tool runs, which ends the tool, then removes this run's folder and only then acts, leaves no
-    vault, so a rerun goes ahead; one after the last call lets it be linked in first. Only a signal steward
-    does not catch, as SIGKILL or SIGQUIT, or a power loss leaves this run's folder, under a dot-name no rerun
-    reads."""
+    their own terminal, or one steward makes (`strong`), and nothing else, then a group for each level of
+    `secrets.agent_prefix` (#466, #883). As for `unlock`, a lane's process never asks: agent markers or no
+    terminal refuse; and every check that needs no password comes before the prompt: the tool, the prefix, and
+    no vault already there, a link included. The password goes onto the tool's stdin alone. What it makes is
+    the owner's alone from the start (umask 077). The tool never writes at the vault's path: the vault is
+    made, groups included, in a folder of this run's own beside it, then linked in, as a link never replaces a
+    name. So a vault put there meanwhile, by Syncthing or a second create, refuses and stays as it was. A
+    failure, or a SIGINT, SIGTERM or SIGHUP while the tool runs, which ends the tool, then removes this run's
+    folder and only then acts, leaves no vault, so a rerun goes ahead; one after the last call lets it be
+    linked in first. Only a signal steward does not catch, as SIGKILL or SIGQUIT, or a power loss leaves this
+    run's folder, under a dot-name no rerun reads."""
     owned(environ, "the vault's password", 0)
     project = config.load(root)
     vault = keepassxc.KeePassXC(project)
@@ -147,8 +150,10 @@ def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     try:
         kdbx.parent.mkdir(exist_ok=True)
         secretagent.hardened()
-        typed = _typed(kdbx, "New password for")
-        if _typed(kdbx, "Repeat the password for") != typed:
+        typed = _typed(kdbx, "Enter alone makes a strong one. New password for")
+        if not typed:
+            typed = strong(kdbx)
+        elif _typed(kdbx, "Repeat the password for") != typed:
             raise Refusal("refused: the two passwords typed differ; nothing was made")
         vault.password = os.fsencode(typed) + b"\n"
         stops: list[int] = []
@@ -254,6 +259,16 @@ def unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     `keepassxc.KeePassXC`, made here: so the prefix, the tool and the vault it uses are those of now, whatever
     project.toml says later; and the lock, as the child never leaves the block it was forked in."""
     owned(environ, "the vault's password", 0)
+    start(root)
+    print(
+        "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
+        "end of this terminal's session"
+    )
+    return 0
+
+
+def start(root: Path, password: bytes = b"") -> None:
+    """Fork the agent as `unlock` does, with the vault's `password`, or else the one it asks for."""
     if os.getsid(0) == os.getpid():  # as `ssh -t host steward secret unlock` runs it
         raise Refusal(
             "refused: unlock leads its own session, which ends when it exits, and the agent with it; run it "
@@ -282,7 +297,7 @@ def unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
         with secretsocket.within(folder):  # its steps before the prompt (#423)
             secretagent.unplanted(folder)
             secretagent.openable(vault)
-            vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
+            vault.password = (password or os.fsencode(_typed(vault.vault))) + b"\n"
             bound = secretagent.listening(listener, vault)
             leader = os.getsid(0)  # the terminal's shell, whose session's end ends the agent
             started = process.start_time(leader)
@@ -290,11 +305,49 @@ def unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
                 with contextlib.suppress(OSError):  # the agent serves as well with one it could not close
                     secretagent.unheld(listener.fileno())
                 secretagent.serve(listener, vault, bound, lambda: process.alive(leader, started))
-    print(
-        "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
-        "end of this terminal's session"
-    )
-    return 0
+
+
+def strong(vault: Path) -> str:
+    """A new password for `vault`, 125 bits from the system's random source, once the owner has typed it back
+    from where they saved it: each showing (`_shown`) is over before that, so one never saved is never used.
+    Shown again until it matches; Enter alone gives up, which refuses."""
+    if os.environ.get("TERM", "dumb") == "dumb":
+        raise Refusal("refused: this terminal cannot hide a password again once it is shown; use another")
+    password = "-".join("".join(secrets.choice(SIGNS) for _ in range(5)) for _ in range(5))
+    asked = "Paste or type the new password from where you saved it, for"
+    while True:
+        _shown(vault, password)
+        typed = _typed(vault, asked)
+        if typed == password:
+            return password
+        if not typed:
+            raise Refusal("refused: the new password was not typed back, so it is not used")
+        asked = "That was not it, so it was shown again. Paste or type it from where you saved it, for"
+
+
+def _shown(vault: Path, password: str) -> None:
+    """`password` on the terminal's other screen, which has no scrollback, until Enter; however that ends, a
+    SIGTERM's or SIGHUP's end of steward too, the screen is wiped and left. A Ctrl-Z would leave it shown."""
+
+    def ended(number: int, frame: object) -> None:
+        sys.exit(128 + number)
+
+    handlers = {
+        number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP)
+    }
+    children.catch(ended, signal.SIGTERM, signal.SIGHUP)
+    signal.signal(signal.SIGTSTP, signal.SIG_IGN)
+    try:
+        with open("/dev/tty", "w") as terminal:
+            try:
+                terminal.write(f"\x1b[?1049h\x1b[H\x1b[JThe new password:\n\n    {password}\n\n")
+                terminal.flush()
+                _typed(vault, "Save it in your password manager, then press Enter to hide it. It is for")
+            finally:
+                terminal.write("\x1b[H\x1b[J\x1b[?1049l")
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
 
 
 def _typed(vault: Path, asked: str = "Password for") -> str:

@@ -67,6 +67,28 @@ def test_create_makes_a_vault_its_password_alone_opens_with_the_password_on_stdi
     nowhere(tmp_path, out, err)
 
 
+def test_create_makes_a_strong_password_on_enter_alone_and_uses_it_once_it_was_typed_back(
+    vault, project, tmp_path, monkeypatch
+):
+    # Shown on the terminal's other screen alone, wiped and left before it is asked back, and never again.
+    configure(project, "keepassxc")
+    monkeypatch.setenv("TERM", "xterm")
+    kdbx, used = created(project), tmp_path / "any"
+    used.touch()
+    with terminal(project, tmp_path, "secret", "create") as session:
+        session.type("", b"Enter alone makes a strong one. New password for ")
+        session.asked(b"press Enter to hide it")
+        new = re.findall(rb"\n    ((?:[a-z2-9]{5}-){4}[a-z2-9]{5})\r", session.shown)[0]
+        session.type("", b"press Enter to hide it")
+        session.type(new.decode(), b"from where you saved it, for ")
+        status, out, err = session.done()
+    assert (status, err) == (0, "") and kdbx.read_bytes() == secretagent.KDBX
+    assert set(used.read_text().split()) == {new.hex()} and new.decode() not in out
+    assert new not in re.sub(
+        rb"\x1b\[\?1049h.*?\x1b\[H\x1b\[J\x1b\[\?1049l", b"", session.shown, flags=re.DOTALL
+    )
+
+
 @pytest.mark.parametrize(
     "case",
     [

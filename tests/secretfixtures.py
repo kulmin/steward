@@ -76,7 +76,8 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     """A project whose agents may read `agents/app/` through Secret Service; fakes of `secret-tool` and
     `keepassxc-cli` in `trusted/`, where project.toml names them, that log their argv: the first knowing
     `/app/api` (the entry `agents/app/api`, as Secret Service serves the `agents` group), the second, which
-    keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin, with `-k` for a
+    keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin, or any password once a
+    row makes the file `any`, which then keeps its hex, with `-k` for a
     vault that is KEYED and without it for any other, and knowing
     `agents/app/api`, `agents/other/key`, `agents/app/held` (once a row writes the FIFO `held`) and the
     export, each entry's value VALUE or the one a row gives (`given`); both know `agents/app/db/main`,
@@ -116,7 +117,9 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     write_script(
         trusted / "keepassxc-cli",
         f'echo "keepassxc-cli $*" >> "{argv}"; env > "{tmp_path / "keepassxc-env"}"; IFS= read -r typed\n'
-        f'[ "$(printf %s "$typed" | od -An -tx1 | tr -d " \\n")" = "{PASSWORD.encode().hex()}" ] || exit 1\n'
+        'hex="$(printf %s "$typed" | od -An -tx1 | tr -d " \\n")"\n'
+        f'[ "$hex" = "{PASSWORD.encode().hex()}" ] || {{ [ -e "{tmp_path / "any"}" ] '
+        f'&& echo "$hex" >> "{tmp_path / "any"}"; }} || exit 1\n'
         'key=; if [ "$3" = -k ]; then key="$4"; command="$1"; shift 4; set -- "$command" -q "$@"; fi\n'
         'for last; do case "$last" in */agents.kdbx) opened="$last";; esac; done\n'
         'if grep -qs keyed "$opened"; then [ -n "$key" ] || exit 1; else [ -z "$key" ] || exit 1; fi\n'

@@ -92,11 +92,11 @@ cd ~/Projects/kulmin/steward
 steward secret create
 ```
 
-It asks twice for the vault's new password (its own, never one used elsewhere), which alone opens the vault
-on every machine, then makes `vault/agents.kdbx` and a group for each level of the prefix. It refuses where a
-vault is already there, and never replaces one. Then, with
-`secrets.backend = "keepassxc"` (the default), keep the password in the OS keyring with
-`steward secret remember`, or run `steward secret unlock` after each restart instead.
+It asks twice for the vault's new password (its own, never one used elsewhere), or makes a strong one where
+you press Enter alone. It alone opens the vault on every machine. Then it makes `vault/agents.kdbx` and a
+group for each level of the prefix. It refuses where a vault is already there, and never replaces one. Then,
+with `secrets.backend = "keepassxc"` (the default), keep the password in the OS keyring with `steward secret
+remember`, or run `steward secret unlock` after each restart instead.
 
 Until then, doctor's `secret.keyring` line and `steward resume` on any machine warn that the vault is still
 to be made, and resume goes on.
@@ -115,8 +115,9 @@ to be made, and resume goes on.
   is.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
   `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, and needs its password and
-  nothing else. A vault made before #883 needs its key file until it is changed: where `unlock` says so, copy
-  `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
+  nothing else. A vault made before #883 needs its key file until `steward secret drop-key-files`, run once in a
+  terminal of your own on a machine that has it, takes it off every vault there: where `unlock` says so before
+  that, copy `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
 ## 2. Clear the Mac's `~/Projects`, then give it steward

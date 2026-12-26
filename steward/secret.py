@@ -18,9 +18,10 @@ agent starts one from it, with no prompt, through the keyring's own tool alone (
 This module holds the command line and the reads a lane runs: `run`, `header`, `get`, `show`, `totp` and
 `list`. Each other job has a module of its own: the actions the owner runs at the root (`secretowner`), a
 caller's read and its request to the agent (`secretclient`), the agent's start from the OS keyring
-(`secretstart`), the agent itself (`secretagent`), its socket and the way to it (`secretsocket`), what a
-request names and leaves (`secretrequest`), the vault through keepassxc-cli (`keepassxc`), the OS keyring
-(`oskeyring`), the tools steward finds and calls (`secrettool`) and TOTP codes (`totpcode`).
+(`secretstart`), the key file taken off old vaults (`secretkeyfiles`), the agent itself (`secretagent`), its
+socket and the way to it (`secretsocket`), what a request names and leaves (`secretrequest`), the vault
+through keepassxc-cli (`keepassxc`), the OS keyring (`oskeyring`), the tools steward finds and calls
+(`secrettool`) and TOTP codes (`totpcode`).
 """
 
 from __future__ import annotations
@@ -35,7 +36,16 @@ import sys
 from pathlib import Path
 from typing import NoReturn
 
-from steward import children, config, log, secretclient, secretowner, secretrequest, totpcode
+from steward import (
+    children,
+    config,
+    log,
+    secretclient,
+    secretkeyfiles,
+    secretowner,
+    secretrequest,
+    totpcode,
+)
 from steward.commands import AfterDashes
 from steward.config import ConfigError
 from steward.events import EventError
@@ -129,8 +139,15 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "create",
         parents=[global_options()],
         help="make the project's vault, at your own terminal",
-        description="Ask twice for a new password and make the vault with keepassxc-cli, opened by "
-        "that password alone, and a group for each level of secrets.agent_prefix.",
+        description="Ask twice for a new password, or make a strong one, and make the vault with "
+        "keepassxc-cli, opened by that password alone, and a group for each level of secrets.agent_prefix.",
+    )
+    actions.add_parser(
+        "drop-key-files",
+        parents=[global_options()],
+        help="take the key file off every vault of this machine, at your own terminal",
+        description="Change each vault of this machine that needs a key file so that its password alone "
+        "opens it, by a checked copy, and offer it a new, strong password.",
     )
     actions.add_parser(
         "remember",
@@ -198,6 +215,7 @@ def run(args: argparse.Namespace) -> int:
             "create": secretowner.create,
             "remember": secretowner.remember,
             "forget": secretowner.forget,
+            "drop-key-files": secretkeyfiles.drop,
         }
         return actions[args.action](root, args, environ)
     except (Refused, ProjectError, ConfigError, EventError, SecretError, OSError, ValueError) as error:

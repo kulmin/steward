@@ -3703,10 +3703,11 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
 - **The password alone opens a vault,** on every machine it syncs to (the owner, 2026-12-26, #883).
   `keepassxc-cli` exits 1 for an entry the vault lacks as for a vault the password does not open, as one whose
   password was changed in the KeePassXC app and that a sync brought under a running agent. So after such an
-  exit `KeePassXC.call` runs `ls`, which tells them apart: a vault that does not open refuses naming the
-  owner's step, `steward secret lock`, then `steward secret unlock` with the vault's present password.
-  `unlock` and `remember`, where the password was just typed, say to run the command again with the present
-  one.
+  exit `KeePassXC.call` runs `ls`, which tells them apart: a vault that does not open refuses saying that the
+  password may be wrong, or the vault missing, damaged or unreadable, as the exit is the same for each, and
+  naming the owner's step, `steward secret lock`, then `steward secret unlock` with the vault's present
+  password. `unlock` and `remember`, where the password was just typed, name the same causes and say to run
+  the command again with the present one; a start from the OS keyring names them before its remedies (below).
 - **Making the vault (#466).** `steward secret create`, run once per project by the owner at their own
   terminal, from the root, makes `vault/agents.kdbx` with `keepassxc-cli db-create`, opened by a password
   typed twice, or a strong one steward makes (below), and nothing else. It then makes a group for each level

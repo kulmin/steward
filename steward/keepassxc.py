@@ -48,6 +48,8 @@ UNMADE = (  # what resume and doctor say while `unmade`
     "the project has no vault here yet, so no lane reads a secret; where no other machine has one, the owner "
     "makes it with `steward secret create` at their own terminal"
 )
+# Why a vault may not open, before each step a refusal of one names: keepassxc-cli exits 1 for all alike
+SHUT = "; the password may be wrong, or the vault missing, damaged or unreadable"
 
 CR = (b"\r", b"&#13;")  # as an XML export of keepassxc-cli's holds it, and as XML keeps it
 # In UTF-8, each character that export drops (`KdbxXmlWriter::stripInvalidXml10Chars`)
@@ -372,8 +374,8 @@ class KeePassXC:
             raise
 
     def opened(self, by: float, step: str = "; run it again with the vault's present password") -> None:
-        """Refuse, naming the `step`, unless the password opens the vault (`ls`)."""
+        """Refuse, naming each cause (SHUT) and the `step`, unless the password opens the vault (`ls`)."""
         try:
             self.call(["ls"], [], "vault", str(self.vault), by)
         except secrettool.Exited as error:
-            raise secrettool.Exited(error.code, *Marked(error.args).then(step)) from None
+            raise secrettool.Exited(error.code, *Marked(error.args).then(SHUT, step)) from None

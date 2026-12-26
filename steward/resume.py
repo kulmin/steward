@@ -168,13 +168,16 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
         try:
             secretclient.asked(root, {"list": prefix.rstrip("/"), "lane": None}, environ)
         except Refusal as error:
-            unlock = "the owner unlocks the vault with `steward secret unlock` at their own terminal"
             if isinstance(error, secretsocket.NoAgent):
                 none = "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret: "
                 _say(log.recordable(none, *parts(error)))
             else:
                 said = Marked((f"WARN: secrets: the agent does not answer for {prefix}: ", *parts(error)))
-                _say(log.recordable(*said.then(f"; {unlock}")))
+                if not any("`steward secret unlock`" in part for part in said):  # a refusal's own step stands
+                    said = said.then(
+                        "; the owner unlocks the vault with `steward secret unlock` at their own terminal"
+                    )
+                _say(log.recordable(*said))
             return
         _say(f"secrets: keepassxc: the agent answers for {prefix}")
         return

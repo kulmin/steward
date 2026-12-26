@@ -205,6 +205,7 @@ def test_an_agent_whose_vault_got_another_password_names_the_owner_s_step_and_a_
         shut = steward(*argv, cwd=project)
     assert missing.stderr == f"{refused}read it (exit 1). The entry: agents/app/gone\n"
     assert shut.stderr == (
-        f"{refused}read it (exit 1); the owner runs `steward secret lock`, then `steward secret unlock` with "
-        f"the vault's present password, at their own terminal. The vault: {kdbx}\n"
+        f"{refused}read it (exit 1); the password may be wrong, or the vault missing, damaged or unreadable; "
+        "the owner runs `steward secret lock`, then `steward secret unlock` with the vault's present "
+        f"password, at their own terminal. The vault: {kdbx}\n"
     )

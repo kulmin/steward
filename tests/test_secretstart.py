@@ -159,9 +159,9 @@ def test_a_password_the_os_keyring_holds_that_no_longer_opens_the_vault_names_re
             "",
             "steward secret run: refused: the vault is locked, and the password the OS keyring holds does "
             "not open it, as when it was changed on another machine (keepassxc-cli exit 1); the "
-            "owner unlocks it with `steward secret unlock` at their own terminal, or keeps the new one there "
-            "with `steward secret remember` at that terminal, or removes the old one with `steward secret "
-            "forget`\n",
+            "password may be wrong, or the vault missing, damaged or unreadable; the owner unlocks it with "
+            "`steward secret unlock` at their own terminal, or keeps the new one there with `steward secret "
+            "remember` at that terminal, or removes the old one with `steward secret forget`\n",
         )
     assert not agents(tmp_path)
 

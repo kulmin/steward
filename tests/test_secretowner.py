@@ -16,8 +16,8 @@ from wording import LOCKED
 from steward import cli, safefiles, secretsocket
 
 SHUT = (  # what a typed password that does not open the vault says, before its path
-    "refused: keepassxc-cli could not read it (exit 1); run it again with the vault's present password. "
-    "The vault: "
+    "refused: keepassxc-cli could not read it (exit 1); the password may be wrong, or the vault missing, "
+    "damaged or unreadable; run it again with the vault's present password. The vault: "
 )
 
 # The fixture of secret's tests

@@ -89,6 +89,26 @@ def test_create_makes_a_strong_password_on_enter_alone_and_uses_it_once_it_was_t
     )
 
 
+@pytest.mark.parametrize("name, value", [("TERM_PROGRAM", "Orca"), ("ORCA_PANE_KEY", "tab:pane")])
+def test_no_new_password_is_shown_in_an_orca_terminal_which_keeps_it_in_a_file(
+    vault, project, tmp_path, monkeypatch, name, value
+):
+    configure(project, "keepassxc")
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv(name, value)
+    kdbx = created(project)
+    with terminal(project, tmp_path, "secret", "create") as session:
+        session.type("", b"New password for ")
+        assert session.done() == (
+            1,
+            "",
+            "steward secret create: refused: Orca keeps in a file what its terminals show, so none shows a "
+            "new password; open a terminal outside Orca, `cd` to the project root and run the same command "
+            "there\n",
+        )
+    assert b"The new password" not in session.shown and not kdbx.exists()
+
+
 @pytest.mark.parametrize(
     "case",
     [

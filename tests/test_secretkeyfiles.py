@@ -2,133 +2,30 @@
 checked copy, a new password only once it was typed back, and each vault it cannot change left as it was."""
 
 import hashlib
-import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
+import leasefixtures
 import pytest
 import secretfixtures
+import secretkeyfilesfixtures
 from helpers import CHECKOUT, soon, steward
-from secretagentfixtures import nowhere, os_keyring, terminal, unlocked
-from secretfixtures import ALONE, PASSWORD, SEEN, configure, keyfile, owned
-from systemfixtures import write_script
+from lanefixtures import hold
+from leasefixtures import OTHER, host
+from secretagentfixtures import nowhere, on_path, os_keyring, unlocked
+from secretfixtures import PASSWORD, SEEN, owned
+from secretkeyfilesfixtures import dropping, held, holding, made_password, originals, second
 
-from steward import project as registry
 from steward import secretkeyfiles
 
-# The fixture of secret's tests
+# The fixtures of secret's, this command's and the lease's tests
 vault = secretfixtures.vault
-
-XML = (
-    "<KeePassFile><Meta><MasterKeyChanged>{}</MasterKeyChanged>{}</Meta>"
-    "<Root>{}<Value>{}</Value></Root></KeePassFile>"
-)
-# keepassxc-cli as far as `drop` uses it, on vaults that hold, after KDBX's header, the hash of the password
-# that opens them, whether they need the key file too, what they hold and how often their key was changed. As
-# the real one, its export is indented and has custom data in any order, here another once changed, dated by
-# the moment it is read, and no element for it where there is none, as in `Meta` here until a save's stamp;
-# and its dry-run merge tells what an export does not show (`unseen`, an attachment's content) by a warning
-# alone, on stderr only where Qt is told so. A row's `during` runs first, for each call.
-TOOL = r"""#!@python -IS
-import hashlib, json, os, sys, time
-during = "@row/during.py"
-if os.path.exists(during):
-    exec(open(during).read())
-command, args = sys.argv[1], sys.argv[2:]
-lines = sys.stdin.buffer.read().split(b"\n")
-flags = [arg for arg in args if arg in ("--unset-key-file", "-p", "--dry-run")]
-keys = {arg: args[at + 1] for at, arg in enumerate(args) if arg in ("-k", "--key-file-from")}
-paths = [arg for arg in args if arg.endswith(".kdbx")]
-def opened(path, password, key):
-    held = json.loads(open(path, "rb").read()[12:])
-    if hashlib.sha256(password).hexdigest() != held["password"] or held["keyed"] != bool(key):
-        sys.exit(1)
-    return held
-held = opened(paths[0], lines[0], keys.get("-k"))
-if command == "export":
-    def data(*names):
-        item = "\n <Item><Key>{}</Key><Value>{}</Value><LastModificationTime>{}</LastModificationTime></Item>"
-        now = time.time_ns()
-        items = "".join(item.format(name, now if name == "_LAST_MODIFIED" else "", now) for name in names)
-        return "<CustomData>" + items + "\n  </CustomData>" if names else ""
-    stamp, own = data(*["_LAST_MODIFIED"][: held["changes"]]), ["own", "other", "_LAST_MODIFIED"]
-    print("@xml".format(held["changes"], stamp, data(*own[:: -1 if held["changes"] else 1]), held["holds"]))
-if command == "db-edit":
-    assert "--unset-key-file" in flags
-    held.update(keyed=False, changes=held["changes"] + 1)
-    if "-p" in flags:
-        assert lines[1] == lines[2]
-        held["password"] = hashlib.sha256(lines[1]).hexdigest()
-    held.update(globals().get("lost", {}))
-    open(paths[0], "wb").write(bytes.fromhex("@header") + json.dumps(held).encode())
-if command == "edit":  # reads the vault, then saves it once another is there, or after a while
-    before = open(paths[0], "rb").read()
-    open("@row/opened", "w").close()
-    by = time.monotonic() + 2
-    while time.monotonic() < by and open(paths[0], "rb").read() == before:
-        time.sleep(0.01)
-    open(paths[0], "wb").write(before[:12] + json.dumps({**held, "holds": lines[1].decode()}).encode())
-if command == "merge":
-    assert "--dry-run" in flags
-    other = opened(paths[1], lines[1], keys.get("--key-file-from"))
-    if other["unseen"] != held["unseen"] and os.environ.get("QT_FORCE_STDERR_LOGGING"):
-        print("Entry of api[1] contains conflicting changes", file=sys.stderr)
-"""
-
-
-def holding(holds, keyed=True, password=PASSWORD):
-    """A vault's bytes, as TOOL reads them."""
-    known = {"password": hashlib.sha256(password.encode()).hexdigest(), "keyed": keyed, "holds": holds}
-    return ALONE + json.dumps({**known, "changes": 0, "unseen": "file"}).encode()
-
-
-@pytest.fixture
-def old(vault, project, tmp_path, fake_bin, monkeypatch):
-    """The project's vault, an old one that TOOL opens with its key file, and a `ps` that lists the KeePassXC
-    app while the file `app` is there."""
-    configure(project, "keepassxc")
-    tool, names = TOOL, {"@python": sys.executable, "@row": tmp_path, "@xml": XML, "@header": ALONE.hex()}
-    for name, value in names.items():
-        tool = tool.replace(name, str(value))
-    (tmp_path / "trusted" / "keepassxc-cli").write_text(tool)
-    listed = (
-        f'case "$*" in "-A -o uid=,comm=") [ ! -e "{tmp_path / "app"}" ] || echo "{os.getuid()} KeePassXC";;'
-    )
-    write_script(fake_bin / "ps", f'{listed} *) exec "{shutil.which("ps", path=os.defpath)}" "$@";; esac')
-    monkeypatch.setenv("TERM", "xterm")
-    kdbx = project / "vault" / "agents.kdbx"
-    kdbx.write_bytes(holding("first"))
-    keyfile(project)
-    return kdbx
-
-
-def second(project, content):
-    """Another project of this machine, `other`, with `content` as its vault."""
-    root = project.parent / "other"
-    (root / "vault").mkdir(parents=True)
-    shutil.copy(project / "project.toml", root)
-    keyfile_folder = root / "local" / "keys"
-    keyfile_folder.mkdir(parents=True)
-    (keyfile_folder / "agents.keyx").write_bytes(b"key")
-    (root / "vault" / "agents.kdbx").write_bytes(content)
-    registry.register(root, os.environ)
-    return root / "vault" / "agents.kdbx"
-
-
-def held(kdbx):
-    """What the vault at `kdbx` holds, as TOOL reads it."""
-    return json.loads(kdbx.read_bytes()[12:])
-
-
-def originals(kdbx):
-    return [path.read_bytes() for path in (kdbx.parents[1] / "local" / "keys").glob("agents.2*.kdbx")]
-
-
-def dropping(project, tmp_path, **settings):
-    return terminal(project, tmp_path, "secret", "drop-key-files", **settings)
+old = secretkeyfilesfixtures.old
+lab = leasefixtures.lab
 
 
 def test_each_vault_of_the_machine_is_changed_or_left_as_it_was_and_a_rerun_does_what_is_left(
@@ -140,7 +37,8 @@ def test_each_vault_of_the_machine_is_changed_or_left_as_it_was_and_a_rerun_does
     with dropping(project, tmp_path) as session:
         session.type("not-" + PASSWORD, f"Password for {old}".encode())
         session.type(PASSWORD, f"Password for {other}".encode())
-        session.type("", f"to keep the present one, for {other}".encode())
+        session.type("yes", f"to keep the present one, for {other}".encode())  # neither answer: asked again
+        session.type("", b"That was neither. Type y for a new, strong password")
         status, out, err = session.done()
     assert (status, err) == (1, "") and out.startswith(f"vaults on this machine: 2\n  {old}\n  {other}\n")
     assert f"  {old}: stays as it was: the password typed does not open it\n" in out
@@ -156,12 +54,6 @@ def test_each_vault_of_the_machine_is_changed_or_left_as_it_was_and_a_rerun_does
     assert not held(old)["keyed"] and originals(old) == [first] and len(originals(other)) == 1
     assert all((kdbx.parents[1] / "local" / "keys" / "agents.keyx").exists() for kdbx in (old, other))
     nowhere(tmp_path, out)
-
-
-def made_password(session):
-    """The password steward shows on the terminal, which its own screen holds and nothing after it."""
-    session.asked(b"press Enter to hide it")
-    return re.findall(rb"\n    ((?:[a-z2-9]{5}-){4}[a-z2-9]{5})\r", session.shown)[-1].decode()
 
 
 def off_screen(shown):
@@ -254,7 +146,8 @@ def test_a_vault_that_cannot_be_changed_safely_stays_as_it_was(old, project, tmp
     app = "the KeePassXC app still runs and may have it open; quit it and run this again"
     lost = "the changed copy does not hold exactly what the vault does now; run this again"
     why = {
-        "never typed back": "refused: the new password was not typed back, so it is not used",
+        "never typed back": "refused: the new password was not typed back; a new password shown for it "
+        "is not in use",
         "app open": app,
         "app opened late": app,
         "changed late": secretkeyfiles.MEANWHILE,
@@ -299,8 +192,9 @@ if "merge" in sys.argv:
 
 def test_the_line_for_another_machine_is_one_a_shell_reads(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert secretkeyfiles._from_home(tmp_path / "client app") == "~/'client app'"
-    assert secretkeyfiles._from_home(tmp_path.parent / "client app") == f"'{tmp_path.parent}/client app'"
+    for root, at in ((tmp_path, "~/'client app'"), (tmp_path.parent, f"'{tmp_path.parent}/client app'")):
+        line = secretkeyfiles._typed_at(root / "client app", "lock", "remember")
+        assert line == f"cd {at} && steward secret lock && steward secret remember"
 
 
 def test_a_version_that_lands_in_the_last_moment_is_put_back(old, project, monkeypatch):
@@ -316,9 +210,142 @@ def test_a_version_that_lands_in_the_last_moment_is_put_back(old, project, monke
 
     monkeypatch.setattr(secretkeyfiles, "_exchange", late)
     monkeypatch.setattr(secretkeyfiles.secretowner, "_typed", lambda *_: next(typed))
-    with pytest.raises(secretkeyfiles.Refusal, match="changed meanwhile"):
-        secretkeyfiles._dropped(project, dict(os.environ), [])
+    turn = secretkeyfiles.Turn(project)
+    with turn.noted():
+        secretkeyfiles._dropped(turn, dict(os.environ))
+    assert "".join(turn.end()) == f"stays as it was: {secretkeyfiles.MEANWHILE}"
     assert old.read_bytes() == holding("theirs") and not originals(old)
+
+
+def at(project, action):
+    """The end's words for the one step left at the root of `project`, here one outside the home folder."""
+    return f"; one step is left on this machine: `cd {project} && steward secret {action}`"
+
+
+@pytest.mark.parametrize("case", ["not kept", "locked", "stopped"])
+def test_the_end_names_what_is_left_where_the_os_keyring_does_not_keep_a_new_password(
+    old, project, tmp_path, case
+):
+    # A store that says it kept what it did not, a locked keyring, and a Ctrl-C while it stores: the vault is
+    # changed and says so, `remember` is named, and the agent that ran runs again with the new password. The
+    # Ctrl-C stops the command, so the next project's vault, never come to, is said to be as it was.
+    other = second(project, holding("second")) if case == "stopped" else None
+    system = os_keyring(project, tmp_path, "stored", *(["locked"] if case == "locked" else []))
+    caller = tmp_path / "caller"
+    does = {"not kept": "exit 0", "locked": "exit 1"}.get(
+        case, f'echo $PPID > "{caller}.tmp"; mv "{caller}.tmp" "{caller}"; exec sleep 60'
+    )
+    for tool in ("secret-tool", "security"):
+        first, _, rest = (system / tool).read_text().partition("\n")
+        (system / tool).write_text(f'{first}\ncase "$1" in store|-i) {does};; esac\n{rest}')
+    settings = {"system": str(system)}
+    with unlocked(project, tmp_path) as (_, before), dropping(project, tmp_path, **settings) as session:
+        if case == "locked":
+            session.type(PASSWORD)
+        session.type("y", b"to keep the present one, for ")
+        new = made_password(session)
+        session.type("", b"press Enter to hide it")
+        session.type(new, b"from where you saved it, for ")
+        if case == "stopped":
+            soon(caller.exists, "the store in the OS keyring")
+            os.kill(int(caller.read_text()), signal.SIGINT)
+        status, out, err = session.done()
+        [pid] = secretfixtures.agents(tmp_path)
+        assert pid != before[0] and steward("secret", "lock", cwd=project).returncode == 0
+    wrong = {"stopped": "the command was stopped", "locked": "refused: "}.get(
+        case, "the OS keyring did not keep the new password"
+    )
+    said = f"  {old}: changed: its new password alone opens it; the original is at "
+    assert (status, err) == (130 if case == "stopped" else 1, "") and said in out
+    assert f"{at(project, 'remember')}. What went wrong: {wrong}" in out
+    assert held(old)["password"] == hashlib.sha256(new.encode()).hexdigest() and not held(old)["keyed"]
+    assert not other or f"  {other}: stays as it was: the command was stopped\n" in out
+
+
+@pytest.mark.parametrize("case", ["stopped", "unreadable"])
+def test_a_vault_is_said_to_be_changed_from_the_moment_the_exchange_stands(
+    old, project, tmp_path, monkeypatch, case
+):
+    # A Ctrl-C as the exchange returns, and an original that cannot be read back.
+    exchange, typed = secretkeyfiles._exchange, iter(["y"])
+
+    def cut(one, other):
+        exchange(one, other)
+        if case == "stopped":
+            signal.raise_signal(signal.SIGINT)
+        else:
+            one.chmod(0)
+
+    on_path(monkeypatch, os_keyring(project, tmp_path, "stored"))
+    monkeypatch.setattr(secretkeyfiles, "_exchange", cut)
+    monkeypatch.setattr(secretkeyfiles.secretowner, "_typed", lambda *_: next(typed))
+    monkeypatch.setattr(secretkeyfiles.secretowner, "strong", lambda _: "new")
+    turn, stopped = secretkeyfiles.Turn(project), False
+    try:
+        with turn.noted():
+            secretkeyfiles._dropped(turn, dict(os.environ))
+    except KeyboardInterrupt:
+        stopped = True
+    [original] = (project / "local" / "keys").glob("agents.2*.kdbx")
+    wrong = "the command was stopped" if stopped else f"[Errno 13] Permission denied: '{original}'"
+    assert stopped == (case == "stopped") and "".join(turn.end()) == (
+        f"changed: its new password alone opens it; the original is at {original}{at(project, 'remember')}. "
+        f"What went wrong: {wrong}"
+    )
+    assert held(old)["password"] == hashlib.sha256(b"new").hexdigest()
+
+
+def test_the_first_cause_is_said_where_the_agent_cannot_start_again(old, project, tmp_path):
+    # A sync brings a version with another password before the exchange: that is why, not the agent's start,
+    # which fails for it. The new password the owner saved is said to be unused.
+    theirs = holding("theirs", password="theirs")
+    lands = f"atexit.register(lambda: open({str(old)!r}, 'wb').write({theirs!r}))"
+    last = "'merge' in sys.argv and '--key-file-from' not in sys.argv"  # the compare's last read of the vault
+    (tmp_path / "during.py").write_text(f"import atexit\nif {last}: {lands}")
+    with unlocked(project, tmp_path), dropping(project, tmp_path) as session:
+        session.type(PASSWORD)
+        session.type("y", b"to keep the present one, for ")
+        new = made_password(session)
+        session.type("", b"press Enter to hide it")
+        session.type(new, b"from where you saved it, for ")
+        status, out, err = session.done()
+    unused = "; a new password shown for it is not in use"
+    end = f"  {old}: stays as it was: {secretkeyfiles.MEANWHILE}{unused}{at(project, 'unlock')}\n"
+    assert (status, err) == (1, "") and end in out
+    assert old.read_bytes() == theirs and not originals(old)
+
+
+@pytest.mark.parametrize("case", ["here", "elsewhere", "moved", "never taken", "unreadable"])
+def test_a_vault_is_changed_only_on_the_machine_that_holds_its_projects_lease(
+    lab, old, project, tmp_path, case
+):
+    # Read before any question, and again right before the exchange, as another machine may take it meanwhile.
+    first = old.read_bytes()
+    asked = case in ("here", "moved")
+    if case != "never taken":
+        hold(lab.origin, host(project) if asked else OTHER)
+    if case == "moved":
+        theirs = hold(lab.origin, OTHER, epoch=2)
+        hold(lab.origin, host(project))
+        moved = ["git", "-C", str(lab.origin), "update-ref", leasefixtures.lease.REF, theirs]
+        moves = f"subprocess.run({moved})"
+        (tmp_path / "during.py").write_text(f"import subprocess\nif 'merge' in sys.argv: {moves}")
+    if case == "unreadable":
+        shutil.rmtree(lab.origin)
+    with dropping(project, tmp_path, prompt=asked) as session:
+        if asked:
+            session.type(PASSWORD)
+            session.type("", b"to keep the present one, for ")
+        status, out, err = session.done()
+    there = "; only the machine that holds the project's lease, as GitHub says it now, changes its vault: "
+    why = {
+        "here": "done: its password alone opens it",
+        "never taken": "stays as it was: LEASE: no machine holds it",
+        "unreadable": "stays as it was: ",
+    }.get(case, f"stays as it was: LEASE: held by {OTHER} since ")
+    assert (status, err) == (int(case != "here"), "") and f"  {old}: {why}" in out, out
+    assert (f"{there}type this there" in out) == (case != "here")
+    assert (old.read_bytes() == first) == (case != "here") and len(originals(old)) == (case == "here")
 
 
 @pytest.mark.parametrize("moment", ["db-edit", "merge"])

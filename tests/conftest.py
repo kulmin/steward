@@ -66,7 +66,7 @@ def isolated_env(tmp_path, monkeypatch):
     mac = sys.platform == "darwin"
     mounts, empty = ("MOUNTINFO", os.devnull) if mac else ("MOUNT", shutil.which("true"))
     monkeypatch.setattr(f"steward.filesystem.{mounts}", empty)
-    for name in ["PYTHON_COLORS", *MULTIPLEXERS]:  # a test runner's tmux never reaches a test
+    for name in ["PYTHON_COLORS", "TERM_PROGRAM", *MULTIPLEXERS]:  # nor a runner's terminal or tmux
         monkeypatch.delenv(name, raising=False)
     # No test reaches the owner's session bus or OS keyring (#447): no login for an agent the keyring starts,
     # unless a row gives one, and a bus that is nowhere

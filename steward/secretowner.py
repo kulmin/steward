@@ -101,8 +101,9 @@ def _given() -> str:
 def owned(environ: dict[str, str], seen: str, *streams: int) -> None:
     """Refuse unless the owner runs this at a terminal of their own: under an agent's markers in `environ`,
     where a terminal it reads would see `seen`, or when one of `streams` is no terminal. Orca's `ORCA_*` are
-    no marker: the owner's own Orca terminal will do (#536). The refusal leads with the fix, says why in one
-    clause, then names the command as typed and only the first marker, never all of them (#534)."""
+    no marker: the owner's own Orca terminal will do (#536), but for a new password shown (`strong`). The
+    refusal leads with the fix, says why in one clause, then names the command as typed and only the first
+    marker, never all of them (#534)."""
     markers = sorted(name for name in environ if name in SCRUBBED_NAMES)
     if markers:
         why = f"a terminal an agent can read would see {seen}"
@@ -312,7 +313,14 @@ def start(root: Path, password: bytes = b"", held: bool = False) -> None:
 def strong(vault: Path) -> str:
     """A new password for `vault`, 125 bits from the system's random source, once the owner has typed it back
     from where they saved it: each showing (`_shown`) is over before that, so one never saved is never used.
-    Shown again until it matches; Enter alone gives up, which refuses."""
+    Shown again until it matches; Enter alone gives up, which refuses. Never shown in an Orca terminal, as
+    Orca writes all that one shows to a file (1.4.305's `terminal-history-session-writer.ts`); an ssh session
+    in one looks like any other."""
+    if os.environ.get("TERM_PROGRAM") == "Orca" or "ORCA_PANE_KEY" in os.environ:  # a tmux has the second
+        raise Refusal(
+            "refused: Orca keeps in a file what its terminals show, so none shows a new password; open a "
+            "terminal outside Orca, `cd` to the project root and run the same command there"
+        )
     if os.environ.get("TERM", "dumb") == "dumb":
         raise Refusal("refused: this terminal cannot hide a password again once it is shown; use another")
     password = "-".join("".join(secrets.choice(SIGNS) for _ in range(5)) for _ in range(5))
@@ -323,7 +331,7 @@ def strong(vault: Path) -> str:
         if typed == password:
             return password
         if not typed:
-            raise Refusal("refused: the new password was not typed back, so it is not used")
+            raise Refusal("refused: the new password was not typed back")
         asked = "That was not it, so it was shown again. Paste or type it from where you saved it, for"
 
 

@@ -84,8 +84,9 @@ Doctor's `sync` line FAILs, naming why, until `~/Projects` is shared with anothe
 says WARN instead of OK while that is so: the memory it links to syncs nowhere.
 
 A new project has no vault yet. Once `secrets.agent_prefix` in its `project.toml` names its group, such as
-`agents/<project>/`, make the vault once, on this host, in a terminal of your own outside any agent (an Orca
-terminal will do), as `create` refuses in an agent's:
+`agents/<project>/`, make the vault once, on this host, in a terminal of your own outside any agent and
+outside Orca, as `create` refuses in an agent's, and Orca keeps in a file what its terminals show, an ssh
+session's in one too, so none shows a new password:
 
 ```sh
 cd ~/Projects/kulmin/steward
@@ -116,8 +117,9 @@ to be made, and resume goes on.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
   `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, and needs its password and
   nothing else. A vault made before #883 needs its key file until `steward secret drop-key-files`, run once in a
-  terminal of your own on a machine that has it, takes it off every vault there: where `unlock` says so before
-  that, copy `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
+  terminal of your own outside Orca, takes it off. It changes each vault only on the machine that holds its
+  project's lease and has the key file, and says which machine that is for the others. Where `unlock` says so
+  before that, copy `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
 ## 2. Clear the Mac's `~/Projects`, then give it steward

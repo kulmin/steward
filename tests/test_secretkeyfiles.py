@@ -6,11 +6,12 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 import pytest
 import secretfixtures
-from helpers import steward
+from helpers import CHECKOUT, soon, steward
 from secretagentfixtures import nowhere, os_keyring, terminal, unlocked
 from secretfixtures import ALONE, PASSWORD, SEEN, configure, keyfile, owned
 from systemfixtures import write_script
@@ -63,6 +64,13 @@ if command == "db-edit":
         held["password"] = hashlib.sha256(lines[1]).hexdigest()
     held.update(globals().get("lost", {}))
     open(paths[0], "wb").write(bytes.fromhex("@header") + json.dumps(held).encode())
+if command == "edit":  # reads the vault, then saves it once another is there, or after a while
+    before = open(paths[0], "rb").read()
+    open("@row/opened", "w").close()
+    by = time.monotonic() + 2
+    while time.monotonic() < by and open(paths[0], "rb").read() == before:
+        time.sleep(0.01)
+    open(paths[0], "wb").write(before[:12] + json.dumps({**held, "holds": lines[1].decode()}).encode())
 if command == "merge":
     assert "--dry-run" in flags
     other = opened(paths[1], lines[1], keys.get("--key-file-from"))
@@ -204,6 +212,7 @@ def test_a_new_password_is_used_once_typed_back_and_the_keyring_and_the_running_
         "attachment lost",
         "lost as the second turned",
         "app open",
+        "app opened late",
         "changed late",
     ],
 )
@@ -225,29 +234,73 @@ def test_a_vault_that_cannot_be_changed_safely_stays_as_it_was(old, project, tmp
                 "    print('Entry of api[1] contains conflicting changes', file=sys.stderr)\n"
             )
         (tmp_path / "during.py").write_text(during)
-    if case in ("app open", "changed late"):
+    if case == "app open":
         (tmp_path / "app").touch()
+    if case == "app opened late":
+        (tmp_path / "during.py").write_text(f"if 'merge' in sys.argv: open({str(tmp_path / 'app')!r}, 'w')")
+    if case == "changed late":
+        first = holding("theirs")
+        during = f"if 'merge' in sys.argv: open({str(old)!r}, 'wb').write({first!r})"
+        (tmp_path / "during.py").write_text(during)
     with dropping(project, tmp_path) as session:
         session.type(PASSWORD)
         session.type("y" if case == "never typed back" else "", b"to keep the present one, for ")
         if case == "never typed back":
             session.type("", b"press Enter to hide it")
             session.type("", b"from where you saved it, for ")
-        if case in ("app open", "changed late"):
-            session.asked(b"quit the app, then press Enter")
-            if case == "changed late":
-                (tmp_path / "app").unlink()
-                old.write_bytes(first := holding("theirs"))
+        if case == "app open":
             session.type("", b"quit the app, then press Enter")
         status, out, err = session.done()
+    app = "the KeePassXC app still runs and may have it open; quit it and run this again"
     lost = "the changed copy does not hold exactly what the vault does now; run this again"
     why = {
         "never typed back": "refused: the new password was not typed back, so it is not used",
-        "app open": "the KeePassXC app still runs and may have it open; quit it and run this again",
+        "app open": app,
+        "app opened late": app,
         "changed late": secretkeyfiles.MEANWHILE,
     }.get(case, lost)
     assert (status, err) == (1, "") and f"  {old}: stays as it was: {why}\n" in out
     assert old.read_bytes() == first and not originals(old)
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["changed", "left as it was"])
+def test_a_write_of_the_agent_never_crosses_the_exchange(old, project, tmp_path, lost):
+    # The agent is in the middle of a lane's `secret set`, whose keepassxc-cli read the vault before the
+    # change and saves it after: the command waits for it and then changes what it wrote. The agent runs again
+    # afterwards, also where the vault stayed as it was. Its lock is held meanwhile, so none starts.
+    lock = project / "local" / "secret" / "agent.lock"
+    looked = f"""
+import fcntl
+if "merge" in sys.argv:
+    try:
+        fcntl.flock(open({str(lock)!r}), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        open({str(tmp_path / "free")!r}, "w")
+    except BlockingIOError:
+        pass
+"""
+    (tmp_path / "during.py").write_text(looked + ("lost = {'unseen': ''}" if lost else ""))
+    with unlocked(project, tmp_path) as (_, before), dropping(project, tmp_path) as session:
+        session.type(PASSWORD)
+        session.asked(b"to keep the present one, for ")
+        command = [CHECKOUT / "bin" / "steward", "secret", "set", "agents/app/api"]
+        with subprocess.Popen(command, cwd=project, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as write:
+            write.stdin.write(b"written\n")
+            write.stdin.close()
+            soon((tmp_path / "opened").exists, "the write's read of the vault")
+            session.type("", b"to keep the present one, for ")
+            status, _, err = session.done()
+            assert (write.wait(), write.stderr.read()) == (0, b"")
+        [pid] = secretfixtures.agents(tmp_path)
+        assert pid != before[0] and steward("secret", "lock", cwd=project).returncode == 0
+    assert (status, err) == (int(lost), "") and held(old)["holds"] == "written"
+    assert held(old)["keyed"] == lost and len(originals(old)) == (not lost)
+    assert not (tmp_path / "free").exists(), "the vault's lock was free during the compare"
+
+
+def test_the_line_for_another_machine_is_one_a_shell_reads(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert secretkeyfiles._from_home(tmp_path / "client app") == "~/'client app'"
+    assert secretkeyfiles._from_home(tmp_path.parent / "client app") == f"'{tmp_path.parent}/client app'"
 
 
 def test_a_version_that_lands_in_the_last_moment_is_put_back(old, project, monkeypatch):

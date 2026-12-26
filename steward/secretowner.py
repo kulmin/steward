@@ -267,8 +267,9 @@ def unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     return 0
 
 
-def start(root: Path, password: bytes = b"") -> None:
-    """Fork the agent as `unlock` does, with the vault's `password`, or else the one it asks for."""
+def start(root: Path, password: bytes = b"", held: bool = False) -> None:
+    """Fork the agent as `unlock` does, with the vault's `password`, or else the one it asks for; it keeps the
+    vault's lock where the caller has it `held`."""
     if os.getsid(0) == os.getpid():  # as `ssh -t host steward secret unlock` runs it
         raise Refusal(
             "refused: unlock leads its own session, which ends when it exits, and the agent with it; run it "
@@ -279,13 +280,14 @@ def start(root: Path, password: bytes = b"") -> None:
         raise Refusal("refused: secrets.backend is secret-service, which the desktop session unlocks")
     vault, folder = keepassxc.KeePassXC(project), secretsocket.agent_folder(root)
     secretagent.stdio()
-    with (  # retried as long as a caller's look at it (`secretsocket.connected`) holds it
-        locks.locked(
-            folder / secretsocket.LOCK,
-            top=safefiles.local_dir(root),
-            cause=secretagent.UNSTARTED,
-            timeout=watch.PROBED,
-        ) as held,
+    lock = locks.locked(  # retried as long as a caller's look at it (`secretsocket.connected`) holds it
+        folder / secretsocket.LOCK,
+        top=safefiles.local_dir(root),
+        cause=secretagent.UNSTARTED,
+        timeout=watch.PROBED,
+    )
+    with (
+        contextlib.nullcontext(held) if held else lock as held,
         socket.socket(socket.AF_UNIX) as listener,
     ):
         if not held:

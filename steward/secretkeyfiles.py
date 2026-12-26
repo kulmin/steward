@@ -9,25 +9,30 @@ import contextlib
 import ctypes
 import datetime
 import os
+import shlex
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from pathlib import Path
 
 from steward import (
     config,
     keepassxc,
+    locks,
     log,
     oskeyring,
     process,
     project,
+    safefiles,
     samefile,
     secretagent,
     secretclient,
     secretowner,
     secretsocket,
     secrettool,
+    watch,
 )
 from steward.refusals import Marked, Refusal, Refused, parts
 
@@ -82,9 +87,10 @@ def drop(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def _dropped(root: Path, environ: dict[str, str], renewed: list[Path]) -> tuple[str, ...]:
-    """Change the vault of `root` and say how it ended; any refusal leaves it as it was. The copy is made,
-    changed and compared in `local/keys/`, which never syncs, and then exchanged with the vault in one step:
-    so a vault that opens is at its path at every moment, and the original ends where the copy was."""
+    """Change the vault of `root` and say how it ended; any refusal leaves it as it was. No agent runs from
+    before the copy until the OS keyring keeps a new password (`_agentless`), so no write of a lane's crosses
+    the exchange and brings the old vault back; one that ran is then started anew, at this terminal, with the
+    password that opens the vault now."""
     settings = config.load(root)
     vault, keyring = keepassxc.KeePassXC(settings), oskeyring.keyring(settings)
     vault.vault = Path(samefile.real(vault.vault))
@@ -96,7 +102,61 @@ def _dropped(root: Path, environ: dict[str, str], renewed: list[Path]) -> tuple[
     offer = "Type y for a new, strong password, or press Enter to keep the present one, for"
     if secretowner._typed(vault.vault, offer).lower() == "y":
         new = secretowner.strong(vault.vault).encode()
-    before = vault.vault.read_bytes()  # after the prompts, during which a sync may bring another
+    if _app_runs():
+        quit_it = "The KeePassXC app runs and may have it open: quit the app, then press Enter, for"
+        secretowner._typed(vault.vault, quit_it)
+    with _agentless(root) as ran:
+        try:
+            said = _changed(settings, vault, new)
+        except BaseException:
+            if ran:
+                secretowner.start(root, password, held=True)
+            raise
+        if new:
+            renewed.append(root)
+        try:
+            if new and kept:
+                keyring.store(new)
+                if keyring.read() != new:  # a store's exit proves nothing kept (`oskeyring.Keychain.store`)
+                    raise Refusal("the OS keyring did not keep the new password")
+            if ran:
+                secretowner.start(root, new or password, held=True)
+        except ERRORS as error:
+            step = (
+                "; no agent runs now: `steward secret unlock` in that project starts one, and where the OS "
+            )
+            step += "keyring keeps the password, `steward secret remember` there keeps the right one"
+            return tuple(Marked((said, step)).marked("The cause", *parts(error)))
+    return (said,)
+
+
+@contextlib.contextmanager
+def _agentless(root: Path) -> Iterator[bool]:
+    """The vault's lock, which an agent holds for its life, held here, so none runs or starts, once the one
+    that ran, if any, answered its last request and ended; yields whether one did. A lane's command that waits
+    for the vault may start the next before this has the lock: that one is ended too."""
+    ran, by = False, _soon()
+    while time.monotonic() < by:
+        with contextlib.suppress(secretsocket.NoAgent):
+            secretclient.asked(root, {"lock": True}, None)
+            ran = True
+        with locks.locked(
+            secretsocket.agent_folder(root) / secretsocket.LOCK,
+            top=safefiles.local_dir(root),
+            cause="steward cannot take the vault's lock, so it cannot keep an agent from writing",
+            timeout=watch.PROBED,
+        ) as held:
+            if held:
+                yield ran
+                return
+    raise Refusal("the vault's agent did not end, or an unlock is at its prompt; run this again")
+
+
+def _changed(settings: config.Config, vault: keepassxc.KeePassXC, new: bytes) -> str:
+    """The copy made, changed and compared in `local/keys/`, which never syncs, and then exchanged with the
+    vault in one step: so a vault that opens is at its path at every moment, and the original ends where the
+    copy was. What `drop` says of it."""
+    before = vault.vault.read_bytes()
     now = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%S%fZ")
     copy = vault.key_file.with_name(f"agents.{now}.kdbx")
     made = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # never over an earlier original
@@ -105,10 +165,7 @@ def _dropped(root: Path, environ: dict[str, str], renewed: list[Path]) -> tuple[
             file.write(before)
         unseen = _compared(settings, vault, copy, new)
         if _app_runs():
-            quit_it = "The KeePassXC app runs and may have it open: quit the app, then press Enter, for"
-            secretowner._typed(vault.vault, quit_it)
-            if _app_runs():
-                raise Refusal("the KeePassXC app still runs and may have it open; quit it and run this again")
+            raise Refusal("the KeePassXC app still runs and may have it open; quit it and run this again")
         changed = copy.read_bytes()
         if vault.vault.read_bytes() != before:
             raise Refusal(MEANWHILE)
@@ -125,23 +182,7 @@ def _dropped(root: Path, environ: dict[str, str], renewed: list[Path]) -> tuple[
         if copy.read_bytes() == changed:
             copy.unlink()
         raise Refusal(MEANWHILE)
-    if new:
-        renewed.append(root)
-    said = f"done: its {'new ' if new else ''}password alone opens it; the original is at {copy}{unseen}"
-    try:
-        if new and kept:
-            keyring.store(new)
-            if keyring.read() != new:  # a store's exit proves nothing kept (`oskeyring.Keychain.store`)
-                raise Refusal("the OS keyring did not keep the new password")
-        with contextlib.suppress(secretsocket.NoAgent):  # none runs
-            secretsocket.connected(root).close()
-            secretclient.lock(root, None, environ)
-            secretowner.start(root, new or password)
-    except ERRORS as error:
-        step = "; the OS keyring or the agent may still hold the old password: `steward secret lock`, then "
-        step += "`steward secret remember` in that project puts it right"
-        return tuple(Marked((said, step)).marked("The cause", *parts(error)))
-    return (said,)
+    return f"done: its {'new ' if new else ''}password alone opens it; the original is at {copy}{unseen}"
 
 
 MEANWHILE = "the vault was changed meanwhile, as by a sync, and that version is kept; run this again"
@@ -260,9 +301,10 @@ def _has_vault(root: Path) -> bool:
 
 
 def _from_home(root: Path) -> str:
-    """`root` as another machine names it, from the home folder there."""
+    """`root` as a shell on another machine reads it, from the home folder there."""
     home = Path.home()
-    return f"~/{root.relative_to(home)}" if root.is_relative_to(home) else str(root)
+    below = root.is_relative_to(home)
+    return f"~/{shlex.quote(str(root.relative_to(home)))}" if below else shlex.quote(str(root))
 
 
 def _soon() -> float:

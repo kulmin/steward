@@ -3725,6 +3725,12 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
     real difference warns each time. What still warns of the vault against itself is not compared, which the
     end says: in a KDBX 4 vault, the attachments of old versions of one entry saved in the same second, and
     those of an entry with custom data where reading a vault takes a second or more.
+  - **No agent meanwhile.** An agent's write that opened the vault before the exchange and saved it after would
+    bring the old vault back. So after the prompts steward ends the agent, which first answers the request it
+    is at, and holds the vault's lock from before the copy until the OS keyring keeps a new password, so none
+    starts. A lane's command waits for that lock, as it does while an agent starts; one queued at the ending
+    agent is refused, as at `steward secret lock`. An agent that ran is started anew at this terminal, also
+    where the vault stayed as it was.
   - **One exchange.** The copy and the vault change places in one step of the system's (`renameat2` with
     `RENAME_EXCHANGE`, macOS's `renamex_np` with `RENAME_SWAP`), so the path never lacks a vault that opens,
     and the original is then in `local/keys/` as `agents.<time>.kdbx`, which steward never deletes, nor the
@@ -3733,12 +3739,12 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
     comes out of it, which then goes back. A file system without that step, or a `local/` on another one,
     leaves the vault as it was.
   - **The KeePassXC app** leaves no sign of which vaults it has open, so while it runs, steward asks the owner
-    to quit it before the exchange, and leaves the vault as it was where it still runs then.
+    to quit it before the copy, and leaves the vault as it was where it still runs before the exchange.
   - **A new password,** offered for each vault, and by `create` too, is one steward makes (125 bits). It shows
     on the terminal's other screen, which has no scrollback and is wiped, until Enter, and is used only once
     the owner has typed or pasted it back after that, so one never saved locks nobody out. A terminal that
-    cannot hide it refuses. Then the OS keyring, where it kept the old one, keeps it, a running agent is
-    started anew with it at this terminal, and the end names what to type on the other machines.
+    cannot hide it refuses. Then the OS keyring, where it kept the old one, keeps it, an agent that ran is
+    started anew with it, and the end names what to type on the other machines.
 - **Making the vault (#466).** `steward secret create`, run once per project by the owner at their own
   terminal, from the root, makes `vault/agents.kdbx` with `keepassxc-cli db-create`, opened by a password
   typed twice, or a strong one steward makes (above), and nothing else; an old key file at its path is neither used nor changed. It then makes a

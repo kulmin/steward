@@ -3717,17 +3717,21 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
   - **A checked copy.** The vault's copy, in `local/keys/`, which never syncs, loses its key file by
     `keepassxc-cli db-edit --unset-key-file`, is opened by its password alone and compared with the vault.
     An XML export shows each group, entry, attribute and old version, but of a KDBX 4 vault no attachment's
-    content, so `merge --dry-run` compares each entry and old version too, attachments included. It tells a
-    difference by a Qt warning alone, which steward has Qt write to stderr. What neither shows, and the end
-    then says: in a KDBX 4 vault, the attachments of old versions of one entry saved in the same second. Any
-    difference leaves the vault as it was.
+    content, so there `merge --dry-run` compares each entry and old version too, attachments included. It
+    tells a difference by a Qt warning alone, which steward has Qt write to stderr. Any difference leaves the
+    vault as it was, but for the white space between an export's elements, the order of custom data and its
+    times, as KeePassXC 2.8.0 stamps an entry's custom data with the time it reads it. Where that stamp
+    differs between the two vaults of one merge, it warns as well, so steward repeats a merge that warned: a
+    real difference warns each time. What still warns of the vault against itself is not compared, which the
+    end says: in a KDBX 4 vault, the attachments of old versions of one entry saved in the same second, and
+    those of an entry with custom data where reading a vault takes a second or more.
   - **One exchange.** The copy and the vault change places in one step of the system's (`renameat2` with
     `RENAME_EXCHANGE`, macOS's `renamex_np` with `RENAME_SWAP`), so the path never lacks a vault that opens,
     and the original is then in `local/keys/` as `agents.<time>.kdbx`, which steward never deletes, nor the
     key file. A run killed before the exchange leaves its copy there, under such a name too. A version a sync
     brought meanwhile is found by its bytes, right before the exchange or in what
     comes out of it, which then goes back. A file system without that step, or a `local/` on another one,
-    leaves the vault as it was. macOS's call is unverified.
+    leaves the vault as it was.
   - **The KeePassXC app** leaves no sign of which vaults it has open, so while it runs, steward asks the owner
     to quit it before the exchange, and leaves the vault as it was where it still runs then.
   - **A new password,** offered for each vault, and by `create` too, is one steward makes (125 bits). It shows

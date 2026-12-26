@@ -21,13 +21,18 @@ from steward import secretkeyfiles
 # The fixture of secret's tests
 vault = secretfixtures.vault
 
-XML = "<KeePassFile><Meta><MasterKeyChanged>{}</MasterKeyChanged></Meta><Root>{}</Root></KeePassFile>"
+XML = (
+    "<KeePassFile><Meta><MasterKeyChanged>{}</MasterKeyChanged>{}</Meta>"
+    "<Root>{}<Value>{}</Value></Root></KeePassFile>"
+)
 # keepassxc-cli as far as `drop` uses it, on vaults that hold, after KDBX's header, the hash of the password
 # that opens them, whether they need the key file too, what they hold and how often their key was changed. As
-# the real one, its dry-run merge tells what an export does not show (`unseen`, an attachment's content) by a
-# warning alone, on stderr only where Qt is told so. A row's `during` runs first, for each call.
+# the real one, its export is indented and has custom data in any order, here another once changed, dated by
+# the moment it is read, and no element for it where there is none, as in `Meta` here until a save's stamp;
+# and its dry-run merge tells what an export does not show (`unseen`, an attachment's content) by a warning
+# alone, on stderr only where Qt is told so. A row's `during` runs first, for each call.
 TOOL = r"""#!@python -IS
-import hashlib, json, os, sys
+import hashlib, json, os, sys, time
 during = "@row/during.py"
 if os.path.exists(during):
     exec(open(during).read())
@@ -43,7 +48,13 @@ def opened(path, password, key):
     return held
 held = opened(paths[0], lines[0], keys.get("-k"))
 if command == "export":
-    print("@xml".format(held["changes"], held["holds"]))
+    def data(*names):
+        item = "\n <Item><Key>{}</Key><Value>{}</Value><LastModificationTime>{}</LastModificationTime></Item>"
+        now = time.time_ns()
+        items = "".join(item.format(name, now if name == "_LAST_MODIFIED" else "", now) for name in names)
+        return "<CustomData>" + items + "\n  </CustomData>" if names else ""
+    stamp, own = data(*["_LAST_MODIFIED"][: held["changes"]]), ["own", "other", "_LAST_MODIFIED"]
+    print("@xml".format(held["changes"], stamp, data(*own[:: -1 if held["changes"] else 1]), held["holds"]))
 if command == "db-edit":
     assert "--unset-key-file" in flags
     held.update(keyed=False, changes=held["changes"] + 1)
@@ -185,16 +196,35 @@ def test_a_new_password_is_used_once_typed_back_and_the_keyring_and_the_running_
 
 
 @pytest.mark.parametrize(
-    "case", ["never typed back", "content lost", "attachment lost", "app open", "changed late"]
+    "case",
+    [
+        "never typed back",
+        "content lost",
+        "blank lost",
+        "attachment lost",
+        "lost as the second turned",
+        "app open",
+        "changed late",
+    ],
 )
 def test_a_vault_that_cannot_be_changed_safely_stays_as_it_was(old, project, tmp_path, case):
     # A new password the owner did not type back is never used; a copy that lost something, one only the
     # tool's own compare shows included, is never placed; nor is one while the KeePassXC app may have the
     # vault open, or over a version another put there after the compare. No copy is left behind.
+    if case == "blank lost":  # a value of white space alone is content too
+        old.write_bytes(holding(" "))
     first = old.read_bytes()
     if "lost" in case:
-        lost = {"holds": ""} if case == "content lost" else {"unseen": ""}
-        (tmp_path / "during.py").write_text(f"lost = {lost}")
+        lost = {"holds": ""} if case in ("content lost", "blank lost") else {"unseen": ""}
+        during = f"lost = {lost}\n"
+        if case == "lost as the second turned":  # the vault's own merge with itself warns, though only once
+            during += (
+                f"turned = {str(tmp_path / 'turned')!r}\n"
+                "if 'merge' in sys.argv and not os.path.exists(turned):\n"
+                "    open(turned, 'w')\n"
+                "    print('Entry of api[1] contains conflicting changes', file=sys.stderr)\n"
+            )
+        (tmp_path / "during.py").write_text(during)
     if case in ("app open", "changed late"):
         (tmp_path / "app").touch()
     with dropping(project, tmp_path) as session:
@@ -210,13 +240,12 @@ def test_a_vault_that_cannot_be_changed_safely_stays_as_it_was(old, project, tmp
                 old.write_bytes(first := holding("theirs"))
             session.type("", b"quit the app, then press Enter")
         status, out, err = session.done()
+    lost = "the changed copy does not hold exactly what the vault does now; run this again"
     why = {
         "never typed back": "refused: the new password was not typed back, so it is not used",
-        "content lost": "the changed copy does not hold exactly what the vault does now; run this again",
-        "attachment lost": "the changed copy does not hold exactly what the vault does now; run this again",
         "app open": "the KeePassXC app still runs and may have it open; quit it and run this again",
         "changed late": secretkeyfiles.MEANWHILE,
-    }[case]
+    }.get(case, lost)
     assert (status, err) == (1, "") and f"  {old}: stays as it was: {why}\n" in out
     assert old.read_bytes() == first and not originals(old)
 

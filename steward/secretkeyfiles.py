@@ -32,8 +32,7 @@ from steward import (
 from steward.refusals import Marked, Refusal, Refused, parts
 
 ERRORS = (*log.ERRORS, ValueError, ET.ParseError, subprocess.SubprocessError)
-# What the change itself, or any save, sets anew in an export's `Meta`: the key's date, KeePassXC's own random
-# filler and its stamp of the last save
+# Custom data KeePassXC sets anew: its random filler at a save, its stamp of the last change at a read too
 SET_ANEW = ("KPXC_RANDOM_SLUG", "_LAST_MODIFIED")
 # `merge --dry-run` tells two versions of an entry that differ, attachments included, by a Qt warning alone,
 # which Qt sends to the system's log where stderr is no terminal, unless told otherwise
@@ -169,10 +168,12 @@ def _opened(vault: keepassxc.KeePassXC, keyring: oskeyring.Keyring | None) -> bo
 def _compared(settings: config.Config, vault: keepassxc.KeePassXC, copy: Path, new: bytes) -> str:
     """Take the key file off `copy`, give it the `new` password if any, open it by its password alone, and
     refuse unless it holds all that `vault` does. An export shows every group, entry, attribute and old
-    version, but of a KDBX 4 vault no attachment's content; the tool's own dry-run merge compares each entry
-    and old version of both vaults by its time, attachments included. Two old versions of one entry that were
-    saved in the same second it takes for a difference in any vault, so it first compares the vault with
-    itself. What `drop` then says of those, or nothing."""
+    version, but of a KDBX 4 vault no attachment's content, for which the tool's own dry-run merge compares
+    each entry and old version of both vaults by its time. That merge warns of the vault against itself too
+    where two old versions of one entry were saved in the same second, or an entry has custom data (`_export`)
+    and the two vaults were read in different seconds: so the vault is compared with itself first, and as a
+    real difference warns every time, the shortest of a few answers counts. What `drop` then says of those
+    that still warn, or nothing."""
     path, key, old = str(vault.vault), str(vault.key_file), vault.password
     line = new + b"\n" if new else old
     edit = [vault.path, "db-edit", "-q", "-k", key, "--unset-key-file", *(["-p"] if new else []), str(copy)]
@@ -184,42 +185,48 @@ def _compared(settings: config.Config, vault: keepassxc.KeePassXC, copy: Path, n
 
     def warned(other: str, password: bytes, *options: str) -> bytes:
         merge = [vault.path, "merge", "-q", "--dry-run", "-k", key, *options, path, other]
-        env = {**os.environ, **WARNED}
-        return secrettool.called(
-            vault.name,
-            merge,
-            old + password,
-            "vault",
-            path,
-            _soon(),
-            "read",
-            stderr=subprocess.STDOUT,
-            env=env,
-        )
+        told = {"stderr": subprocess.STDOUT, "env": {**os.environ, **WARNED}}
+        said = b""
+        for _ in range(5):
+            one = secrettool.called(vault.name, merge, old + password, "vault", path, _soon(), "read", **told)
+            said = min(said or one, one, key=len)
+            if DIFFERING not in said:
+                break
+        return said
 
+    differs = Refusal("the changed copy does not hold exactly what the vault does now; run this again")
+    if ET.tostring(_export(changed)) != ET.tostring(exported):
+        raise differs
+    if exported.find("Meta/Binaries") is not None:  # KDBX 3.1, whose export has the attachments' content
+        return ""
     itself = warned(path, old, "--key-file-from", key)
-    if ET.tostring(_export(changed)) != ET.tostring(exported) or warned(str(copy), line) != itself:
-        raise Refusal("the changed copy does not hold exactly what the vault does now; run this again")
-    if DIFFERING not in itself or exported.find("Meta/Binaries") is not None:
+    if warned(str(copy), line) != itself:
+        raise differs
+    if DIFFERING not in itself:
         return ""
     return (
-        "; not compared, as keepassxc-cli cannot show them: the attachments of old versions of one entry "
-        "that were saved in the same second"
+        "; not compared, as keepassxc-cli cannot show them: the attachments of some entries, those with "
+        "custom data or with old versions saved in the same second"
     )
 
 
 def _export(vault: keepassxc.KeePassXC) -> ET.Element:
-    """What the vault holds, without what a save sets anew (SET_ANEW); its custom data, which KeePassXC writes
-    in any order, by key."""
+    """What the vault holds, without the white space between elements, what a save sets anew (SET_ANEW), and
+    the times of custom data: KeePassXC sets `_LAST_MODIFIED`, and a time the vault has none for, to now as it
+    reads the vault. Custom data, which it writes in any order, by key, and none left as none at all."""
     tree = ET.fromstring(vault.call(["export", "-f", "xml"], [], "vault", str(vault.vault), _soon()))
-    for meta in tree.findall("Meta"):
-        for dated in meta.findall("MasterKeyChanged"):
-            meta.remove(dated)
-        for data in meta.findall("CustomData"):
-            for item in [item for item in data if item.findtext("Key") in SET_ANEW]:
-                data.remove(item)
-    for data in tree.iter("CustomData"):
-        data[:] = sorted(data, key=lambda item: item.findtext("Key") or "")
+    for each in list(tree.iter()):
+        each.tail = (each.tail or "").strip()  # what follows it, never its own text, which is a value
+        for dated in each.findall("MasterKeyChanged"):
+            each.remove(dated)
+        for data in each.findall("CustomData"):
+            kept = [item for item in data if item.findtext("Key") not in SET_ANEW]
+            for item in kept:
+                for dated in item.findall("LastModificationTime"):
+                    item.remove(dated)
+            data[:] = sorted(kept, key=lambda item: item.findtext("Key") or "")
+            if not kept:
+                each.remove(data)
     return tree
 
 

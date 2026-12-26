@@ -115,12 +115,14 @@ to be made, and resume goes on.
   inside `/Applications/Orca.app` with nothing to link or set. In an Orca terminal it finds it wherever the app
   is.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
-  `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, and needs its password and
-  nothing else. A vault made before #883 needs its key file until `steward secret drop-key-files`, run once in a
-  terminal of your own outside Orca, takes it off. It changes each vault only on the machine that holds its
-  project's lease and has the key file, and says which machine that is for the others. If anything cuts it,
-  type it again: it does what is left. A vault of the format KDBX 4 it leaves as it was, and says how to take
-  the key file off in the KeePassXC app. Where `unlock` says so before that, copy `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
+  `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, and needs its password and nothing
+  else. A vault made before #883 needs its key file until `steward secret drop-key-files`, run in a terminal
+  of your own outside Orca, takes it off. It changes each vault only on the machine that holds its project's
+  lease and has the key file, and says which machine that is for the others. Type it there first, then on each
+  other machine once the vaults have synced: there it asks for a new password that the OS keyring lacks and
+  keeps it. If anything cuts it, type it again: it does what is left. A vault of the format KDBX 4 it leaves
+  as it was, and says how to take the key file off in the KeePassXC app. Where `unlock` says so before that,
+  copy `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
 ## 2. Clear the Mac's `~/Projects`, then give it steward

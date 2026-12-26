@@ -50,10 +50,8 @@ class Turn:
 
     def __init__(self, root: Path):
         self.root, self.kdbx = root, root / keepassxc.VAULT
-        # What earlier runs left here: the vault as it was, or the copy of one cut before the exchange
-        self.originals = sorted((root / "local" / "keys").glob("agents.2*.kdbx"))
         self.keyed: bool | None = None  # whether it needed its key file, once a password opened it
-        self.offered = False  # a new password was shown for it, in this run or the one that changed it
+        self.offered = False  # the owner asked for a new password, and may have saved it
         self.original: Path | None = None  # where the original is, from the moment the exchange stands
         self.look = "missing"  # what the OS keyring keeps (`_opened`)
         self.kept = False  # this run gave it the password that opens the vault now
@@ -68,9 +66,11 @@ class Turn:
     @property
     def unkept(self) -> bool:
         """Whether this machine's OS keyring may hold another password than the one that opens the vault."""
-        same = ("missing",) if self.original else ("missing", "stored")
-        renewed = self.changed and self.offered
-        return not self.kept and (self.look == "differs" or (renewed and self.look not in same))
+        if self.kept or self.look == "missing":
+            return False
+        if self.keyed is False:  # a run here or on another machine may have changed the password
+            return self.look != "stored"
+        return self.look == "differs" or bool(self.original and self.offered)
 
     @contextlib.contextmanager
     def noted(self) -> Iterator[None]:
@@ -86,11 +86,12 @@ class Turn:
     def end(self) -> tuple[str, ...]:
         # A keyring that keeps the password starts the agent too
         step = "remember" if self.unkept else "unlock" if self.unserved else ""
-        left = f"; one step is left on this machine: `{_typed_at(self.root, step)}`" if step else ""
+        typed = f"cd {shlex.quote(str(self.root))} && steward secret {step}"
+        left = f"; one step is left on this machine: `{typed}`" if step else ""
         if not self.changed:
             unused = "; a new password shown for it is not in use" if self.offered else ""
-            if self.keyed is None and self.originals:
-                unused = "; an earlier run may have changed it: keep the new password that one showed, if any"
+            if self.keyed is None:
+                unused = "; keep any new password an earlier run gave it"
             return Marked(("stays as it was: ", *(self.cause or STOPPED))).then(unused + left)
         said = f"{'changed' if self.cause else 'done'}{'' if self.original else ' already'}: its "
         said += f"{'new ' if self.offered else ''}password alone opens it"
@@ -136,26 +137,16 @@ def drop(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         _say("the vaults now:")
         for turn in turns:
             _say(f"  {turn.kdbx}: ", *turn.end())
-        renewed = [turn for turn in turns if turn.changed and turn.offered]
-        if renewed:
-            _say(
-                "on each other machine that does not have the new password yet, once these vaults have "
-                "synced there, type this, which asks for it; where its OS keyring keeps none, `steward "
-                "secret unlock` in place of `remember`:"
-            )
-        for turn in renewed:
-            _say(f"  {_typed_at(turn.root, 'lock', 'remember')}")
+        _say("type this command on your other machines too, once these vaults have synced there")
     return status
 
 
 def _dropped(turn: Turn, environ: dict[str, str]) -> None:
-    """Change the vault of `turn`, on the machine that holds its project's lease alone (`_leased`), or finish
-    what a run that changed it here left when it was cut. No agent runs from before the copy until the OS
-    keyring keeps the password (`_agentless`), so no write of a lane's crosses the exchange and brings the old
-    vault back. Then one is started at this terminal, with the password that opens the vault now, where one
-    ran or the keyring starts none: a cut run may have ended it."""
-    if not turn.originals:  # else it may be changed already, which needs no lease
-        _leased(turn.root, environ)  # before any question
+    """Change the vault of `turn`, on the machine that holds its project's lease alone (`_leased`), or, where
+    a run here or on another machine did, give this one the password that opens it now. No agent runs from
+    before the copy until the OS keyring keeps the password (`_agentless`), so no write of a lane's crosses
+    the exchange and brings the old vault back. Then one is started at this terminal, with the password that
+    opens the vault now, where one ran or the keyring starts none: a cut run may have ended it."""
     settings = config.load(turn.root)
     vault, keyring = keepassxc.KeePassXC(settings), oskeyring.keyring(settings)
     vault.vault = Path(samefile.real(vault.vault))
@@ -164,8 +155,7 @@ def _dropped(turn: Turn, environ: dict[str, str]) -> None:
     turn.keyed = vault.keyed
     password, new = vault.password.removesuffix(b"\n"), b""
     if turn.keyed:
-        if turn.originals:
-            _leased(turn.root, environ)
+        _leased(turn.root, environ)  # before a new password is asked for
         _comparable(vault.vault.read_bytes())
         asked = offer = "Type y for a new, strong password, or press Enter to keep the present one, for"
         while (answer := secretowner._typed(vault.vault, asked).lower()) not in ("", "y"):
@@ -176,14 +166,9 @@ def _dropped(turn: Turn, environ: dict[str, str]) -> None:
         if _app_runs():
             quit_it = "The KeePassXC app runs and may have it open: quit the app, then press Enter, for"
             secretowner._typed(vault.vault, quit_it)
-    else:
-        if turn.originals:  # a new password is one that does not open the original
-            original = keepassxc.KeePassXC(settings)
-            original.vault = turn.originals[-1]
-            turn.offered = not _opens(original, password)
-        if turn.look == "stored":
-            return
-    turn.unserved = turn.look not in ("stored", "differs")
+    elif turn.look == "stored":
+        return
+    turn.unserved = settings.secret_backend == "keepassxc" and turn.look not in ("stored", "differs")
     with _agentless(turn):
         try:
             with turn.noted():
@@ -211,7 +196,8 @@ def _leased(root: Path, environ: dict[str, str]) -> None:
         there = (
             "; only the machine that holds the project's lease, as GitHub says it now, changes its vault: "
         )
-        raise Refusal(*Marked(parts(error)).then(there + "type this there")) from None
+        first = "type this there first, and here again once the vault has synced"
+        raise Refusal(*Marked(parts(error)).then(there + first)) from None
 
 
 @contextlib.contextmanager
@@ -375,15 +361,6 @@ def _has_vault(root: Path) -> bool:
         return not keepassxc.unmade(root)
     except Refused:  # one steward cannot look at, which its own turn then says
         return True
-
-
-def _typed_at(root: Path, *actions: str) -> str:
-    """The line that runs each `steward secret` action at `root`, as a shell on any machine reads it, from
-    the home folder there."""
-    home = Path.home()
-    below = root.is_relative_to(home)
-    at = f"~/{shlex.quote(str(root.relative_to(home)))}" if below else shlex.quote(str(root))
-    return " && ".join((f"cd {at}", *(f"steward secret {action}" for action in actions)))
 
 
 def _soon() -> float:

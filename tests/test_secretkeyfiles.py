@@ -38,33 +38,37 @@ vault = secretfixtures.vault
 old = secretkeyfilesfixtures.old
 lab = leasefixtures.lab
 
+KEEP = "; keep any new password an earlier run gave it"
+TOO = "type this command on your other machines too, once these vaults have synced there\n"
+
 
 def test_each_vault_of_the_machine_is_changed_or_left_as_it_was_and_a_rerun_does_what_is_left(
     old, project, tmp_path
 ):
     # Started in one project, it changes the other's vault too, which has no custom data. One whose password
     # is typed wrong stays as it was, says why and leaves the next to go on; the rerun finds the first done.
-    # The key files stay.
+    # The key files stay. The other project reads secrets through Secret Service, so no agent serves it.
     other, first = second(project, holding("second", data=())), old.read_bytes()
-    with dropping(project, tmp_path) as session:
+    secretfixtures.configure(other.parents[1], "secret-service")
+    system = str(os_keyring(project, tmp_path))
+    with dropping(project, tmp_path, system=system) as session:
         session.type("not-" + PASSWORD, f"Password for {old}".encode())
         session.type(PASSWORD, f"Password for {other}".encode())
         session.type("yes", f"to keep the present one, for {other}".encode())  # neither answer: asked again
         session.type("", b"That was neither. Type y for a new, strong password")
         status, out, err = session.done()
     assert (status, err) == (1, "") and out.startswith(f"vaults on this machine: 2\n  {old}\n  {other}\n")
-    assert f"  {old}: stays as it was: the password typed does not open it\n" in out
+    assert f"  {old}: stays as it was: the password typed does not open it{KEEP}\n" in out
     assert f"  {other}: done: its password alone opens it; the original is at {other.parents[1]}" in out
     assert old.read_bytes() == first and not originals(old)
     assert not held(other)["keyed"] and originals(other) == [holding("second", data=())]
-    with dropping(project, tmp_path) as session:
+    with dropping(project, tmp_path, system=system) as session:
         session.type(PASSWORD, f"Password for {old}".encode())
         session.type("", f"to keep the present one, for {old}".encode())
         session.type(PASSWORD, f"Password for {other}".encode())
         status, out, err = session.done()
-        assert len(secretfixtures.agents(tmp_path)) == 2  # as no keyring starts one
+        assert len(secretfixtures.agents(tmp_path)) == 1  # as no keyring starts one
     assert (status, err) == (0, "") and f"  {other}: done already: its password alone opens it\n" in out
-    assert "on each other machine" not in out
     assert not held(old)["keyed"] and originals(old) == [first] and len(originals(other)) == 1
     assert all((kdbx.parents[1] / "local" / "keys" / "agents.keyx").exists() for kdbx in (old, other))
     nowhere(tmp_path, out)
@@ -95,9 +99,7 @@ def test_a_new_password_is_used_once_typed_back_and_the_keyring_and_the_running_
             assert out.count("the vaults now:") == 1
             assert steward("secret", "lock", cwd=project).returncode == 0
         assert new.encode() in shown and new.encode() not in off_screen(shown)
-    assert (
-        "its new password alone opens it" in out and "steward secret lock && steward secret remember" in out
-    )
+    assert "its new password alone opens it" in out
     assert held(old)["password"] == hashed(new) and not held(old)["keyed"]
     assert (tmp_path / "keyring" / "stored").read_text() == as_kept(new)
     nowhere(tmp_path, out)
@@ -195,13 +197,6 @@ if {COMPARED}:
     assert not (tmp_path / "free").exists(), "the vault's lock was free during the compare"
 
 
-def test_the_line_for_another_machine_is_one_a_shell_reads(monkeypatch, tmp_path):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    for root, at in ((tmp_path, "~/'client app'"), (tmp_path.parent, f"'{tmp_path.parent}/client app'")):
-        line = secretkeyfiles._typed_at(root / "client app", "lock", "remember")
-        assert line == f"cd {at} && steward secret lock && steward secret remember"
-
-
 def test_a_version_that_lands_in_the_last_moment_is_put_back(old, project, monkeypatch):
     # No look can rule out a sync's rename right before the exchange: the version that comes out of it goes
     # back to its place, and the copy goes. An agent that gave no answer, as one does whose terminal has just
@@ -240,9 +235,9 @@ def test_the_end_names_what_is_left_where_the_os_keyring_does_not_keep_a_new_pas
     old, project, tmp_path, case
 ):
     # A store that says it kept what it did not, a locked keyring, and a Ctrl-C while it stores: the vault is
-    # changed and says so, `remember` is named, the other machines' line is there, and the agent that ran runs
-    # again with the new password. The Ctrl-C stops the command, so the next project's vault, never come to,
-    # is said to be as it was; each one after it, until the command has ended, cuts nothing of that.
+    # changed and says so, `remember` is named, the end is whole, and the agent that ran runs again with the
+    # new password. The Ctrl-C stops the command, so the next project's vault, never come to, is said to be
+    # as it was; each one after it, until the command has ended, cuts nothing of that.
     other = second(project, holding("second")) if case == "stopped" else None
     system = os_keyring(project, tmp_path, "stored", *(["locked"] if case == "locked" else []))
     caller = tmp_path / "caller"
@@ -269,9 +264,9 @@ def test_the_end_names_what_is_left_where_the_os_keyring_does_not_keep_a_new_pas
     said = f"  {old}: changed: its new password alone opens it; the original is at "
     assert (status, err) == (130 if case == "stopped" else 1, "") and said in out
     assert f"{at(project, 'remember')}. What went wrong: {wrong}" in out
-    assert out.endswith(f"\n  cd {project} && steward secret lock && steward secret remember\n")
+    assert out.endswith(TOO)
     assert held(old)["password"] == hashed(new) and not held(old)["keyed"]
-    assert not other or f"  {other}: stays as it was: the command was stopped\n" in out
+    assert not other or f"  {other}: stays as it was: the command was stopped{KEEP}\n" in out
 
 
 @pytest.mark.parametrize("case", ["stopped", "unreadable"])
@@ -310,11 +305,10 @@ def test_a_vault_is_said_to_be_changed_from_the_moment_the_exchange_stands(
     [original] = (project / "local" / "keys").glob("agents.2*.kdbx")
     wrong = "the command was stopped" if case == "stopped" else f"[Errno 13] Permission denied: '{original}'"
     end = capsys.readouterr().out.partition("the vaults now:\n")[2]
-    assert status == (130 if case == "stopped" else 1) and end.startswith(
+    assert status == (130 if case == "stopped" else 1) and end == (
         f"  {old}: changed: its new password alone opens it; the original is at {original}"
-        f"{at(project, 'remember')}. What went wrong: {wrong}\non each other machine "
+        f"{at(project, 'remember')}. What went wrong: {wrong}\n{TOO}"
     )
-    assert end.endswith(f"\n  cd {project} && steward secret lock && steward secret remember\n")
     assert held(old)["password"] == hashed("new")
 
 
@@ -334,17 +328,17 @@ def test_the_first_cause_is_said_where_the_agent_cannot_start_again(old, project
     assert old.read_bytes() == theirs and not originals(old)
 
 
-@pytest.mark.parametrize("case", ["here", "elsewhere", "moved", "never taken", "unreadable", "changed here"])
+@pytest.mark.parametrize("case", ["here", "elsewhere", "moved", "never taken", "unreadable", "changed there"])
 def test_a_vault_is_changed_only_on_the_machine_that_holds_its_projects_lease(
     lab, old, project, tmp_path, case
 ):
-    # Read before any question, and again right before the exchange, as another machine may take it meanwhile.
-    # What is left of a change made here before needs none, and no new password means no line.
-    if case == "changed here":
-        (project / "local" / "keys" / "agents.20261226T120000000000Z.kdbx").write_bytes(old.read_bytes())
-        old.write_bytes(holding("first", keyed=False))
+    # Read before a new password is asked for, and again right before the exchange, as another machine may
+    # take it meanwhile. A vault that was changed there needs none here: the keyring, which keeps the old
+    # password, is given the new one.
+    if case == "changed there":
+        old.write_bytes(holding("first", keyed=False, password="new"))
+    system = os_keyring(project, tmp_path, "stored")
     first = old.read_bytes()
-    asked = case in ("here", "moved", "changed here")
     if case != "never taken":
         hold(lab.origin, host(project) if case in ("here", "moved") else OTHER)
     if case == "moved":
@@ -355,23 +349,25 @@ def test_a_vault_is_changed_only_on_the_machine_that_holds_its_projects_lease(
         (tmp_path / "during.py").write_text(f"import subprocess\nif {COMPARED}: {moves}")
     if case == "unreadable":
         shutil.rmtree(lab.origin)
-    with dropping(project, tmp_path, prompt=asked) as session:
-        if asked:
-            session.type(PASSWORD)
+    with dropping(project, tmp_path, system=str(system)) as session:
+        if case == "changed there":
+            session.type("new", b"The password the OS keyring keeps does not open it. Password for ")
         if case in ("here", "moved"):
             session.type("", b"to keep the present one, for ")
         status, out, err = session.done()
     there = "; only the machine that holds the project's lease, as GitHub says it now, changes its vault: "
     why = {
         "here": "done: its password alone opens it",
-        "changed here": "done already: its password alone opens it\n",
+        "changed there": "done already: its password alone opens it\n",
         "never taken": "stays as it was: LEASE: no machine holds it",
         "unreadable": "stays as it was: ",
     }.get(case, f"stays as it was: LEASE: held by {OTHER} since ")
-    refused = case not in ("here", "changed here")
+    refused = case not in ("here", "changed there")
     assert (status, err) == (int(refused), "") and f"  {old}: {why}" in out, out
-    assert (f"{there}type this there" in out) == refused and "on each other machine" not in out
-    assert (old.read_bytes() == first) == (case != "here") and len(originals(old)) == (not refused)
+    assert (f"{there}type this there first, and here again once the vault has synced" in out) == refused
+    assert (old.read_bytes() == first) == (case != "here") and len(originals(old)) == (case == "here")
+    kept = (tmp_path / "keyring" / "stored").read_text()
+    assert kept == as_kept("new" if case == "changed there" else PASSWORD)
 
 
 @pytest.mark.parametrize("moment", ["db-edit", "export"])
@@ -396,7 +392,7 @@ def test_a_kill_leaves_a_vault_its_password_opens_and_a_rerun_changes_it(old, pr
 def test_a_rerun_does_what_a_cut_after_the_change_left(old, project, tmp_path, case):
     # A SIGKILL while the OS keyring stores the new password, or as the agent that ran is started again: the
     # owner sees no end. The rerun gives the keyring the password, asked for where it holds the old one, or
-    # starts an agent where that holds none, and has the line for the other machines.
+    # starts an agent where that holds none.
     system = os_keyring(project, tmp_path, *(["stored"] if case != "no keyring" else []))
     if case == "storing":
         storing(system, "kill -9 $PPID; exit")
@@ -417,15 +413,13 @@ def test_a_rerun_does_what_a_cut_after_the_change_left(old, project, tmp_path, c
         with dropping(project, tmp_path, **settings) as session:
             session.type(PASSWORD, asked + b"Password for ")
             status, out, _ = session.done()
-        said = f"  {old}: stays as it was: the password typed does not open it; an earlier run may have "
-        assert status == 1 and f"{said}changed it: keep the new password that one showed, if any\n" in out
+        assert status == 1 and f"  {old}: stays as it was: the password typed does not open it{KEEP}\n" in out
     with dropping(project, tmp_path, **settings) as session:
         if case != "starting":
             session.type(new, asked + b"Password for ")
         status, out, err = session.done()
         assert len(secretfixtures.agents(tmp_path)) == (case == "no keyring")
-    assert (status, err) == (0, "") and f"  {old}: done already: its new password alone opens it\n" in out
-    assert out.endswith(f"\n  cd {project} && steward secret lock && steward secret remember\n")
+    assert (status, err) == (0, "") and f"  {old}: done already: its password alone opens it\n" in out
     assert case == "no keyring" or (tmp_path / "keyring" / "stored").read_text() == as_kept(new)
 
 

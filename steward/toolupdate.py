@@ -10,7 +10,6 @@ import functools
 import math
 import os
 import shutil
-import signal
 import stat
 import subprocess
 import tarfile
@@ -164,13 +163,10 @@ def _swapping(tool: Path) -> Iterator[None]:
     with locks.flocked(os.open(tool, os.O_RDONLY | os.O_DIRECTORY), timeout=LOADING) as alone:
         if not alone:
             raise renewal.Later(f"stewards were still loading {tool}'s code after {LOADING} s")
-        masked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
-        try:
+        with children.unstopped():
             if children.cancelled:  # by a stop before the mask, which would kill the git as it starts
                 raise children.Cancelled
             yield
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, masked)
 
 
 @contextlib.contextmanager

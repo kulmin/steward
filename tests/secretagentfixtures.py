@@ -60,8 +60,9 @@ def landlocked(writable):
 # send of descriptors that the system refuses with the errno given or that meets the open-file limit, lowered
 # at its call to the descriptors open then, a chdir into the path given that a sandbox's rule refuses
 # (EPERM), a link made at the path given that fails with the errno given, the code this host has
-# (`renewal._code`) as given and loaded, a Codex lane's sandbox (LANDLOCK) that lets it write beneath the
-# folders given alone, or, in place of a command, `secretclient.renew` as `steward watch tool` runs it at a
+# (`renewal._code`) as given and loaded, a Ctrl-C that reaches an
+# agent as it starts, a Codex lane's sandbox (LANDLOCK) that lets it write beneath the folders given alone,
+# or, in place of a command, `secretclient.renew` as `steward watch tool` runs it at a
 # tick. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
 OWNER = (
     LANDLOCK
@@ -121,6 +122,10 @@ if "unlinked" in settings:
 if "code" in settings:
     renewal._code = lambda: settings["code"]
     renewal._LOADED = settings["code"]
+if settings.get("struck"):
+    import signal
+    unheld = secretagent.unheld
+    secretagent.unheld = lambda *kept: (signal.raise_signal(signal.SIGINT), unheld(*kept))
 if "landlocked" in settings:
     landlocked(settings["landlocked"])
 if settings.get("renew"):
@@ -270,11 +275,14 @@ def os_keyring(project, tmp_path, *state, password=PASSWORD):
             body = body.replace(name, str(value))
         write_script(system / tool, body)
     for name in state:
-        mac, held = sys.platform == "darwin", password.encode()
-        text = held.hex() if mac else "".join(f"\\{byte:03o}" for byte in held)
-        text = text if name == "stored" else ""
-        (kept / name).write_text(text)
+        (kept / name).write_text(as_kept(password) if name == "stored" else "")
     return system
+
+
+def as_kept(password):
+    """`password` as this system's fake OS keyring keeps it (`stored`)."""
+    held = password.encode()
+    return held.hex() if sys.platform == "darwin" else "".join(f"\\{byte:03o}" for byte in held)
 
 
 def on_path(monkeypatch, system):

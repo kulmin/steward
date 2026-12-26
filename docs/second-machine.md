@@ -84,19 +84,21 @@ Doctor's `sync` line FAILs, naming why, until `~/Projects` is shared with anothe
 says WARN instead of OK while that is so: the memory it links to syncs nowhere.
 
 A new project has no vault yet. Once `secrets.agent_prefix` in its `project.toml` names its group, such as
-`agents/<project>/`, make the vault once, on this host, in a terminal of your own outside any agent (an Orca
-terminal will do), as `create` refuses in an agent's:
+`agents/<project>/`, make the vault once, on this host, in a terminal of your own outside any agent, as
+`create` refuses in an agent's. Orca keeps in a file what its terminals show, that of an ssh session typed in
+one too, so ask for a new password in neither: an Orca terminal shows none, but steward cannot tell such an
+ssh session, and shows it there:
 
 ```sh
 cd ~/Projects/kulmin/steward
 steward secret create
 ```
 
-It asks twice for the vault's new password (its own, never one used elsewhere), which alone opens the vault
-on every machine, then makes `vault/agents.kdbx` and a group for each level of the prefix. It refuses where a
-vault is already there, and never replaces one. Then, with
-`secrets.backend = "keepassxc"` (the default), keep the password in the OS keyring with
-`steward secret remember`, or run `steward secret unlock` after each restart instead.
+It asks twice for the vault's new password (its own, never one used elsewhere), or makes a strong one where
+you press Enter alone. It alone opens the vault on every machine. Then it makes `vault/agents.kdbx` and a
+group for each level of the prefix. It refuses where a vault is already there, and never replaces one. Then,
+with `secrets.backend = "keepassxc"` (the default), keep the password in the OS keyring with `steward secret
+remember`, or run `steward secret unlock` after each restart instead.
 
 Until then, doctor's `secret.keyring` line and `steward resume` on any machine warn that the vault is still
 to be made, and resume goes on.
@@ -114,9 +116,16 @@ to be made, and resume goes on.
   inside `/Applications/Orca.app` with nothing to link or set. In an Orca terminal it finds it wherever the app
   is.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
-  `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, and needs its password and
-  nothing else. A vault made before #883 needs its key file until it is changed: where `unlock` says so, copy
-  `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
+  `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, and needs its password and nothing
+  else. A vault made before #883 needs its key file until `steward secret drop-key-files`, run in a terminal
+  of your own outside Orca, nor over ssh from an Orca terminal, takes it off. It changes each vault only on
+  the machine that holds its project's lease and has the key file. On another one it leaves the vault as it was
+  and says which machine holds the lease. Type it there first, then on each other machine once the vaults have
+  synced. There it replaces the password the OS keyring has, where that no longer opens the vault: it asks for
+  the new one once. Where the keyring has none, an agent runs until that terminal closes, and `steward secret
+  remember` keeps the password. If anything cuts it, type it again: it does what is left. A vault of the format
+  KDBX 4 it leaves as it was, and says how to take the key file off in the KeePassXC app. Where `unlock` says
+  so before that, copy `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
 ## 2. Clear the Mac's `~/Projects`, then give it steward

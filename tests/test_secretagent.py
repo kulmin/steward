@@ -79,9 +79,10 @@ def test_unlock_then_a_keepassxc_read_delivers_the_value_and_never_the_password(
     # The owner types the password once into `unlock` at their terminal, which checks it and forks the agent.
     # The agent runs the keepassxc-cli it was unlocked with, the password on its stdin, even after
     # project.toml names the impostors; `secret run` gets the value alone, and the agent logs the read by
-    # name. The password is in no file, argv, environment or output, and was never echoed.
+    # name. The password is in no file, argv, environment or output, and was never echoed. A Ctrl-C at the
+    # terminal as the agent starts neither ends it nor takes it back into the command.
     configure(project, "keepassxc")
-    with unlocked(project, tmp_path):
+    with unlocked(project, tmp_path, struck=True):
         located(project, tmp_path / "bin")
         script = f'printf %s "$T" > "{tmp_path / "got"}"'
         done = steward("secret", "run", "--env", "T=agents/app/api", "--", "sh", "-c", script, cwd=project)

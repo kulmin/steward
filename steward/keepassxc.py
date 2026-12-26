@@ -22,7 +22,6 @@ from steward import (
     events,
     lanerecord,
     lanes,
-    safefiles,
     secretrequest,
     secretsocket,
     secrettool,
@@ -97,9 +96,8 @@ def _found(group: ET.Element, path: str, above: str = "") -> ET.Element | None:
 
 class KeePassXC:
     """The agent vault (`<root>/vault/agents.kdbx`) through `keepassxc-cli`, with the password the
-    agent holds, on its stdin, and, for an old vault that still needs it, the machine's key file
-    (`<root>/local/keys/agents.keyx`, never synced): `call` alone decides which. Made at unlock: its
-    prefix and tool are project.toml's then, so a caller cannot widen or replace them."""
+    agent holds, on its stdin. Made at unlock: its prefix and tool are project.toml's then, so a caller
+    cannot widen or replace them."""
 
     name = secrettool.KEEPASSXC_CLI
 
@@ -107,8 +105,6 @@ class KeePassXC:
         self.path = secrettool.tool_path(self.name, "keepassxc_cli", project.keepassxc_cli)
         self.root, self.prefix = project.root, project.agent_prefix
         self.vault, self.password = self.root / VAULT, b""
-        self.key_file: Path | None = self.root / "local" / "keys" / "agents.keyx"  # None: it never needs one
-        self.keyed = False  # whether the key file opened it last
         self.live: Callable[[], bool] = lambda: True  # `answer`'s, for the request it answers
         self.wrote: dict[str, float] = {}  # the time of the version steward last wrote of each entry
 
@@ -230,15 +226,15 @@ class KeePassXC:
         and an old secret must not stay beside the new one. keepassxc-cli writes no attribute, so the agent
         exports the vault as XML, sets it on the entry with a later modified time, imports that into a vault
         of its own, which the same password alone opens, and merges that in: the merge takes the newer entry
-        whole, keeping the one it replaces in the entry's history, and the vault its kind. It would take this
-        copy over a newer one a sync or the app saved since the export too, so a vault that changed since
-        refuses (`call`). It rebuilds the history of each entry it is given, dropping versions
-        (`_lost`), so it is given this entry alone, without its history, which the vault keeps. The
-        export of a KDBX 4 vault holds no attachment's content, so the agent reads each of the entry's first.
-        All that reaches the import through a pipe alone, never a file, whose blocks would keep it in plain
-        text after its unlink; the imported vault is in a folder of its own beside the socket, removed after.
-        An entry the export lacks refuses: `set` makes one with its password. Each call starts only while
-        `self.live()` holds, as the export did (`answer`)."""
+        whole, keeping the one it replaces in the entry's history. It would take this copy over a newer one a
+        sync or the app saved since the export too, so a vault that changed since refuses. It rebuilds the
+        history of each entry it is given, dropping versions (`_lost`), so it is given this entry alone,
+        without its history, which the vault keeps. The export of a KDBX 4 vault holds no attachment's
+        content, so the agent reads each of the entry's first. All that reaches the import through a pipe
+        alone, never a file, whose blocks would keep it in plain text after its unlink; the imported vault is
+        in a folder of its own beside the socket, removed after. An entry the export lacks refuses: `set`
+        makes one with its password. Each call starts only while `self.live()` holds, as the export did
+        (`answer`)."""
         exported = self.vault.read_bytes()
         # The tool writes a CR as it is, which XML would read as a line feed
         tree = ET.fromstring(self.call(["export", "-f", "xml"], [], "entry", entry, by).replace(*CR))
@@ -300,8 +296,12 @@ class KeePassXC:
             finally:
                 source.close()  # so a write the import never read ends, and the thread with it
                 feeder.join()
-            if self.live():  # merge reads the vault's password, then the imported one's
-                self.call(["merge"], [imported], "entry", entry, by, self.password, exported)
+            if self.live():
+                if self.vault.read_bytes() != exported:
+                    why = "the vault changed while steward read it, so nothing was written; run it again"
+                    raise Refusal(*Marked((f"refused: {why}",)).marked("The entry", Written(entry)))
+                # merge reads the vault's password, then the imported one's
+                self.call(["merge"], [imported], "entry", entry, by, self.password)
                 self.wrote[entry] = modified.timestamp()
 
     def _lost(
@@ -351,57 +351,29 @@ class KeePassXC:
         ]
 
     def call(
-        self,
-        command: list[str],
-        after: list[str],
-        what: str,
-        name: str,
-        by: float,
-        entered: bytes = b"",
-        exported: bytes | None = None,
+        self, command: list[str], after: list[str], what: str, name: str, by: float, entered: bytes = b""
     ) -> bytes:
         """What `keepassxc-cli <command> -q … <vault> <after>` printed by `by`, the password on its stdin and
-        then what is `entered`, the value `edit` and `add` write (`secrettool.called`). Each call finds which
-        kind the vault is, as a sync may change it under a running agent: opened by its password alone, or
-        with the key file too, where one is here (`keyless`), first as it last opened. The tool exits 1 for
-        the wrong kind as for a wrong password or an entry it lacks, and then has written nothing, so each
-        such exit is tried the other way, once, while `self.live()` holds. Where no key file is here, `ls`
-        tells an entry the vault lacks from a vault that does not open, whose refusal names each cause. A
-        `merge` starts, each way, only while the vault is, byte for byte, the one that was `exported`."""
+        then what is `entered`, the value `edit` and `add` write (`secrettool.called`). The tool exits 1 for
+        an entry it lacks as for a vault the password does not open, as one a sync brought with another
+        password under a running agent: so after such an exit, while `self.live()` holds, `opened` tells
+        them apart."""
         verb = "write" if command[0] in ("edit", "add", "mkdir", "merge") else "read"
-        keyless = self.keyless()
-        for keyed in (self.keyed, not self.keyed) if self.key_file and not keyless else (False,):
-            if exported is not None and self.vault.read_bytes() != exported:
-                why = "the vault changed while steward read it, so nothing was written; run it again"
-                raise Refusal(*Marked((f"refused: {why}",)).marked(f"The {what}", Written(name)))
-            key = ["-k", str(self.key_file)] if keyed else []
-            argv = [self.path, command[0], "-q", *key, *command[1:], str(self.vault), *after]
-            try:
-                said = secrettool.called(self.name, argv, self.password + entered, what, name, by, verb)
-            except secrettool.Exited as error:
-                refused = error
-            else:
-                self.keyed = keyed
-                return said
-            if not self.live():
-                raise refused
-        if keyless and what == "vault":
-            raise secrettool.Exited(refused.code, *Marked(refused.args).then(keyless))
-        if keyless:
-            self.call(["ls"], [], "vault", str(self.vault), by)
-        raise refused
+        argv = [self.path, command[0], "-q", *command[1:], str(self.vault), *after]
+        try:
+            return secrettool.called(self.name, argv, self.password + entered, what, name, by, verb)
+        except secrettool.Exited:
+            if what != "vault" and self.live():
+                self.opened(
+                    by,
+                    "; the owner runs `steward secret lock`, then `steward secret unlock` with the vault's "
+                    "present password, at their own terminal",
+                )
+            raise
 
-    def keyless(self) -> str:
-        """What the refusal of a vault that does not open adds where no key file steward can use is here:
-        missing, empty (by its size, never a read) or one it cannot open. The tool's exit 1 tells none of
-        the causes it names from another."""
-        if self.key_file is None:
-            return ""
-        with contextlib.suppress(OSError), open(safefiles.regular(self.key_file, os.O_RDONLY), "rb") as key:
-            if os.fstat(key.fileno()).st_size:
-                return ""
-        return (
-            "; the password may be wrong, the vault may be missing, damaged or unreadable, or it may be an "
-            f"old one that needs its key file: then copy that to {self.key_file}, mode 600, from a machine "
-            "that has it"
-        )
+    def opened(self, by: float, step: str = "; run it again with the vault's present password") -> None:
+        """Refuse, naming the `step`, unless the password opens the vault (`ls`)."""
+        try:
+            self.call(["ls"], [], "vault", str(self.vault), by)
+        except secrettool.Exited as error:
+            raise secrettool.Exited(error.code, *Marked(error.args).then(step)) from None

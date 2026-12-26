@@ -11,7 +11,7 @@ import pytest
 import secretfixtures
 from helpers import soon
 from secretagentfixtures import nowhere, terminal
-from secretfixtures import DEAD, PASSWORD, SEEN, configure, keyfile, owned
+from secretfixtures import DEAD, PASSWORD, SEEN, configure, owned
 
 from steward import secretagent
 
@@ -39,8 +39,8 @@ def test_create_makes_a_vault_its_password_alone_opens_with_the_password_on_stdi
     # The owner types the new password twice at their own terminal; keepassxc-cli gets it on its stdin alone,
     # never in argv or its environment, and makes the vault, the owner's alone from its making (umask 077,
     # here over the suite's 022), then a group for each level of the prefix. It makes them under a name of
-    # the run's own, linked in at its path once whole, and leaves no other name, and no key file (#883). The
-    # next step it names is the backend's: on secret-service, where `remember` and `unlock` refuse, none.
+    # the run's own, linked in at its path once whole, and leaves no other name. The next step it names is
+    # the backend's: on secret-service, where `remember` and `unlock` refuse, none.
     configure(project, backend)
     kdbx = created(project)
     mask = os.umask(0o022)
@@ -62,7 +62,7 @@ def test_create_makes_a_vault_its_password_alone_opens_with_the_password_on_stdi
     )
     assert staged and groups == [f"keepassxc-cli mkdir -q {staged[1]} {g}" for g in ("agents", "agents/app")]
     assert os.listdir(kdbx.parent) == ["agents.kdbx"] and kdbx.read_bytes() == secretagent.KDBX
-    assert kdbx.stat().st_mode & 0o077 == 0 and not (project / "local" / "keys").exists()
+    assert kdbx.stat().st_mode & 0o077 == 0
     assert PASSWORD.encode() not in session.shown, "the password was echoed"
     nowhere(tmp_path, out, err)
 
@@ -70,7 +70,8 @@ def test_create_makes_a_vault_its_password_alone_opens_with_the_password_on_stdi
 def test_create_makes_a_strong_password_on_enter_alone_and_uses_it_once_it_was_typed_back(
     vault, project, tmp_path, monkeypatch
 ):
-    # Shown on the terminal's other screen alone, wiped and left before it is asked back, and never again.
+    # Shown on the terminal's other screen alone, wiped and left before it is asked back, and again only
+    # after one typed back that differs.
     configure(project, "keepassxc")
     monkeypatch.setenv("TERM", "xterm")
     kdbx, used = created(project), tmp_path / "any"
@@ -80,12 +81,15 @@ def test_create_makes_a_strong_password_on_enter_alone_and_uses_it_once_it_was_t
         session.asked(b"press Enter to hide it")
         new = re.findall(rb"\n    ((?:[a-z2-9]{5}-){4}[a-z2-9]{5})\r", session.shown)[0]
         session.type("", b"press Enter to hide it")
-        session.type(new.decode(), b"from where you saved it, for ")
+        session.type(PASSWORD, b"from where you saved it, for ")
+        first, session.shown = session.shown, b""  # so the second showing's prompt is waited for
+        session.type("", b"press Enter to hide it")
+        session.type(new.decode(), b"That was not it, so it was shown again. Paste or type it from where")
         status, out, err = session.done()
     assert (status, err) == (0, "") and kdbx.read_bytes() == secretagent.KDBX
     assert set(used.read_text().split()) == {new.hex()} and new.decode() not in out
     assert new not in re.sub(
-        rb"\x1b\[\?1049h.*?\x1b\[H\x1b\[J\x1b\[\?1049l", b"", session.shown, flags=re.DOTALL
+        rb"\x1b\[\?1049h.*?\x1b\[H\x1b\[J\x1b\[\?1049l", b"", first + session.shown, flags=re.DOTALL
     )
 
 
@@ -155,28 +159,33 @@ def test_create_refuses_before_its_prompt_and_makes_nothing(vault, project, tmp_
 
 @pytest.mark.parametrize(
     "case",
-    ["passwords differ", "a group fails", "a vault arrives", "the vault's link fails"],
+    ["passwords differ", "never typed back", "a group fails", "a vault arrives", "the vault's link fails"],
 )
-def test_create_leaves_no_vault_and_an_old_key_file_as_it_was_when_it_fails_after_its_prompt(
-    vault, project, tmp_path, case
-):
-    # Two passwords that differ make nothing; a vault whose group fails is never placed. A vault put at its
-    # path during the prompt, by Syncthing or a second create, refuses and stays as it was, never removed or
-    # replaced. A link that fails otherwise (EIO) leaves none. Either way no name of the run's is left, so the
-    # owner can run it again. An old key file is neither used, not even for the group that fails, nor changed.
+def test_create_leaves_no_vault_when_it_fails_after_its_prompt(vault, project, tmp_path, monkeypatch, case):
+    # Two passwords that differ, or a strong one never typed back, make nothing; a vault whose group fails is
+    # never placed. A vault put at its path during the prompt, by Syncthing or a second create, refuses and
+    # stays as it was, never removed or replaced. A link that fails otherwise (EIO) leaves none. Either way no
+    # name of the run's is left, so the owner can run it again.
     configure(project, "keepassxc", "agents/bad/" if case == "a group fails" else "agents/app/")
-    kdbx, key = created(project), keyfile(project)
-    before, arrives = os.lstat(key), case == "a vault arrives"
+    kdbx, arrives = created(project), case == "a vault arrives"
     failing = {"unlinked": [str(kdbx), errno.EIO]} if case == "the vault's link fails" else {}
+    monkeypatch.setenv("TERM", "xterm")
     with terminal(project, tmp_path, "secret", "create", **failing) as session:
-        session.type(PASSWORD, b"New password for ")
-        session.asked(b"Repeat the password for ")
-        if arrives:
-            kdbx.write_bytes(b"theirs")
-        session.type(("not-" if case == "passwords differ" else "") + PASSWORD, b"Repeat the password for ")
+        if case == "never typed back":
+            session.type("", b"New password for ")
+            session.type("", b"press Enter to hide it")
+            session.type("", b"from where you saved it, for ")
+        else:
+            session.type(PASSWORD, b"New password for ")
+            session.asked(b"Repeat the password for ")
+            if arrives:
+                kdbx.write_bytes(b"theirs")
+            again = ("not-" if case == "passwords differ" else "") + PASSWORD
+            session.type(again, b"Repeat the password for ")
         status, out, err = session.done()
     assert (status, out) == (1, "") and err == "steward secret create: " + {
         "passwords differ": "refused: the two passwords typed differ; nothing was made",
+        "never typed back": "refused: the new password was not typed back",
         "a group fails": "refused: keepassxc-cli could not write it (exit 1). The group: agents/bad",
         "a vault arrives": f"refused: a vault was put at {kdbx} meanwhile, and steward never replaces "
         "one; it kept nothing it made",
@@ -184,9 +193,7 @@ def test_create_leaves_no_vault_and_an_old_key_file_as_it_was_when_it_fails_afte
     }[case] + "\n"
     assert os.listdir(kdbx.parent) == ([kdbx.name] if arrives else [])
     assert not arrives or kdbx.read_bytes() == b"theirs"
-    assert os.lstat(key) == before and key.read_bytes() == b"key" and os.listdir(key.parent) == [key.name]
-    assert vault.exists() == (case != "passwords differ")
-    assert not vault.exists() or str(key) not in vault.read_text()
+    assert vault.exists() == (case not in ("passwords differ", "never typed back"))
 
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])

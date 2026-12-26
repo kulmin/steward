@@ -14,7 +14,6 @@ from secretfixtures import (
     ALONE,
     KEYED,
     PASSWORD,
-    PIPEFUL,
     READ,
     SEED,
     SHAPED,
@@ -201,13 +200,12 @@ def test_a_running_agent_opens_the_vault_through_each_change_of_its_kind_a_sync_
     vault, project, tmp_path, key
 ):
     # The owner unlocked an old vault, which needs its key file. Another machine takes the key file off it, an
-    # older version comes back by sync, and it changes again, now while `set` is between its export and its
-    # merge: each command goes on with no new unlock, whether the key file stays here or goes with the change.
-    # The agent finds the kind once per change and keeps to it, so an old vault costs no second try each time.
+    # older version comes back by sync: each command goes on with no new unlock, whether the key file stays
+    # here or goes with the change. The agent finds the kind once per change and keeps to it, so an old vault
+    # costs no second try each time.
     configure(project, "keepassxc")
     kdbx, path = project / "vault" / "agents.kdbx", keyfile(project)
     kdbx.write_bytes(KEYED)
-    (tmp_path / "export.xml").write_text(PIPEFUL)
     show = ["show", "-s", "-a", "password", "agents/app/api"]
 
     def used():
@@ -234,10 +232,6 @@ def test_a_running_agent_opens_the_vault_through_each_change_of_its_kind_a_sync_
         used()
         keyfile(project)
         kdbx.write_bytes(KEYED)
-        used()
-        (tmp_path / "importing").write_text(f"printf alone > {kdbx}\n")  # the export was the old vault's
-        used()
-        (tmp_path / "importing").write_text(f"printf keyed > {kdbx}\n")
         used()
 
 

@@ -17,11 +17,11 @@ from secretfixtures import (
     PASSWORD,
     PIPEFUL,
     SEED,
+    UUID,
     VALUE,
     configure,
     ended,
     given,
-    keyfile,
     logged,
     secret_events,
 )
@@ -40,23 +40,21 @@ LATE = datetime.datetime(2999, 1, 1, tzinfo=datetime.UTC)
 @pytest.mark.parametrize(
     "request_, lives, calls",
     [
-        ({"write": "agents/app/new", "value": VALUE}, 1, ["edit"]),
+        ({"write": "agents/app/new", "value": VALUE}, 1, ["export"]),
         ({"write": "agents/app/api", "totp": SEED}, 1, ["export"]),
-        ({"write": "agents/app/api", "totp": SEED}, 2, ["export", "attachment-export"]),
-        ({"write": "agents/app/api", "totp": SEED}, 3, ["export", "attachment-export", "import"]),
+        ({"write": "agents/app/api", "totp": SEED}, 2, ["export", "show"]),
+        ({"write": "agents/app/api", "totp": SEED}, 3, ["export", "show", "attachment-export"]),
+        ({"write": "agents/app/api", "totp": SEED}, 4, ["export", "show", "attachment-export", "import"]),
     ],
-    ids=["password, after edit", "TOTP secret, after the export", "its attachment", "its import"],
+    ids=["password, after the export", "TOTP secret, after it", "the look", "its attachment", "its import"],
 )
 def test_a_write_starts_no_call_once_the_session_ended_during_the_last(
-    vault, project, tmp_path, request_, lives, calls
+    vault, project, request_, lives, calls
 ):
-    # `edit` refuses a missing entry; the session ended while it ran, so `add` never starts. A TOTP secret's
-    # write, likewise, starts no later call once the session ended during the one before, its merge included;
-    # with no import, the export, more than a pipe holds, has no reader, and the write still ends. Nor does a
-    # refused `edit` start again with the key file that is here.
+    # The session ended while the export ran, so `add` never starts. A TOTP secret's write, likewise, starts
+    # no later call once the session ended during the one before, its merge included; with no import, the
+    # export, more than a pipe holds, has no reader, and the write still ends.
     configure(project, "keepassxc")
-    keyfile(project)
-    (tmp_path / "export.xml").write_text(PIPEFUL)
     lived = iter([True] * lives)  # live before the first call (and the import), ended after
     by = time.monotonic() + secretsocket.WAIT
     held = KeePassXC(config.load(project))
@@ -81,7 +79,6 @@ def test_a_totp_write_whose_import_reads_nothing_refuses_and_ends(
     # removes the imported vault's folder. The agent answers one request at a time, so a write that hung
     # there would leave every lane unanswered.
     configure(project, "keepassxc")
-    (tmp_path / "export.xml").write_text(PIPEFUL)
     (tmp_path / "importing").write_text(importing)
     held = KeePassXC(config.load(project))
     held.password = PASSWORD.encode() + b"\n"
@@ -91,6 +88,7 @@ def test_a_totp_write_whose_import_reads_nothing_refuses_and_ends(
     assert str(error) == f"refused: keepassxc-cli {refused}. The entry: agents/app/api"
     assert [line.split()[1] for line in vault.read_text().splitlines()] == [
         "export",
+        "show",
         "attachment-export",
         "import",
     ]
@@ -139,13 +137,22 @@ def test_set_stores_a_totp_secret_as_keepassxc_keeps_it(vault, project, tmp_path
     at = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC).timestamp()
     assert stamp == stamped if stamped else before <= at <= after
     calls = vault.read_text().splitlines()
-    imported = calls[3].split()[-1]
-    assert re.fullmatch(f"keepassxc-cli import -q -p /dev/fd/[0-9]+ {imported}", calls[3])
+    imported = calls[4].split()[-1]
+    assert re.fullmatch(f"keepassxc-cli import -q -p /dev/fd/[0-9]+ {imported}", calls[4])
     assert Path(imported).parent.parent == project / "local" / "secret" and not Path(imported).exists()
     export = keepassxc(project, "export", "-f", "xml", "")
+    keys = [part for key in ("Uuid", "TOTP Seed", "TimeOtp-Secret-Base32") for part in ("-a", key)]
+    shown = keepassxc(project, "show", "-s", *keys, "agents/app/api")
     attached = keepassxc(project, "attachment-export", "--", "agents/app/api -key.der /dev/stdout")
-    rest = keepassxc(project, "ls", "") + export + attached + keepassxc(project, "merge", imported) + export
-    assert "".join(f"{call}\n" for call in calls[:3] + calls[4:]) == rest
+    rest = (
+        keepassxc(project, "ls", "")
+        + export
+        + shown
+        + attached
+        + keepassxc(project, "merge", imported)
+        + export
+    )
+    assert "".join(f"{call}\n" for call in calls[:4] + calls[5:]) == rest
     refused = "steward secret set: refused: "
     assert [(each.returncode, each.stdout, each.stderr) for each in refusals] == [
         (
@@ -191,7 +198,7 @@ def test_set_stores_a_url_that_secret_run_reads_back_by_its_field(vault, project
     assert sorted(key for key, _ in strings) == ["Notes", "Title", "URL", "otp"] and stored.attrib == {}
     assert (tmp_path / "got").read_text() == url
     calls = vault.read_text().splitlines()
-    assert calls[3].startswith("keepassxc-cli import ") and url not in vault.read_text()
+    assert calls[4].startswith("keepassxc-cli import ") and url not in vault.read_text()
     assert f"{calls[-1]}\n" == keepassxc(project, "show", "-s", "-a", "URL", "agents/app/api")
     written = [event["data"] for event in secret_events(project) if event["kind"] == "secret.write"]
     assert written == [{"entry": "agents/app/api", "field": "url"}]
@@ -209,7 +216,7 @@ def test_set_gives_the_merge_the_entry_alone_with_its_attachments_and_no_history
     pem = "<String><Key>pem</Key><Value>a\r\nb</Value></String>"
     own = PIPEFUL.replace("<Times>", f"{pem}<History>{version}</History><Times>")
     other = f"<Entry><History>{version * 2}</History></Entry>"
-    (tmp_path / "export.xml").write_bytes(own.replace("<Entry><String>", f"{other}<Entry><String>").encode())
+    (tmp_path / "export.xml").write_bytes(own.replace("<Entry><UUID>", f"{other}<Entry><UUID>").encode())
     with unlocked(project, tmp_path):
         done = steward("secret", "set", "agents/app/api", "--field", "totp", cwd=project, stdin=SEED)
     assert (done.returncode, done.stderr) == (0, "")
@@ -222,23 +229,108 @@ def test_set_gives_the_merge_the_entry_alone_with_its_attachments_and_no_history
 
 
 @pytest.mark.parametrize(
-    "most, second, why",
+    "before, title, first",
     [
-        (10, "2026-10-01T10:00:00Z", "two versions of the entry were saved in the same second"),
-        (-1, "2026-10-01T09:00:00Z", "the vault keeps under 2 history items an entry, or any number"),
-        (1, "2026-10-01T09:00:00Z", "the vault keeps under 2 history items an entry, or any number"),
+        ("app", "app/api", "{}"),
+        ("agents", "agents/app/api", "{}"),
+        ("agents", "api", "<Group><Name>agents/app</Name>{}</Group>"),
     ],
-    ids=["two versions of one second", "a history without a limit", "a history of one"],
+    ids=["a title app/api", "a title agents/app/api", "a group agents/app"],
 )
-def test_set_refuses_an_entry_whose_history_a_merge_would_cut(vault, project, tmp_path, most, second, why):
+def test_set_changes_the_entry_that_keepassxc_cli_finds_at_the_path(
+    vault, project, tmp_path, before, title, first
+):
+    # keepassxc-cli takes a path as one string, first match winning, so where a name holds a `/` it reads
+    # attachments of another entry than the groups name. `set` changes the entry the tool finds, so no
+    # attachment of one gets into another (#885).
+    configure(project, "keepassxc")
+    uuid = base64.b64encode(b"f" * 16).decode()
+    other = f"<Entry><UUID>{uuid}</UUID><String><Key>Title</Key><Value>{title}</Value></String><Times>"
+    other += "<LastModificationTime>2026-10-01T10:00:00Z</LastModificationTime></Times></Entry>"
+    group = f"<Group><Name>{before}</Name>"
+    (tmp_path / "export.xml").write_text(PIPEFUL.replace(group, first.format(other) + group))
+    (tmp_path / "shown").write_text("{66666666-6666-6666-6666-666666666666}\n")
+    with unlocked(project, tmp_path):
+        done = steward("secret", "set", "agents/app/api", "--field", "totp", cwd=project, stdin=SEED)
+    assert (done.returncode, done.stderr) == (0, "")
+    [changed] = ET.parse(tmp_path / "imported.xml").iter("Entry")
+    assert changed.findtext("String[Key='Title']/Value") == title
+
+
+def test_set_never_merges_into_a_vault_that_changed_since_its_export(vault, project, tmp_path):
+    # A sync, or a save in the app, while the agent reads the attachments: the merge would turn a newer
+    # password back to the exported one, so `set` refuses and the vault stays as it was saved (#885).
+    configure(project, "keepassxc")
+    kdbx = project / "vault" / "agents.kdbx"
+    (tmp_path / "importing").write_text(f"printf saved >> {kdbx}\n")
+    with unlocked(project, tmp_path):
+        done = steward("secret", "set", "agents/app/api", "--field", "totp", cwd=project, stdin=SEED)
+    assert (done.returncode, done.stderr) == (
+        1,
+        "steward secret set: refused: the vault changed while steward read it, so nothing was written; run "
+        "it again. The entry: agents/app/api\n",
+    )
+    assert vault.read_text().splitlines()[-1].split()[1] == "import"
+
+
+@pytest.mark.parametrize("field, file", [("value", "written"), ("totp", "imported.xml")])
+def test_no_write_is_in_a_second_the_entry_was_saved_in(vault, project, tmp_path, field, file):
+    # Two versions of one second would make a later `set` of a TOTP secret or a URL refuse. So each write
+    # waits until each version's second has passed, one of a clock ahead included, but not for a time no call
+    # of this request lasts to, as a skewed clock writes (#885).
+    configure(project, "keepassxc")
+    ahead = int(time.time()) + 1
+    late = "<Entry><Times><LastModificationTime>2999-01-01T00:00:00Z</LastModificationTime></Times></Entry>"
+    saved = datetime.datetime.fromtimestamp(ahead, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    export = PIPEFUL.replace("<Times>", f"<History>{late}</History><Times>").replace(
+        "2026-10-01T10:00:00Z", saved
+    )
+    (tmp_path / "export.xml").write_text(export)
+    held = KeePassXC(config.load(project))
+    held.password = PASSWORD.encode() + b"\n"
+    request_ = {"write": "agents/app/api", field: SEED, "lane": None}
+    assert ended(lambda: held.answer(request_, lambda: True, time.monotonic() + secretsocket.WAIT)) == {}
+    assert (tmp_path / file).stat().st_mtime >= ahead + 1
+
+
+@pytest.mark.parametrize(
+    "most, second, shown, why",
+    [
+        (10, "2026-10-01T10:00:00Z", UUID, "two versions of the entry were saved in one second"),
+        (-1, "2026-10-01T09:00:00Z", UUID, "the vault keeps any number of history items an entry"),
+        (1, "2026-10-01T09:00:00Z", UUID, "the vault keeps 1 history item an entry"),
+        (0, "2026-10-01T10:00:00Z", UUID, None),
+        (
+            10,
+            "2026-10-01T09:00:00Z",
+            f"{UUID}\na\x1bb",
+            "a value of the entry, or a title in the vault, holds",
+        ),
+        (
+            10,
+            "2026-10-01T09:00:00Z",
+            UUID.replace("3", "4"),
+            "a value of the entry, or a title in the vault, holds",
+        ),
+    ],
+    ids=["one second", "no limit", "a limit of 1", "a limit of 0", "a control character", "another entry"],
+)
+def test_set_refuses_what_it_would_lose_and_the_app_keeps(vault, project, tmp_path, most, second, shown, why):
     # keepassxc-cli's merge keeps one version a second, and drops the whole history where the vault's limit
-    # is under 2 or none (-1). So `set` refuses before it writes, saying why and the app's step (#885).
+    # is 1 or none (-1); at 0 the app keeps no history either, so nothing refuses. Its export drops a control
+    # character of a protected value, or of a title, by which it would then show another entry than the tool
+    # finds. `set` refuses before it writes, saying why and the app's step (#885).
     configure(project, "keepassxc")
     version = f"<Entry><Times><LastModificationTime>{second}</LastModificationTime></Times></Entry>"
     export = PIPEFUL.replace("<Times>", f"<History>{version}</History><Times>")
     (tmp_path / "export.xml").write_text(export.replace(">10<", f">{most}<"))
+    (tmp_path / "shown").write_text(f"{shown}\n")
     with unlocked(project, tmp_path):
         done = steward("secret", "set", "agents/app/api", "--field", "totp", cwd=project, stdin=SEED)
+    calls = [line.split()[1] for line in vault.read_text().splitlines()]
+    if why is None:
+        assert (done.returncode, done.stderr, calls[-1]) == (0, "", "merge")
+        return
     assert (done.returncode, done.stdout) == (1, "")
     assert done.stderr.startswith(f"steward secret set: refused: {why}") and "KeePassXC app" in done.stderr
-    assert [line.split()[1] for line in vault.read_text().splitlines()] == ["ls", "export"]
+    assert not {"import", "merge"} & set(calls)

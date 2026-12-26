@@ -232,22 +232,23 @@ def test_a_value_given_as_an_argument_is_refused_and_never_repeated(vault, proje
 
 
 @pytest.mark.parametrize(
-    "entry, call",
-    [("agents/app/api", "edit"), ("agents/app/new", "add")],
+    "entry, calls",
+    [("agents/app/api", ["edit"]), ("agents/app/new", ["edit", "ls", "add"])],
     ids=["edit", "add"],
 )
-def test_set_writes_a_piped_value_through_the_agent_alone(vault, project, tmp_path, entry, call):
+def test_set_writes_a_piped_value_through_the_agent_alone(vault, project, tmp_path, entry, calls):
     # The owner pipes the value. The agent logs the write by name, then hands the value to keepassxc-cli on
     # its stdin, after the vault's password: `edit -p` replaces the entry's password, keeping the old one in
-    # its history; an entry the vault's export lacks `add -p` makes. Neither the value nor the password
-    # reaches argv, steward's output or the log.
+    # its history; an entry it cannot edit, as there is none, `add -p` makes, once `ls` shows that the vault
+    # opens. Neither the value nor the password reaches argv, steward's output or the log.
     configure(project, "keepassxc")
     with unlocked(project, tmp_path):
         done = steward("secret", "set", entry, cwd=project, stdin=f"{SHAPED}\n")
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
     assert (tmp_path / "written").read_text() == SHAPED
-    looks = keepassxc(project, "ls", "") + keepassxc(project, "export", "-f", "xml", "")
-    assert vault.read_text() == looks + keepassxc(project, call, "-p", entry)
+    ls = keepassxc(project, "ls", "")
+    tried = [ls if call == "ls" else keepassxc(project, call, "-p", entry) for call in calls]
+    assert vault.read_text() == ls + "".join(tried)
     [written] = secret_events(project)
     data = {"entry": entry, "field": "password"}
     assert (written["kind"], written["data"], written["actor"]) == ("secret.write", data, "root")

@@ -72,11 +72,10 @@ EXPORT = (
 
 # Its export as `keepassxc-cli export -f xml` prints it: agents/app/api alone, with a Notes field more than a
 # pipe holds (64 KiB), so an import that reads none of it leaves the pipe's writer blocked, and an attachment,
-# whose content (ATTACHED) the export of a KDBX 4 vault lacks; and that entry's UUID as `show` prints it
-UUID = "{30313233-3435-3637-3839-616263646566}"
+# whose content (ATTACHED) the export of a KDBX 4 vault lacks
 PIPEFUL = (
     "<KeePassFile><Meta><HistoryMaxItems>10</HistoryMaxItems></Meta><Root><Group><Name>Root</Name><Group>"
-    "<Name>agents</Name><Group><Name>app</Name><Entry><UUID>MDEyMzQ1Njc4OWFiY2RlZg==</UUID><String><Key>Title</Key><Value>api</Value></String>"
+    "<Name>agents</Name><Group><Name>app</Name><Entry><String><Key>Title</Key><Value>api</Value></String>"
     f"<String><Key>Notes</Key><Value>{'n' * 200000}</Value></String>"
     '<Binary><Key>-key.der</Key><Value Ref="0"/></Binary>'
     "<Times><LastModificationTime>2026-10-01T10:00:00Z</LastModificationTime></Times>"
@@ -93,8 +92,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin, with `-k` for a
     vault that is KEYED and without it for any other, and knowing
     `agents/app/api`, `agents/other/key`, `agents/app/held` (once a row writes the FIFO `held`) and the
-    export, each entry's value VALUE or the one a row gives (`given`), its UUID and more the file `shown`,
-    and any attachment, ATTACHED; both
+    export, each entry's value VALUE or the one a row gives (`given`), and any attachment, ATTACHED; both
     know `agents/app/db/main`, whose value is OTHER; it edits `agents/app/api` and adds
     `agents/app/new`, keeping the line after the password in `written`; it exports `export.<format>`; on
     `import`, with the password repeated on the next line, it runs a row's `importing` script first, then
@@ -126,7 +124,6 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     )
     (tmp_path / "export.csv").write_text(EXPORT)
     (tmp_path / "export.xml").write_text(PIPEFUL)
-    (tmp_path / "shown").write_text(f"{UUID}\n")
     (tmp_path / "attached").write_bytes(ATTACHED)
     kdbx = project / "vault" / "agents.kdbx"
     kdbx.parent.mkdir(exist_ok=True)
@@ -138,7 +135,6 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         'key=; if [ "$3" = -k ]; then key="$4"; command="$1"; shift 4; set -- "$command" -q "$@"; fi\n'
         'for last; do case "$last" in */agents.kdbx) opened="$last";; esac; done\n'
         'if grep -qs keyed "$opened"; then [ -n "$key" ] || exit 1; else [ -z "$key" ] || exit 1; fi\n'
-        f'case "$*" in "show -q -s -a Uuid "*) cat "{tmp_path / "shown"}"; exit;; esac\n'
         'case "$1 $last" in\n'
         f'"show agents/app/api"|"show agents/other/key") cat "{value}"; echo;;\n'
         f'"show agents/app/held") cat "{tmp_path / "held"}" > /dev/null; cat "{value}"; echo;;\n'

@@ -3717,20 +3717,21 @@ are installed on this host. The Secret Service provider stays `gnome-keyring-dae
   - **What the end says** of each vault comes from one record, noted as its turn goes (`secretkeyfiles.Turn`).
     Before the exchange stands: `stays as it was`, the first cause, with its own step, and that any new password
     shown for it is not in use. From then on: `done`, or `changed` where something failed after it, as an OS
-    keyring that is locked, does not answer or does not keep the new password; which password alone opens it,
-    its new one or the one it had, as an earlier run that was cut may have shown one never used; where the
-    original is, if this run made it; and after `changed` the one step, to type this command there again, which
-    does all that is left. A stop waits for the exchange's own step. A failure leaves the other vaults to go
-    on and exits 1; a Ctrl-C stops the command, says the same of every vault and exits 130, and any after it
-    is ignored, as is one while the end is said. An agent just forked takes no stop until it has left the
-    terminal.
+    keyring that is locked, does not answer or does not keep the new password; for a change of this run
+    alone, which password opens it, its new one or the one it had, and where the original is; and after
+    `changed` the one step, to type this command there again, which does all that is left. Of a vault that an
+    earlier run changed, whose end the owner may not have seen, or that no password opened, it says to keep any
+    new password an earlier run gave it. A stop waits for the exchange's own step. A failure leaves the other
+    vaults to go on and exits 1; a Ctrl-C stops the command, says the same of every vault and exits 130, and any
+    after it is ignored, as is one while the end is said. An agent just forked takes no stop until it has left
+    the terminal.
   - **The same command again,** here after whatever cut a run, a dropped connection or a SIGKILL included, or
     on another machine once the vault has synced, does what is left. A vault its password alone opens is
     changed already, so nothing is written to it and it needs no lease. The OS keyring is given the password
     where the one it keeps does not open the vault, asked for once. An agent that ran is started anew, as it
     may hold the old password, and one is started where the keyring starts none: that one ends with its
     terminal, and `steward secret remember` keeps the password. So the end tells the owner to type the command
-    on each machine, and, of a vault that no password opened, to keep any new password an earlier run gave it.
+    on each machine.
   - **The lease (§6.2).** A vault is changed only on the machine that holds its project's lease, as two that
     changed one would make two versions, of which Syncthing sets one aside. Origin is read before a new
     password is asked for and again right before the exchange, while steward holds the vault's lock. A handoff

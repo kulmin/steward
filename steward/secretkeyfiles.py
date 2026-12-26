@@ -75,17 +75,18 @@ class Turn:
         if not self.changed:
             unused = "; any new password shown for it is not in use" if self.offered else ""
             if self.keyed is None:
-                unused = "; keep any new password an earlier run gave it"
+                unused = KEEP
             return Marked(("stays as it was: ", *(self.cause or STOPPED))).then(unused)
         which = "the password it had" if self.original else "its password"
         said = f"{'changed' if self.cause else 'done'}{'' if self.original else ' already'}: "
         said += f"{'its new password' if self.offered else which} alone opens it"
-        said += f"; the original is at {self.original}" if self.original else ""
+        said += f"; the original is at {self.original}" if self.original else KEEP
         said += "; type this command here again" if self.cause else ""
         return Marked((said,)).marked("What went wrong", *self.cause)
 
 
 STOPPED = ("the command was stopped",)
+KEEP = "; keep any new password an earlier run gave it"  # whose end the owner may not have seen
 
 
 def drop(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

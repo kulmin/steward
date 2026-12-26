@@ -67,7 +67,7 @@ def test_each_vault_is_changed_or_left_as_it_was_and_a_rerun_does_what_is_left(o
         session.type(PASSWORD, f"Password for {other}".encode())
         status, out, err = session.done()
         assert len(secretfixtures.agents(tmp_path)) == 1  # as no keyring starts one
-    assert (status, err) == (0, "") and f"  {other}: done already: its password alone opens it\n" in out
+    assert (status, err) == (0, "") and f"  {other}: done already: its password alone opens it{KEEP}\n" in out
     assert not held(old)["keyed"] and originals(old) == [first] and len(originals(other)) == 1
     assert all((kdbx.parents[1] / "local" / "keys" / "agents.keyx").exists() for kdbx in (old, other))
     nowhere(tmp_path, out)
@@ -263,7 +263,7 @@ def test_the_command_again_gives_the_keyring_a_new_password_it_did_not_keep(old,
         session.type(new, b"The password the OS keyring keeps does not open it. Password for ")
         if other:
             session.type("", f"Password for {other}".encode())
-        assert f"  {old}: done already: its password alone opens it\n" in session.done()[1]
+        assert f"  {old}: done already: its password alone opens it{KEEP}\n" in session.done()[1]
     assert (tmp_path / "keyring" / "stored").read_text() == as_kept(new)
 
 
@@ -359,7 +359,7 @@ def test_a_vault_is_changed_only_where_its_projects_lease_is_held(lab, old, proj
     why = {
         "here": "done: the password it had alone opens it",
         "keyless": "stays as it was: the password typed does not open it: it is wrong, or the vault here is ",
-        "synced": "done already: its password alone opens it\n",
+        "synced": f"done already: its password alone opens it{KEEP}\n",
         "never taken": "stays as it was: LEASE: no machine holds it",
         "unread": "stays as it was: ",
     }.get(case, f"stays as it was: LEASE: held by {OTHER} since ")
@@ -381,7 +381,7 @@ def test_an_old_agent_is_replaced_though_the_keyring_has_the_new_password(old, p
         with dropping(project, tmp_path, prompt=False, **system) as session:
             status, out, err = session.done()
             [pid] = secretfixtures.agents(tmp_path)
-    assert (status, err) == (0, "") and f"  {old}: done already: its password alone opens it\n" in out
+    assert (status, err) == (0, "") and f"  {old}: done already: its password alone opens it{KEEP}\n" in out
     assert pid != before[0]
 
 
@@ -434,7 +434,7 @@ def test_a_rerun_does_what_a_cut_after_the_change_left(old, project, tmp_path, c
             session.type(new, asked + b"Password for ")
         status, out, err = session.done()
         assert len(secretfixtures.agents(tmp_path)) == (case == "no keyring")
-    assert (status, err) == (0, "") and f"  {old}: done already: its password alone opens it\n" in out
+    assert (status, err) == (0, "") and f"  {old}: done already: its password alone opens it{KEEP}\n" in out
     assert case == "no keyring" or (tmp_path / "keyring" / "stored").read_text() == as_kept(new)
 
 

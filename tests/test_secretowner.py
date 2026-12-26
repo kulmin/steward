@@ -10,8 +10,8 @@ import pytest
 import secretfixtures
 from helpers import CHECKOUT, TIMEOUT, steward
 from secretagentfixtures import LOOKS, keepassxc, nowhere, on_path, os_keyring, terminal, unlocked
-from secretfixtures import PASSWORD, SEEN, SHAPED, configure, logged, owned, secret_events
-from wording import LOCKED
+from secretfixtures import KEYED, PASSWORD, SEEN, SHAPED, configure, keyfile, logged, owned, secret_events
+from wording import LOCKED, keyless
 
 from steward import cli, safefiles, secretsocket
 
@@ -71,9 +71,6 @@ def test_unlock_that_leads_its_own_session_refuses_before_the_prompt(vault, proj
         "vault: empty",
         "vault: KeePass 1",
         "vault: the signature's first 4 bytes alone",
-        "key file: absent",
-        "key file: unreadable",
-        "key file: empty",
     ],
 )
 def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, project, tmp_path, check):
@@ -82,17 +79,15 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
     # (`test_each_step_..._shows[unlock-...]`) and its lock (`test_one_agent_holds_...`), the working
     # directory it opens to come back to and the chdir into the folder, each refusing as its step of DESIGN
     # §6.5's table; then anything but a socket at the socket's name, a link by `lstat` and never through it;
-    # and the vault and its key file, each by its cause, where only keepassxc-cli's exit 1 after the prompt
-    # showed them, whatever the password: absent, unopenable or no regular file (a FIFO, opened without
-    # blocking), a vault without KDBX's 8-byte signature (an empty one, a KeePass 1 database's, which differs
-    # in its fifth byte, and a file of the first 4 alone) and an empty key file. No prompt shows
+    # and the vault by its cause, where only keepassxc-cli's exit 1 after the prompt showed it, whatever the
+    # password: absent, unopenable or no regular file (a FIFO, opened without blocking), or without KDBX's
+    # 8-byte signature (an empty one, a KeePass 1 database's, which differs in its fifth byte, and a file of
+    # the first 4 alone). No prompt shows
     # (OWNER's raises) and no keepassxc-cli runs. A chdir a sandbox's rule refuses is faked (EPERM); the rest
     # is real.
     configure(project, "keepassxc")
     folder, cwd = project / "local" / "secret", project / "dark"
-    kdbx, key = project / "vault" / "agents.kdbx", project / "local" / "keys" / "agents.keyx"
-    sock = folder / secretsocket.SOCKET
-    keys = "copy this machine's key file there, mode 600"
+    kdbx, sock = project / "vault" / "agents.kdbx", folder / secretsocket.SOCKET
     headers = {
         "vault: empty": b"",
         "vault: KeePass 1": bytes.fromhex("03d9a29a65fb4bb5"),
@@ -116,10 +111,6 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
         **dict.fromkeys(
             headers, f"refused: the vault at {kdbx} is not a KeePass database; put the vault there"
         ),
-        "key file: absent": f"refused: there is no key file at {key}; {keys}, then unlock again",
-        "key file: unreadable": f"refused: steward cannot open the key file at {key}. The system said: "
-        f"[Errno 13] Permission denied: '{key}'",
-        "key file: empty": f"refused: the key file at {key} is empty; {keys}",
     }
     settings = {"unreached": str(folder)} if check == "chdir: EPERM" else {}
     if check == "cwd: unreadable":
@@ -131,26 +122,46 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
     elif check == "socket: a link":  # dangling, which a stat through it takes for no socket at all
         folder.mkdir()
         sock.symlink_to("elsewhere")
-    elif check.endswith("absent"):
-        (kdbx if check.startswith("vault") else key).unlink()
+    elif check == "vault: absent":
+        kdbx.unlink()
     elif check == "vault: a FIFO":
         kdbx.unlink()
         os.mkfifo(kdbx)
-    elif check == "key file: unreadable":
-        key.chmod(0)
     elif check in headers:
         kdbx.write_bytes(headers[check])
-    else:  # an empty key file
-        key.write_bytes(b"")
     try:
         with terminal(project, tmp_path, "secret", "unlock", prompt=False, **settings) as session:
             assert session.done() == (1, "", f"steward secret unlock: {refusals[check]}\n")
     finally:
         if cwd.exists():
             cwd.chmod(0o700)
-        if check == "key file: unreadable":
-            key.chmod(0o600)
     assert not vault.exists()
+
+
+@pytest.mark.parametrize("key", ["here", "absent", "empty", "unreadable", "a FIFO"])
+def test_a_vault_that_does_not_open_names_its_key_file_only_where_none_is_here(vault, project, tmp_path, key):
+    # keepassxc-cli exits 1 for a wrong password and for a key file it was not given alike. With a key file
+    # here, a wrong password takes one try of each kind and no more; with none it could use, the password may
+    # as well be right and the vault an old one, so the refusal names each cause and that step, after one try.
+    configure(project, "keepassxc")
+    (project / "vault" / "agents.kdbx").write_bytes(KEYED)
+    path = keyfile(project, b"" if key == "empty" else b"key")
+    if key in ("absent", "a FIFO"):
+        path.unlink()
+    if key == "a FIFO":  # which keepassxc-cli would wait on until its deadline
+        os.mkfifo(path)
+    if key == "unreadable":
+        path.chmod(0)
+    with terminal(
+        project, tmp_path, "secret", "unlock", system=str(os_keyring(project, tmp_path))
+    ) as session:
+        session.type("not-" + PASSWORD if key == "here" else PASSWORD)
+        said = session.done()
+    either = "" if key == "here" else keyless(project)
+    refused = f"refused: keepassxc-cli could not read it (exit 1){either}. The vault: "
+    assert said == (1, "", f"steward secret unlock: {refused}{project / 'vault' / 'agents.kdbx'}\n")
+    keyed = keepassxc(project, "ls", "", keyed=True) if key == "here" else ""
+    assert vault.read_text() == keepassxc(project, "ls", "") + keyed
 
 
 @pytest.mark.parametrize("case", ["agent markers", "no terminal", "unreachable", "wrong password"])
@@ -173,7 +184,8 @@ def test_remember_keeps_only_a_password_that_opens_the_vault(vault, project, tmp
         "agent markers": owned("steward secret remember", SEEN, "CLAUDECODE"),
         "no terminal": owned("steward secret remember", "stdin is no terminal"),
         "unreachable": f"refused: {LOOKS} could not look for it (exit 1). The vault: {vault_path}",
-        "wrong password": f"refused: keepassxc-cli could not read it (exit 1). The vault: {vault_path}",
+        "wrong password": f"refused: keepassxc-cli could not read it (exit 1){keyless(project)}. The vault: "
+        f"{vault_path}",
     }[case] + "\n"
     assert not (tmp_path / "keyring" / "stored").exists()
 
@@ -220,20 +232,23 @@ def test_a_value_given_as_an_argument_is_refused_and_never_repeated(vault, proje
 
 
 @pytest.mark.parametrize(
-    "entry, calls", [("agents/app/api", ["edit"]), ("agents/app/new", ["edit", "add"])], ids=["edit", "add"]
+    "entry, calls",
+    [("agents/app/api", ["edit"]), ("agents/app/new", ["edit", "ls", "add"])],
+    ids=["edit", "add"],
 )
 def test_set_writes_a_piped_value_through_the_agent_alone(vault, project, tmp_path, entry, calls):
     # The owner pipes the value. The agent logs the write by name, then hands the value to keepassxc-cli on
     # its stdin, after the vault's password: `edit -p` replaces the entry's password, keeping the old one in
-    # its history; an entry it cannot edit, as there is none, `add -p` makes. Neither the value nor the
-    # password reaches argv, steward's output or the log.
+    # its history; an entry it cannot edit, as there is none, `add -p` makes, once `ls` shows that the vault
+    # opens. Neither the value nor the password reaches argv, steward's output or the log.
     configure(project, "keepassxc")
     with unlocked(project, tmp_path):
         done = steward("secret", "set", entry, cwd=project, stdin=f"{SHAPED}\n")
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
     assert (tmp_path / "written").read_text() == SHAPED
-    tried = "".join(keepassxc(project, call, "-p", entry) for call in calls)
-    assert vault.read_text() == keepassxc(project, "ls", "") + tried
+    ls = keepassxc(project, "ls", "")
+    tried = [ls if call == "ls" else keepassxc(project, call, "-p", entry) for call in calls]
+    assert vault.read_text() == ls + "".join(tried)
     [written] = secret_events(project)
     data = {"entry": entry, "field": "password"}
     assert (written["kind"], written["data"], written["actor"]) == ("secret.write", data, "root")

@@ -92,9 +92,9 @@ cd ~/Projects/kulmin/steward
 steward secret create
 ```
 
-It asks twice for the vault's new password (its own, never one used elsewhere), then makes
-`vault/agents.kdbx`, its key file `local/keys/agents.keyx` (mode 600, never synced) and a group for each level
-of the prefix. It refuses where a vault or a key file is already there, and replaces neither. Then, with
+It asks twice for the vault's new password (its own, never one used elsewhere), which alone opens the vault
+on every machine, then makes `vault/agents.kdbx` and a group for each level of the prefix. It refuses where a
+vault is already there, and never replaces one. Then, with
 `secrets.backend = "keepassxc"` (the default), keep the password in the OS keyring with
 `steward secret remember`, or run `steward secret unlock` after each restart instead.
 
@@ -114,9 +114,9 @@ to be made, and resume goes on.
   inside `/Applications/Orca.app` with nothing to link or set. In an Orca terminal it finds it wherever the app
   is.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
-  `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, but its key file never does: copy
-  `~/Projects/kulmin/steward/local/keys/agents.keyx` from the Linux host by hand, after step 3, to the same
-  path under the Mac's home, mode 600.
+  `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, and needs its password and
+  nothing else. A vault made before #883 needs its key file until it is changed: where `unlock` says so, copy
+  `local/keys/agents.keyx` from the Linux host by hand to the same path, mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
 ## 2. Clear the Mac's `~/Projects`, then give it steward
@@ -207,8 +207,7 @@ stands when init runs, so `~/Projects` is settled first.
    `~/Projects/.stignore` anew from the projects now there and says `ok: … is Syncthing folder
    steward-projects`; and it clones each repo `project.toml` lists that has no clone here yet, as clones never
    sync. If it still refuses for want of a `project.toml`, wait for the sync and run it again.
-8. If the project has a vault, copy its key file now (step 1).
-9. If the project has a vault, keep its password in the Mac's login Keychain, so that after a restart or a
+8. If the project has a vault, keep its password in the Mac's login Keychain, so that after a restart or a
    logout the coordinator unlocks the vault with no prompt. A keyring entry is the machine's own and never
    syncs, so the Linux host's does not carry over. Run this once, in a terminal of your own outside any
    agent (Terminal.app or an Orca terminal), as `remember` refuses in an agent's:
@@ -265,7 +264,7 @@ Then `steward resume`, in order:
    release of the lease is in the log;
 3. takes the lease, by a compare-and-swap push;
 4. clones or fetches every repo, initialises its submodules and runs its `setup`;
-5. links Claude's memory, and, if the project has a vault, checks its key file and its agent, which it
+5. links Claude's memory, and, if the project has a vault, checks its agent, which it
    starts from the Keychain (it warns while neither `steward secret remember` nor `steward secret unlock` has
    run on this Mac);
 6. rebuilds the cache;
@@ -364,7 +363,7 @@ These have not yet been run on a Mac:
 - a lane;
 - Syncthing's case-conflict report for a name that differs only by case;
 - recall through Claude's memory link;
-- `steward secret unlock` with the copied key file;
+- `steward secret unlock`;
 - `steward secret remember` keeping the password in the login Keychain through `security`, and the agent
   starting from it with no prompt after a restart;
 - `steward alarm status` and `off`;

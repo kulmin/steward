@@ -216,10 +216,11 @@ def nowhere(tmp_path, *said):
     assert not [path for path in files if PASSWORD.encode() in path.read_bytes()]
 
 
-def keepassxc(project, *argv):
-    """What the fake keepassxc-cli logs for `argv`: the vault and the key file around it."""
-    kdbx, key = project / "vault" / "agents.kdbx", project / "local" / "keys" / "agents.keyx"
-    return f"keepassxc-cli {argv[0]} -q -k {key} {' '.join([*argv[1:-1], str(kdbx), argv[-1]]).strip()}\n"
+def keepassxc(project, *argv, keyed=False):
+    """What the fake keepassxc-cli logs for `argv`: the vault, and the key file where it is `keyed`."""
+    key = f"-k {project / 'local' / 'keys' / 'agents.keyx'} " if keyed else ""
+    rest = " ".join([*argv[1:-1], str(project / "vault" / "agents.kdbx"), argv[-1]]).strip()
+    return f"keepassxc-cli {argv[0]} -q {key}{rest}\n"
 
 
 OLDER = "refused: this steward is older than the vault's agent; run the installed one"

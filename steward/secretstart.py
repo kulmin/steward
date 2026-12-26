@@ -73,7 +73,7 @@ def preflight(
     (`secretsocket.agent_folder`); the open of the vault's lock for writing, as the start opens it, never
     waiting on the flock a live agent holds for its life; an AF_UNIX socket made, never bound; the working
     directory and the chdir into the folder (`secretsocket.within`); anything but a socket at the socket's
-    name (`secretagent.unplanted`); the vault and its key file (`secretagent.openable`, #423). So a caller in
+    name (`secretagent.unplanted`); the vault (`secretagent.openable`, #423). So a caller in
     a Codex lane's sandbox, which may not write the folder, refuses here by the open's cause under Landlock,
     which governs no chmod, or by the folder's on a read-only mount. The `keepassxc.KeePassXC`, folder, login
     and keyring the start (`remembered`) takes."""
@@ -209,7 +209,7 @@ def _agent(
         except secrettool.Exited as error:
             raise oskeyring.unremembered(
                 "the password the OS keyring holds does not open it, as when it was changed on another "
-                f"machine (keepassxc-cli exit {error.code})",
+                f"machine (keepassxc-cli exit {error.code}){vault.keyless()}",
                 "keeps the new one there with `steward secret remember` at that terminal, or removes the old "
                 "one with `steward secret forget`",
             ) from None

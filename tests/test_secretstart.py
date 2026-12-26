@@ -12,7 +12,8 @@ import pytest
 import secretfixtures
 from helpers import soon
 from secretagentfixtures import LOOKS, keepassxc, looked, nowhere, on_path, os_keyring, terminal
-from secretfixtures import DEAD, PASSWORD, READ, UNLOCKED, VALUE, agents, configure, secret_events
+from secretfixtures import DEAD, PASSWORD, READ, UNLOCKED, VALUE, agents, configure, keyfile, secret_events
+from wording import keyless
 
 from steward import (
     cli,
@@ -143,24 +144,29 @@ def test_with_no_agent_and_no_password_from_the_os_keyring_a_read_refuses_naming
     assert not vault.exists() and not agents(tmp_path) and not secret_events(project)
 
 
+@pytest.mark.parametrize("key", ["here", "absent"])
 def test_a_password_the_os_keyring_holds_that_no_longer_opens_the_vault_names_remember_and_forget(
-    vault, project, tmp_path, monkeypatch
+    vault, project, tmp_path, monkeypatch, key
 ):
     # The owner changed the vault's password on another machine and the vault synced: the agent the keyring
     # starts checks the old one, keepassxc-cli refuses it, and the command refuses naming the keyring's
-    # remedies; no agent stays.
+    # remedies; no agent stays. With no key file here, the vault may be an old one that needs it, as on a new
+    # machine whose keyring holds the right password: the refusal names that step too.
     configure(project, "keepassxc")
+    if key == "here":
+        keyfile(project)
     system = os_keyring(project, tmp_path, "stored", password="old-" + PASSWORD)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     argv = ["secret", "run", "--env", "T=agents/app/api", "--", "true"]
+    either = "" if key == "here" else keyless(project)
     with terminal(project, tmp_path, *argv, tty=False, prompt=False, system=str(system)) as session:
         assert session.done() == (
             1,
             "",
             "steward secret run: refused: the vault is locked, and the password the OS keyring holds does "
-            "not open it, as when it was changed on another machine (keepassxc-cli exit 1); the owner "
-            "unlocks it with `steward secret unlock` at their own terminal, or keeps the new one there with "
-            "`steward secret remember` at that terminal, or removes the old one with `steward secret "
+            f"not open it, as when it was changed on another machine (keepassxc-cli exit 1){either}; the "
+            "owner unlocks it with `steward secret unlock` at their own terminal, or keeps the new one there "
+            "with `steward secret remember` at that terminal, or removes the old one with `steward secret "
             "forget`\n",
         )
     assert not agents(tmp_path)

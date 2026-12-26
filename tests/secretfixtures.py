@@ -10,7 +10,6 @@ import re
 import select
 import signal
 import subprocess
-import sys
 import threading
 
 import pytest
@@ -23,7 +22,8 @@ from steward import doctor, eventread, process
 VALUE = "correct-horse-" + "battery-staple"
 OTHER = "staple-battery-" + "horse-correct"  # the value of the fake vault's second entry, agents/app/db/main
 PASSWORD = "tr0ub4dor-" + "and-three"  # the fake vault's, which the fake keepassxc-cli knows by its hex alone
-MODE = "stat -f %Lp" if sys.platform == "darwin" else "stat -c %a"  # prints a file's mode in octal
+ALONE = bytes.fromhex("03d9a29a67fb4bb5 01000400")  # KDBX 4.1's header: a vault its password alone opens
+KEYED = ALONE + b"keyed"  # an old vault, which the fake keepassxc-cli opens with its key file alone
 UNLOCKED = (
     "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
     "end of this terminal's session\n"
@@ -76,21 +76,21 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     """A project whose agents may read `agents/app/` through Secret Service; fakes of `secret-tool` and
     `keepassxc-cli` in `trusted/`, where project.toml names them, that log their argv: the first knowing
     `/app/api` (the entry `agents/app/api`, as Secret Service serves the `agents` group), the second, which
-    keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin and knowing
+    keeps its environment in `keepassxc-env`, reading only with PASSWORD on its stdin, with `-k` for a
+    vault that is KEYED and without it for any other, and knowing
     `agents/app/api`, `agents/other/key`, `agents/app/held` (once a row writes the FIFO `held`) and the
     export, each entry's value VALUE or the one a row gives (`given`); both know `agents/app/db/main`,
     whose value is OTHER; it edits `agents/app/api` and adds
     `agents/app/new`, keeping the line after the password in `written`; it exports `export.<format>`; on
     `import`, with the password repeated on the next line, it runs a row's `importing` script first, then
     keeps the XML it reads, from a pipe alone, in `imported.xml` and makes the vault it names, which `merge`
-    must find; on `db-create`, with the password
-    repeated on the next line, as keepassxc-cli 2.8 does, it refuses a vault already there and keeps a key
-    file already there, else makes one, keeping its mode at its making in `made-mode` and then leaving it
-    400, then makes a vault with KDBX's signature; and then, while a file `hold` is there, writes its
-    caller's PID to `caller` and waits; it makes any group but `agents/bad`; impostors of both first on PATH,
-    which keep what they are given in `impostor` and must never run;
-    and a password prompt that fails the row if steward asks in-process; a vault with KDBX's signature and a
-    key file, neither a real one, where unlock looks for them. A session bus is set, which says nothing of
+    must find, the imported vault's password on the next line; on `db-create`, with the password repeated on
+    the next line, as keepassxc-cli does, it refuses a vault already there, else makes one with KDBX's
+    signature; and then, while a file `hold` is there, writes its caller's PID to `caller` and waits; it
+    makes any group but `agents/bad`; impostors of both first on PATH, which keep what they are given in
+    `impostor` and must never run;
+    and a password prompt that fails the row if steward asks in-process; a vault its password alone opens
+    (ALONE), no real one, where unlock looks for it. A session bus is set, which says nothing of
     the backend. No agent outlives the row."""
     configure(project, "secret-service")
     trusted, argv, value, written = (
@@ -110,29 +110,27 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'"lookup Path /app/db/main") printf %s {OTHER};; *) exit 1;; esac',
     )
     (tmp_path / "export.csv").write_text(EXPORT)
-    for path, data in (
-        (project / "vault" / "agents.kdbx", bytes.fromhex("03d9a29a67fb4bb5 01000400")),  # KDBX 4.1's header
-        (project / "local" / "keys" / "agents.keyx", b"key"),
-    ):
-        path.parent.mkdir(exist_ok=True)
-        path.write_bytes(data)
+    kdbx = project / "vault" / "agents.kdbx"
+    kdbx.parent.mkdir(exist_ok=True)
+    kdbx.write_bytes(ALONE)
     write_script(
         trusted / "keepassxc-cli",
         f'echo "keepassxc-cli $*" >> "{argv}"; env > "{tmp_path / "keepassxc-env"}"; IFS= read -r typed\n'
         f'[ "$(printf %s "$typed" | od -An -tx1 | tr -d " \\n")" = "{PASSWORD.encode().hex()}" ] || exit 1\n'
-        'for last; do :; done; case "$1 $last" in\n'
+        'key=; if [ "$3" = -k ]; then key="$4"; command="$1"; shift 4; set -- "$command" -q "$@"; fi\n'
+        'for last; do case "$last" in */agents.kdbx) opened="$last";; esac; done\n'
+        'if grep -qs keyed "$opened"; then [ -n "$key" ] || exit 1; else [ -z "$key" ] || exit 1; fi\n'
+        'case "$1 $last" in\n'
         f'"show agents/app/api"|"show agents/other/key") cat "{value}"; echo;;\n'
         f'"show agents/app/held") cat "{tmp_path / "held"}" > /dev/null; cat "{value}"; echo;;\n'
         f'"show agents/app/db/main") echo {OTHER};;\n'
         f'"edit agents/app/api"|"add agents/app/new") IFS= read -r line; printf %s "$line" > "{written}";;\n'
-        f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path}/export.$6";;\n'
+        f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path}/export.$4";;\n'
         'import*) IFS= read -r again; [ "$again" = "$typed" ] || exit 1\n'
         f'[ -e "{tmp_path / "importing"}" ] && . "{tmp_path / "importing"}"\n'
-        f'[ -p "$6" ] || exit 1; cat "$6" > "{tmp_path / "imported.xml"}"; : > "$last";;\n'
-        'merge*) [ -e "$last" ] || exit 1;;\n'
+        f'[ -p "$4" ] || exit 1; cat "$4" > "{tmp_path / "imported.xml"}"; : > "$last";;\n'
+        'merge*) IFS= read -r again; [ "$again" = "$typed" ] && [ -e "$last" ] || exit 1;;\n'
         f'db-create*) IFS= read -r again; [ "$again" = "$typed" ] && [ ! -e "$last" ] || exit 1\n'
-        f'[ -e "$4" ] || {{ printf key > "$4"; {MODE} "$4" > "{tmp_path / "made-mode"}"\n'
-        'chmod 400 "$4"; }\n'
         "printf '\\003\\331\\242\\232\\147\\373\\113\\265' > \"$last\"\n"
         f'if [ -e "{tmp_path / "hold"}" ]; then echo $PPID > "{tmp_path / "caller.tmp"}"\n'
         f'mv "{tmp_path / "caller.tmp"}" "{tmp_path / "caller"}"; sleep 60; fi;;\n'
@@ -229,9 +227,12 @@ READ_ONLY = (
 )
 
 
-def left(kdbx, key):
-    """The names in the vault's folder and in the key file's: what `secret create` left there."""
-    return sorted(os.listdir(kdbx.parent)), sorted(os.listdir(key.parent))
+def keyfile(project, data=b"key"):
+    """The machine's key file at its path, where an old vault's is."""
+    key = project / "local" / "keys" / "agents.keyx"
+    key.parent.mkdir(exist_ok=True)
+    key.write_bytes(data)
+    return key
 
 
 DEAD = (  # what `keepassxc.unmade` says of the vault's folder, a link to nothing

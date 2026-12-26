@@ -9,7 +9,6 @@ import contextlib
 import getpass
 import os
 import shlex
-import shutil
 import signal
 import socket
 import sys
@@ -115,20 +114,18 @@ def owned(environ: dict[str, str], seen: str, *streams: int) -> None:
 
 
 def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    """Make the project's vault with `keepassxc-cli db-create`, protected by a password the owner types twice
-    at their own terminal and a new key file, then a group for each level of `secrets.agent_prefix` (#466).
+    """Make the project's vault with `keepassxc-cli db-create`, opened by a password the owner types twice at
+    their own terminal and nothing else, then a group for each level of `secrets.agent_prefix` (#466, #883).
     As for `unlock`, a lane's process never asks: agent markers or no terminal refuse; and every check that
-    needs no password comes before the prompt: the tool, the prefix, and no vault or key file already there,
-    a link included. The password goes onto the tool's stdin alone. Everything it makes is the owner's alone
-    from the start (umask 077); keepassxc-cli makes the key file mode 400, set to 600 after. The tool never
-    writes at either path: the vault and its key file are made, groups included, in a folder of this run's
-    own beside each, then linked in, key file first, as a link never replaces a name. So a vault or a key
-    file put there meanwhile, by Syncthing or a second create, refuses and stays as it was; a key file this
-    run linked in before its vault's link failed, by a refusal or any other error, is removed. A failure, or
-    a SIGINT, SIGTERM or SIGHUP while the tool runs, which ends the tool, then removes this run's folders and
-    only then acts, leaves neither path made, so a rerun goes ahead; one after the last call lets both be
-    linked in first. Only a signal steward does not catch, as SIGKILL or SIGQUIT, or a power loss leaves this
-    run's folders, under dot-names no rerun reads."""
+    needs no password comes before the prompt: the tool, the prefix, and no vault already there, a link
+    included. The password goes onto the tool's stdin alone. What it makes is the owner's alone from the start
+    (umask 077). The tool never writes at the vault's path: the vault is made, groups included, in a folder of
+    this run's own beside it, then linked in, as a link never replaces a name. So a vault put there meanwhile,
+    by Syncthing or a second create, refuses and stays as it was. A failure, or a SIGINT, SIGTERM or SIGHUP
+    while the tool runs, which ends the tool, then removes this run's folder and only then acts, leaves no
+    vault, so a rerun goes ahead; one after the last call lets it be linked in first. Only a signal steward
+    does not catch, as SIGKILL or SIGQUIT, or a power loss leaves this run's folder, under a dot-name no rerun
+    reads."""
     owned(environ, "the vault's password", 0)
     project = config.load(root)
     vault = keepassxc.KeePassXC(project)
@@ -143,17 +140,12 @@ def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
         if project.secret_backend == "keepassxc"
         else ""
     )
-    kdbx, key = vault.vault, vault.key_file
+    kdbx, vault.key_file = vault.vault, None  # an old key file at its path is never used
     if not keepassxc.unmade(root):
         raise Refusal(f"refused: a vault is already at {kdbx}{then}")
-    if os.path.lexists(key):
-        raise Refusal(
-            f"refused: a key file is already at {key}, and a new vault gets a new one; move it away first"
-        )
     mask = os.umask(0o077)
     try:
         kdbx.parent.mkdir(exist_ok=True)
-        key.parent.mkdir(exist_ok=True)
         secretagent.hardened()
         typed = _typed(kdbx, "New password for")
         if _typed(kdbx, "Repeat the password for") != typed:
@@ -161,7 +153,7 @@ def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
         vault.password = os.fsencode(typed) + b"\n"
         stops: list[int] = []
 
-        def stop(number: int, frame: object) -> None:  # the run's folders go first, then the signal acts
+        def stop(number: int, frame: object) -> None:  # the run's folder goes first, then the signal acts
             stops.append(number)
             children.cancel()
 
@@ -169,38 +161,24 @@ def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
             number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         }
         children.catch(stop, *signals)
-        folders: list[Path] = []
         try:
-            for path in (kdbx, key):
-                folders.append(Path(tempfile.mkdtemp(prefix=f".{path.name}.", dir=path.parent)))
-            vault.vault, vault.key_file = folders[0] / kdbx.name, folders[1] / key.name
-            made = [
-                vault.path,
-                "db-create",
-                "-q",
-                "--set-key-file",
-                str(vault.key_file),
-                "-p",
-                str(vault.vault),
-            ]
-            by, levels = time.monotonic() + secretsocket.WAIT, project.agent_prefix.rstrip("/").split("/")
-            # db-create reads the password twice, as typed and repeated
-            secrettool.called(vault.name, made, vault.password * 2, "vault", str(kdbx), by, "write")
-            os.chmod(vault.key_file, 0o600)
-            for depth in range(1, len(levels) + 1):
-                group = "/".join(levels[:depth])
-                vault.call(["mkdir"], [group], "group", group, by)
-            _placed(vault.key_file, key, "key file")
-            try:
-                _placed(vault.vault, kdbx, "vault")
-            except BaseException:  # any error: the key file placed is this run's, unless one took its name
-                with contextlib.suppress(FileNotFoundError):
-                    if os.path.samestat(os.lstat(key), os.lstat(vault.key_file)):
-                        key.unlink()
-                raise
+            with tempfile.TemporaryDirectory(prefix=f".{kdbx.name}.", dir=kdbx.parent) as folder:
+                vault.vault = Path(folder, kdbx.name)
+                made = [vault.path, "db-create", "-q", "-p", str(vault.vault)]
+                by, levels = time.monotonic() + secretsocket.WAIT, project.agent_prefix.rstrip("/").split("/")
+                # db-create reads the password twice, as typed and repeated
+                secrettool.called(vault.name, made, vault.password * 2, "vault", str(kdbx), by, "write")
+                for depth in range(1, len(levels) + 1):
+                    group = "/".join(levels[:depth])
+                    vault.call(["mkdir"], [group], "group", group, by)
+                try:
+                    os.link(vault.vault, kdbx)
+                except FileExistsError:
+                    raise Refusal(
+                        f"refused: a vault was put at {kdbx} meanwhile, and steward never replaces one; it "
+                        "kept nothing it made"
+                    ) from None
         finally:
-            for folder in folders:
-                shutil.rmtree(folder)
             for number, handler in signals.items():
                 signal.signal(number, handler)
             if stops:
@@ -208,21 +186,10 @@ def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     finally:
         os.umask(mask)
     print(
-        f"created: the vault at {kdbx}, with the group {project.agent_prefix}, and its key file at {key}, "
-        f"mode 600, which never syncs: copy it to each other machine by hand{then}"
+        f"created: the vault at {kdbx}, with the group {project.agent_prefix}, which its password alone "
+        f"opens{then}"
     )
     return 0
-
-
-def _placed(made: Path, path: Path, what: str) -> None:
-    """`made` linked in at `path`, which a link never replaces: a name already there refuses."""
-    try:
-        os.link(made, path)
-    except FileExistsError:
-        raise Refusal(
-            f"refused: a {what} was put at {path} meanwhile, and steward never replaces one; it kept nothing "
-            "it made"
-        ) from None
 
 
 def remember(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -230,7 +197,7 @@ def remember(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> i
     `keepassxc-cli ls` first, so a command that needs the vault starts the agent from it with no prompt
     (#447). As for `unlock`, a lane's process never asks: agent markers or no terminal refuse; and every check
     that needs no password comes before the prompt: the backend, the tool, the keyring's tools and its look,
-    the vault and its key file. The password goes to the keyring's tool on stdin alone."""
+    and the vault. The password goes to the keyring's tool on stdin alone."""
     owned(environ, "the vault's password", 0)
     project = config.load(root)
     if project.secret_backend != "keepassxc":
@@ -279,9 +246,9 @@ def unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     the caller has no say; the folder; an agent or another unlock holding the lock; the working directory and
     the chdir into the folder, each as its step (`secretsocket.within`); anything but a socket at the socket's
     name, by `lstat` alone (`safefiles.planted`), so a `lock` during the prompt still finds no socket or a
-    killed agent's; the vault (`secretagent._readable`) and its KDBX signature, then the key file
-    (`secretagent._readable`) and its size. After it come only the password's check, which refuses too for a
-    vault damaged past its signature or a key file that does not load, as neither is read further here; then
+    killed agent's; the vault and its KDBX signature (`secretagent.openable`). After it come only the
+    password's check, which refuses too for a vault damaged past its signature, as it is read no further here,
+    or one whose key file is not here, as only a try tells (`keepassxc.KeePassXC.call`); then
     the socket's and the agent's making, which refuse there only for what no look before can foresee: a name
     planted at the socket's during the prompt, or a system's limit met. The agent then holds
     `keepassxc.KeePassXC`, made here: so the prefix, the tool and the vault it uses are those of now, whatever

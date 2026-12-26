@@ -128,9 +128,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     actions.add_parser(
         "create",
         parents=[global_options()],
-        help="make the project's vault and its key file, at your own terminal",
-        description="Ask twice for a new password and make the vault with keepassxc-cli, a new key file of "
-        "mode 600 under local/keys/ and a group for each level of secrets.agent_prefix.",
+        help="make the project's vault, at your own terminal",
+        description="Ask twice for a new password and make the vault with keepassxc-cli, opened by "
+        "that password alone, and a group for each level of secrets.agent_prefix.",
     )
     actions.add_parser(
         "remember",

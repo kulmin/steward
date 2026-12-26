@@ -16,7 +16,16 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 
-from steward import events, lanerecord, lanes, secretrequest, secretsocket, secrettool, totpcode
+from steward import (
+    events,
+    lanerecord,
+    lanes,
+    safefiles,
+    secretrequest,
+    secretsocket,
+    secrettool,
+    totpcode,
+)
 from steward.config import Config
 from steward.filesystem import probe
 from steward.refusals import Marked, Refusal, Refused, Written
@@ -57,17 +66,20 @@ def unmade(root: Path) -> bool:
 
 
 class KeePassXC:
-    """The agent vault (`<root>/vault/agents.kdbx`) through `keepassxc-cli`, with the machine's key file
-    (`<root>/local/keys/agents.keyx`, never synced) and the password the agent holds, on its stdin. Made at
-    unlock: its prefix and tool are project.toml's then, so a caller cannot widen or replace them."""
+    """The agent vault (`<root>/vault/agents.kdbx`) through `keepassxc-cli`, with the password the
+    agent holds, on its stdin, and, for an old vault that still needs it, the machine's key file
+    (`<root>/local/keys/agents.keyx`, never synced): `call` alone decides which. Made at unlock: its
+    prefix and tool are project.toml's then, so a caller cannot widen or replace them."""
 
     name = secrettool.KEEPASSXC_CLI
 
     def __init__(self, project: Config):
         self.path = secrettool.tool_path(self.name, "keepassxc_cli", project.keepassxc_cli)
         self.root, self.prefix = project.root, project.agent_prefix
-        self.vault, self.key_file = self.root / VAULT, self.root / "local" / "keys" / "agents.keyx"
-        self.password = b""
+        self.vault, self.password = self.root / VAULT, b""
+        self.key_file: Path | None = self.root / "local" / "keys" / "agents.keyx"  # None: it never needs one
+        self.keyed = False  # whether the key file opened it last
+        self.live: Callable[[], bool] = lambda: True  # `answer`'s, for the request it answers
 
     def answer(self, request: dict, live: Callable[[], bool], by: float, held: int | None = None) -> dict:
         """A caller's request: the values of entries' fields, its current TOTP code for the field `totp` and
@@ -80,6 +92,7 @@ class KeePassXC:
         descriptor with the answer: its caller never writes there. The file a `get` made, which the caller
         sent open on `held`, is recorded after the event (`secretrequest.recorded`). A request of no kind it
         serves, or holding what its kind does not (KINDS), refuses by those names."""
+        self.live = live
         kind = next((name for name in KINDS if name in request), None)
         unknown = sorted(map(str, set(request) - {"lane", kind, *KINDS.get(kind, ())}))
         if kind is None or unknown:
@@ -109,9 +122,9 @@ class KeePassXC:
             if not live():
                 return {}
             if field in ATTRIBUTES:
-                self._attribute(entry, field, value, live, by)
+                self._attribute(entry, field, value, by)
             else:
-                self._write(entry, value, live, by)
+                self._write(entry, value, by)
             return {}
         kind, data = secretrequest.logged(request)
         for read in data["reads"]:
@@ -144,16 +157,16 @@ class KeePassXC:
                 values.append(os.fsdecode(said))
         return {"values": values, "files": files}
 
-    def _write(self, entry: str, value: str, live: Callable[[], bool], by: float) -> None:
+    def _write(self, entry: str, value: str, by: float) -> None:
         """Make `value` the entry's password: `edit -p` keeps the one it replaces in the entry's history; an
         entry it cannot edit, as there is none, `add -p` makes in its path's group, which must exist, and
         refuses where one is already. Each reads the value as the line after the vault's password: `add`
-        starts only while `live()` holds, as `edit` does (`answer`)."""
+        starts only while `self.live()` holds, as `edit` does (`answer`)."""
         line = value.encode() + b"\n"
         try:
             self.call(["edit", "-p"], [entry], "entry", entry, by, line)
         except Refusal:
-            if live():  # its session or idle hour may have ended while `edit` ran
+            if self.live():  # its session or idle hour may have ended while `edit` ran
                 self.call(["add", "-p"], [entry], "entry", entry, by, line)
 
     def _code(self, entry: str, by: float) -> str:
@@ -174,18 +187,18 @@ class KeePassXC:
                 why = f"the entry's TOTP secret is malformed: {error}"
         raise Refusal(*Marked((f"refused: {why}",)).marked("The entry", Written(entry)))
 
-    def _attribute(self, entry: str, field: str, value: str, live: Callable[[], bool], by: float) -> None:
+    def _attribute(self, entry: str, field: str, value: str, by: float) -> None:
         """Make `value` the entry's `field` as KeePassXC's own setup keeps it (ATTRIBUTES): the URL in `URL`;
         a TOTP secret, an otpauth URI, in the protected attribute `otp`, dropping every other attribute that
         holds a secret (SEEDS): KeePassXC reads the legacy `TOTP Settings` first, and an old secret must not
         stay beside the new one. keepassxc-cli writes no attribute, so the agent exports the vault as XML,
-        sets it on the entry with a later modified time, imports that into a vault of its own with the same
-        password and key file, and merges that in: the merge takes the newer entry alone, keeping the one it
-        replaces in the entry's history. The export reaches the import through a pipe alone, never a file,
-        whose blocks would keep the whole vault in plain text after its unlink; the imported vault is in a
-        folder of its own beside the socket, removed after. An entry the export lacks refuses: `set` makes
-        one with its password. The import and the merge each start only while `live()` holds, as the export
-        did (`answer`)."""
+        sets it on the entry with a later modified time, imports that into a vault of its own, which the same
+        password alone opens, and merges that in: the merge takes the newer entry alone, keeping the one it
+        replaces in the entry's history, and the vault its kind, even one changed since the export. The
+        export reaches the import through a pipe alone, never a file, whose blocks would keep the whole vault
+        in plain text after its unlink; the imported vault is in a folder of its own beside the socket,
+        removed after. An entry the export lacks refuses: `set` makes one with its password. The import and
+        the merge each start only while `self.live()` holds, as the export did (`answer`)."""
         tree = ET.fromstring(self.call(["export", "-f", "xml"], [], "entry", entry, by))
         *groups, title = entry.split("/")
         nodes = tree.findall("Root/Group")  # the root group, whose name no path holds
@@ -220,17 +233,17 @@ class KeePassXC:
             feeder = threading.Thread(target=fed)  # the XML may be more than the pipe holds
             feeder.start()
             imported = str(Path(made, "entry.kdbx"))
-            argv = [self.path, "import", "-q", "--set-key-file", str(self.key_file), "-p", f"/dev/fd/{read}"]
+            argv = [self.path, "import", "-q", "-p", f"/dev/fd/{read}"]
             try:
-                if live():  # import reads the password twice, as typed and repeated
+                if self.live():  # import reads the password twice, as typed and repeated
                     secrettool.called(
                         self.name, [*argv, imported], self.password * 2, "entry", entry, by, "write", (read,)
                     )
             finally:
                 source.close()  # so a write the import never read ends, and the thread with it
                 feeder.join()
-            if live():
-                self.call(["merge", "-s"], [imported], "entry", entry, by)
+            if self.live():  # merge reads the vault's password, then the imported one's
+                self.call(["merge"], [imported], "entry", entry, by, self.password)
 
     def _rows(self, what: str, name: str, by: float) -> list[tuple[str, str, str]]:
         """Each entry's path, modified time and TOTP secret, an otpauth URI or empty. `show` and `ls` print no
@@ -260,8 +273,42 @@ class KeePassXC:
     def call(
         self, command: list[str], after: list[str], what: str, name: str, by: float, entered: bytes = b""
     ) -> bytes:
-        """What `keepassxc-cli <command> -q -k <key file> … <vault> <after>` printed by `by`, the password on
-        its stdin and then what is `entered`, the value `edit` and `add` write (`secrettool.called`)."""
-        argv = [self.path, command[0], "-q", "-k", str(self.key_file), *command[1:], str(self.vault), *after]
+        """What `keepassxc-cli <command> -q … <vault> <after>` printed by `by`, the password on its stdin and
+        then what is `entered`, the value `edit` and `add` write (`secrettool.called`). Each call finds which
+        kind the vault is, as a sync may change it under a running agent: opened by its password alone, or
+        with the key file too, where one is here (`keyless`), first as it last opened. The tool exits 1 for
+        the wrong kind as for a wrong password or an entry it lacks, and then has written nothing, so each
+        such exit is tried the other way, once, while `self.live()` holds. Where no key file is here, `ls`
+        tells an entry the vault lacks from a vault that does not open, whose refusal names the key file."""
         verb = "write" if command[0] in ("edit", "add", "mkdir", "merge") else "read"
-        return secrettool.called(self.name, argv, self.password + entered, what, name, by, verb)
+        keyless = self.keyless()
+        for keyed in (self.keyed, not self.keyed) if self.key_file and not keyless else (False,):
+            key = ["-k", str(self.key_file)] if keyed else []
+            argv = [self.path, command[0], "-q", *key, *command[1:], str(self.vault), *after]
+            try:
+                said = secrettool.called(self.name, argv, self.password + entered, what, name, by, verb)
+            except secrettool.Exited as error:
+                refused = error
+            else:
+                self.keyed = keyed
+                return said
+            if not self.live():
+                raise refused
+        if keyless and what == "vault":
+            raise secrettool.Exited(refused.code, *Marked(refused.args).then(keyless))
+        if keyless:
+            self.call(["ls"], [], "vault", str(self.vault), by)
+        raise refused
+
+    def keyless(self) -> str:
+        """What the refusal of a vault that does not open adds where it may still need its key file and none
+        steward can use is here: missing, empty (by its size, never a read) or one it cannot open."""
+        if self.key_file is None:
+            return ""
+        with contextlib.suppress(OSError), open(safefiles.regular(self.key_file, os.O_RDONLY), "rb") as key:
+            if os.fstat(key.fileno()).st_size:
+                return ""
+        return (
+            "; either the password is wrong or the vault still needs its key file: copy that to "
+            f"{self.key_file}, mode 600, from a machine that has it"
+        )

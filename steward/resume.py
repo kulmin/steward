@@ -38,7 +38,6 @@ from steward import (
     environment,
     eventread,
     events,
-    filesystem,
     handoffchecks,
     init,
     keepassxc,
@@ -63,7 +62,7 @@ from steward import (
     watch,
 )
 from steward.project import resolve, working_dir
-from steward.refusals import Marked, Refusal, Refused, Written, parts
+from steward.refusals import Marked, Refusal, Written, parts
 
 AGAIN = "; `steward resume` again is safe"
 _say = log.say
@@ -151,12 +150,12 @@ def _again(args: argparse.Namespace) -> NoReturn:
 def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> None:
     """Step 5's check of the backend `[secrets] backend` names, which never prompts: none is used while
     `secrets.agent_prefix` is empty (doctor's rule). For keepassxc a project with no vault yet is warned of
-    (`keepassxc.unmade`, #584); with one, the key file must be here, as it never syncs, and the agent the
-    owner unlocks (#373), or one the OS keyring starts (#447), answer for the prefix, else a warning names why
-    none does and both remedies, or, for an agent steward cannot ask, as its folder cannot be reached, the
-    cause and fix `secretsocket.CAUSES` names for that step's errno; for secret-service, a
-    lookup through the owner's desktop keyring, by `secret-tool` where doctor finds it, answer, else a
-    warning. The lookup matches no entry and its output goes nowhere, so no value is read."""
+    (`keepassxc.unmade`, #584); with one, the agent the owner unlocks (#373), or one the OS keyring starts
+    (#447), must answer for the prefix, else a warning names why none does and both remedies, or, for an agent
+    steward cannot ask, as its folder cannot be reached, the cause and fix `secretsocket.CAUSES` names for
+    that step's errno; for secret-service, a lookup through the owner's desktop keyring, by `secret-tool`
+    where doctor finds it, answer, else a warning. The lookup matches no entry and its output goes nowhere, so
+    no value is read."""
     prefix = project.agent_prefix
     if not prefix:
         _say("secrets: none used, as secrets.agent_prefix is empty")
@@ -165,12 +164,6 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
         if keepassxc.unmade(root):
             _say(f"WARN: secrets: {keepassxc.UNMADE}")
             return
-        key = root / "local" / "keys" / "agents.keyx"
-        if not filesystem.probe(stat.S_ISREG, key):
-            raise Refused(
-                f"the vault's key file {key} is not here, as it never syncs; copy it from a machine that has "
-                "it, out of band, mode 600"
-            )
         # Each step that reaches the agent refuses by its errno, its cause and fix (`secretsocket.CAUSES`)
         try:
             secretclient.asked(root, {"list": prefix.rstrip("/"), "lane": None}, environ)
@@ -183,7 +176,7 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
                 said = Marked((f"WARN: secrets: the agent does not answer for {prefix}: ", *parts(error)))
                 _say(log.recordable(*said.then(f"; {unlock}")))
             return
-        _say(f"secrets: keepassxc: the key file is here and the agent answers for {prefix}")
+        _say(f"secrets: keepassxc: the agent answers for {prefix}")
         return
     tool = secrettool.located("secret-tool", project.secret_tool)
     if tool is None:

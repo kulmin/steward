@@ -15,19 +15,24 @@ from helpers import CHECKOUT, TIMEOUT, soon, steward
 from lanefixtures import build
 from secretagentfixtures import keepassxc, nowhere, unlocked
 from secretfixtures import (
+    ALONE,
+    KEYED,
     PASSWORD,
     READ,
     SEED,
+    SHAPED,
     TOKEN,
     VALUE,
     configure,
     ended,
     given,
+    keyfile,
     kinds,
     logged,
     secret_events,
 )
 from systemfixtures import write_script
+from wording import keyless
 
 from steward import cli, config, secretagent, secretsocket
 from steward.keepassxc import KeePassXC
@@ -80,8 +85,10 @@ def test_a_write_starts_no_call_once_the_session_ended_during_the_last(
 ):
     # `edit` refuses a missing entry; the session ended while it ran, so `add` never starts. A TOTP secret's
     # write, likewise, starts neither its import nor its merge once the session ended during the call before;
-    # with no import, the export, more than a pipe holds, has no reader, and the write still ends.
+    # with no import, the export, more than a pipe holds, has no reader, and the write still ends. Nor does a
+    # refused `edit` start again with the key file that is here.
     configure(project, "keepassxc")
+    keyfile(project)
     (tmp_path / "export.xml").write_text(PIPEFUL)
     lived = iter([True] * lives)  # live before the first call (and the import), ended after
     by = time.monotonic() + secretsocket.WAIT
@@ -271,8 +278,8 @@ def test_set_stores_a_totp_secret_as_keepassxc_keeps_it(vault, project, tmp_path
     # attribute `otp`, dropping the legacy `TOTP Seed` and `TOTP Settings`, which KeePassXC reads first, and
     # KeePass 2.x's `TimeOtp-Secret-Base32`, so no old secret stays beside the new; and
     # with a modified time past both the old one and now, so the merge takes the entry. It imports that,
-    # read from a pipe, never a file, though it is more than a pipe holds, with the vault's password and key
-    # file into a vault beside the socket, merges it in and removes it. The write is logged by entry and
+    # read from a pipe, never a file, though it is more than a pipe holds, with the vault's password alone
+    # into a vault beside the socket, merges it in and removes it. The write is logged by entry and
     # field; the seed and the password reach no argv, output or log. A value that holds no TOTP secret
     # refuses before the event, an entry the vault lacks after it, each naming the entry and why.
     configure(project, "keepassxc")
@@ -302,13 +309,11 @@ def test_set_stores_a_totp_secret_as_keepassxc_keeps_it(vault, project, tmp_path
     at = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC).timestamp()
     assert stamp == stamped if stamped else before <= at <= after
     calls = vault.read_text().splitlines()
-    key, imported = project / "local" / "keys" / "agents.keyx", calls[2].split()[-1]
-    assert re.fullmatch(
-        f"keepassxc-cli import -q --set-key-file {key} -p /dev/fd/[0-9]+ {imported}", calls[2]
-    )
+    imported = calls[2].split()[-1]
+    assert re.fullmatch(f"keepassxc-cli import -q -p /dev/fd/[0-9]+ {imported}", calls[2])
     assert Path(imported).parent.parent == project / "local" / "secret" and not Path(imported).exists()
     export = keepassxc(project, "export", "-f", "xml", "")
-    rest = keepassxc(project, "ls", "") + export + keepassxc(project, "merge", "-s", imported) + export
+    rest = keepassxc(project, "ls", "") + export + keepassxc(project, "merge", imported) + export
     assert "".join(f"{call}\n" for call in calls[:2] + calls[3:]) == rest
     refused = "steward secret set: refused: "
     assert [(each.returncode, each.stdout, each.stderr) for each in refusals] == [
@@ -359,3 +364,64 @@ def test_set_stores_a_url_that_secret_run_reads_back_by_its_field(vault, project
     assert f"{calls[-1]}\n" == keepassxc(project, "show", "-s", "-a", "URL", "agents/app/api")
     written = [event["data"] for event in secret_events(project) if event["kind"] == "secret.write"]
     assert written == [{"entry": "agents/app/api", "field": "url"}]
+
+
+@pytest.mark.parametrize("key", ["stays", "goes"])
+def test_a_running_agent_opens_the_vault_through_each_change_of_its_kind_a_sync_brings(
+    vault, project, tmp_path, key
+):
+    # The owner unlocked an old vault, which needs its key file. Another machine takes the key file off it, an
+    # older version comes back by sync, and it changes again, now while `set` is between its export and its
+    # merge: each command goes on with no new unlock, whether the key file stays here or goes with the change.
+    # The agent finds the kind once per change and keeps to it, so an old vault costs no second try each time.
+    configure(project, "keepassxc")
+    kdbx, path = project / "vault" / "agents.kdbx", keyfile(project)
+    kdbx.write_bytes(KEYED)
+    (tmp_path / "export.xml").write_text(PIPEFUL)
+    show = ["show", "-s", "-a", "password", "agents/app/api"]
+
+    def used():
+        script = f'printf %s "$X" > "{tmp_path / "got"}"'
+        for argv, stdin in (
+            (["run", "--env", "X=agents/app/api", "--", "sh", "-c", script], ""),
+            (["list", "agents/app"], ""),
+            (["set", "agents/app/new"], SHAPED),
+            (["set", "agents/app/api", "--field", "url"], "https://dokploy.example/api"),
+        ):
+            done = steward("secret", *argv, cwd=project, stdin=stdin)
+            assert (done.returncode, done.stderr) == (0, ""), argv
+        assert (tmp_path / "got").read_text() == VALUE and (tmp_path / "written").read_text() == SHAPED
+
+    with unlocked(project, tmp_path):
+        used()
+        ls = keepassxc(project, "ls", "") + keepassxc(project, "ls", "", keyed=True)
+        assert vault.read_text().startswith(
+            ls + keepassxc(project, *show, keyed=True) + "keepassxc-cli export"
+        )
+        kdbx.write_bytes(ALONE)
+        if key == "goes":
+            path.unlink()
+        used()
+        keyfile(project)
+        kdbx.write_bytes(KEYED)
+        used()
+        (tmp_path / "importing").write_text(f"printf alone > {kdbx}\n")  # the export was the old vault's
+        used()
+        (tmp_path / "importing").write_text(f"printf keyed > {kdbx}\n")
+        used()
+
+
+def test_a_read_from_a_vault_changed_back_with_no_key_file_here_says_so_and_a_missing_entry_does_not(
+    vault, project, tmp_path
+):
+    # keepassxc-cli's exit 1 does not tell an entry the vault lacks from a vault that does not open. With no
+    # key file here, steward looks which it is, so a lane that names a wrong entry is sent after no key file.
+    configure(project, "keepassxc")
+    kdbx, refused = project / "vault" / "agents.kdbx", "steward secret run: refused: keepassxc-cli could not "
+    argv = ["secret", "run", "--env", "X=agents/app/gone", "--", "true"]
+    with unlocked(project, tmp_path):
+        missing = steward(*argv, cwd=project)
+        kdbx.write_bytes(KEYED)
+        shut = steward(*argv, cwd=project)
+    assert missing.stderr == f"{refused}read it (exit 1). The entry: agents/app/gone\n"
+    assert shut.stderr == f"{refused}read it (exit 1){keyless(project)}. The vault: {kdbx}\n"

@@ -275,17 +275,14 @@ def test_a_look_no_bit_of_the_owners_clears_refuses_with_no_step_of_theirs(tmp_p
 
 @pytest.mark.parametrize(
     "state",
-    ["novault", "nokey", "unreached", "noagent", "planted", "planted, macOS faked", "answers", "unanswered"],
+    ["novault", "unreached", "noagent", "planted", "planted, macOS faked", "answers", "unanswered"],
 )
 def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsys, monkeypatch, state):
     toml(lab, 'agent_prefix = ""', 'agent_prefix = "agents/project/"')
-    key, sockets = taker / "local" / "keys" / "agents.keyx", taker / "local" / "secret"
-    if state != "novault":  # a fake, as its key file is
+    sockets = taker / "local" / "secret"
+    if state != "novault":  # a fake
         (taker / "vault").mkdir(exist_ok=True)
         (taker / "vault" / "agents.kdbx").write_bytes(b"kdbx")
-    if state not in ("novault", "nokey"):
-        key.parent.mkdir(parents=True)
-        key.write_bytes(b"key")
     if state == "unreached":  # listed, never searched: steward cannot tell whether an agent is there
         sockets.mkdir(mode=0o600)
     if state == "planted, macOS faked":  # which tells such a file from a socket nothing listens on
@@ -308,18 +305,12 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         tool = write_script(lab.tmp / "secret-tool", f'{said}echo "$@" >> "{lab.tmp}/looked"; exit 1')
         toml(lab, 'backend = "keepassxc"', f'backend = "secret-service"\nsecret_tool = "{tool}"')
     try:
-        said = resume(capsys, code=1 if state == "nokey" else 0)
+        said = resume(capsys)
     finally:
         if state == "unreached":
             sockets.chmod(0o700)
-    if state == "nokey":
-        assert said.err == (
-            f"steward resume: the vault's key file {key} is not here, as it never syncs; copy it from a "
-            f"machine that has it, out of band, mode 600{HELD}{AGAIN}\n"
-        )
-        return
-    if state == "novault":  # no machine has its key file (#584): each later step is made, to the end
-        assert f"WARN: secrets: {keepassxc.UNMADE}\n" in said.out and "key file" not in said.out + said.err
+    if state == "novault":  # as on every machine (#584): each later step is made, to the end
+        assert f"WARN: secrets: {keepassxc.UNMADE}\n" in said.out
         assert "run: started a coordinator run here (plain)\n" in said.out and logged(taker, "run.started")
         assert said.out.endswith("resumed: this machine coordinates the project now\n")
         return

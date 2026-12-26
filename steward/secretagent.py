@@ -8,7 +8,6 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
-import io
 import json
 import os
 import resource
@@ -72,21 +71,24 @@ def unplanted(folder: Path) -> None:
 
 def openable(vault: keepassxc.KeePassXC) -> None:
     """Refused before any password is read for what only keepassxc-cli's exit 1 would show after it, as for a
-    wrong password (#423): the vault (`_readable`) and its KDBX signature, then its key file (`_readable`) and
-    its size. So a vault without the signature refuses whatever is at the key file's path."""
+    wrong password (#423): a vault that is absent, no regular file steward can open (`safefiles.regular`),
+    with the system's words, or without the KDBX signature."""
     fix = "put the vault there"
-    with _readable(vault.vault, "vault", fix) as kdbx:
-        if kdbx.read(len(KDBX)) != KDBX:  # those bytes alone, never more of the vault
-            raise Refusal(f"refused: the vault at {vault.vault} is not a KeePass database; {fix}")
-    fix = "copy this machine's key file there, mode 600"
-    with _readable(vault.key_file, "key file", fix) as key:
-        if not os.fstat(key.fileno()).st_size:  # never a read: the key file is a secret
-            raise Refusal(f"refused: the key file at {vault.key_file} is empty; {fix}")
+    try:  # unbuffered, so the read takes those bytes alone, never more of the vault
+        with os.fdopen(safefiles.regular(vault.vault, os.O_RDONLY), "rb", buffering=0) as kdbx:
+            signed = kdbx.read(len(KDBX)) == KDBX
+    except FileNotFoundError:
+        raise Refusal(f"refused: there is no vault at {vault.vault}; {fix}, then unlock again") from None
+    except OSError as error:
+        refused = Marked((f"refused: steward cannot open the vault at {vault.vault}",))
+        raise Refusal(*refused.marked("The system said", Written(str(error)))) from None
+    if not signed:
+        raise Refusal(f"refused: the vault at {vault.vault} is not a KeePass database; {fix}")
 
 
 def listening(listener: socket.socket, vault: keepassxc.KeePassXC) -> os.stat_result:
     """In the agent's folder, with the password `vault` holds: its check (`keepassxc-cli ls`, which refuses
-    a wrong one, a vault damaged past its signature and a key file that does not load), then a killed agent's
+    a wrong one, a vault damaged past its signature and one whose key file is not here), then a killed agent's
     socket removed and `listener` bound there, mode 600 from the start, and listening. Its stat, by which the
     agent's exit removes that socket and never one put in its place."""
     # A wrong one refuses
@@ -100,20 +102,6 @@ def listening(listener: socket.socket, vault: keepassxc.KeePassXC) -> os.stat_re
         os.umask(mask)
     listener.listen()
     return os.stat(secretsocket.SOCKET)
-
-
-def _readable(path: Path, what: str, fix: str) -> io.FileIO:
-    """The vault or its key file at `path`, open unbuffered, so a read takes no more than it asks; else
-    refused by its cause where only keepassxc-cli's exit 1 after the prompt would show it, as for a wrong
-    password (#423): absent, or no regular file steward can open (`safefiles.regular`), with the system's
-    words."""
-    try:
-        return os.fdopen(safefiles.regular(path, os.O_RDONLY), "rb", buffering=0)
-    except FileNotFoundError:
-        raise Refusal(f"refused: there is no {what} at {path}; {fix}, then unlock again") from None
-    except OSError as error:
-        refused = Marked((f"refused: steward cannot open the {what} at {path}",))
-        raise Refusal(*refused.marked("The system said", Written(str(error)))) from None
 
 
 def hardened() -> None:

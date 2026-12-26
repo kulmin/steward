@@ -70,6 +70,19 @@ EXPORT = (
     )
 )
 
+# Its export as `keepassxc-cli export -f xml` prints it: agents/app/api alone, with a Notes field more than a
+# pipe holds (64 KiB), so an import that reads none of it leaves the pipe's writer blocked, and an attachment,
+# whose content (ATTACHED) the export of a KDBX 4 vault lacks
+PIPEFUL = (
+    "<KeePassFile><Meta><HistoryMaxItems>10</HistoryMaxItems></Meta><Root><Group><Name>Root</Name><Group>"
+    "<Name>agents</Name><Group><Name>app</Name><Entry><String><Key>Title</Key><Value>api</Value></String>"
+    f"<String><Key>Notes</Key><Value>{'n' * 200000}</Value></String>"
+    '<Binary><Key>-key.der</Key><Value Ref="0"/></Binary>'
+    "<Times><LastModificationTime>2026-10-01T10:00:00Z</LastModificationTime></Times>"
+    "</Entry></Group></Group></Group></Root></KeePassFile>"
+)
+ATTACHED = b"\x00\xff\r\nno text"  # which `attachment-export --stdout` would garble
+
 
 @pytest.fixture
 def vault(project, fake_bin, tmp_path, monkeypatch):
@@ -80,8 +93,8 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     row makes the file `any`, which then keeps its hex, with `-k` for a
     vault that is KEYED and without it for any other, and knowing
     `agents/app/api`, `agents/other/key`, `agents/app/held` (once a row writes the FIFO `held`) and the
-    export, each entry's value VALUE or the one a row gives (`given`); both know `agents/app/db/main`,
-    whose value is OTHER; it edits `agents/app/api` and adds
+    export, each entry's value VALUE or the one a row gives (`given`), and any attachment, ATTACHED; both
+    know `agents/app/db/main`, whose value is OTHER; it edits `agents/app/api` and adds
     `agents/app/new`, keeping the line after the password in `written`; it exports `export.<format>`; on
     `import`, with the password repeated on the next line, it runs a row's `importing` script first, then
     keeps the XML it reads, from a pipe alone, in `imported.xml` and makes the vault it names, which `merge`
@@ -111,6 +124,8 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'"lookup Path /app/db/main") printf %s {OTHER};; *) exit 1;; esac',
     )
     (tmp_path / "export.csv").write_text(EXPORT)
+    (tmp_path / "export.xml").write_text(PIPEFUL)
+    (tmp_path / "attached").write_bytes(ATTACHED)
     kdbx = project / "vault" / "agents.kdbx"
     kdbx.parent.mkdir(exist_ok=True)
     kdbx.write_bytes(ALONE)
@@ -129,6 +144,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'"show agents/app/db/main") echo {OTHER};;\n'
         f'"edit agents/app/api"|"add agents/app/new") IFS= read -r line; printf %s "$line" > "{written}";;\n'
         f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path}/export.$4";;\n'
+        f'attachment-export*) cat "{tmp_path / "attached"}" > "$last";;\n'
         'import*) IFS= read -r again; [ "$again" = "$typed" ] || exit 1\n'
         f'[ -e "{tmp_path / "importing"}" ] && . "{tmp_path / "importing"}"\n'
         f'[ -p "$4" ] || exit 1; cat "$4" > "{tmp_path / "imported.xml"}"; : > "$last";;\n'

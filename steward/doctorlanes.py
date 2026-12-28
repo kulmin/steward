@@ -25,6 +25,7 @@ from steward import (
     lanetree,
     log,
     orcatree,
+    park,
     process,
     refusals,
     samefile,
@@ -71,9 +72,9 @@ def unretired(root: Path) -> list[tuple[str, ...]]:
         return [refusals.parts(error)]
 
 
-def agent_leftovers(launches: dict[str, dict], environ: dict[str, str]) -> list[tuple[str, ...]]:
+def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, str]) -> list[tuple[str, ...]]:
     """Each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`),
-    whose own folder or agent's temporary directory (`agenttmp.agent_tmp`) or a scratchpad of its sessions'
+    whose own folder or agent's temporary directory (`agenttmp.retired_tmp`) or a scratchpad of its sessions'
     (`agenttmp.scratchpads`) is still there, as a retire before #427 or #589 or one that could not delete all
     of it left it, or one told to keep the folder (`keep_scratch`), with the retire that removes it, or why
     steward cannot tell."""
@@ -81,11 +82,13 @@ def agent_leftovers(launches: dict[str, dict], environ: dict[str, str]) -> list[
     for lane, launch in launches.items():
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
         state = "retired" if launch.get("retired") else "stopped, its worktree removed"
-        kept = launch.get("keep_scratch")
-        if gone and kept and os.path.lexists(kept):
-            said = f"{lane} is {state}, its folder {kept} kept as asked ({filesystem.disk_use(Path(kept))}): "
-            found.append((said, f"once nothing in it is needed, `steward lane retire {lane}` deletes it"))
-        for tmp in agenttmp.agent_tmp(launch, environ) if gone else ():
+        own, retire = agenttmp.own_tmp(root, lane), f"`steward lane retire {lane}`"
+        if gone and launch.get("keep_scratch") and (size := filesystem.disk_use(own)):
+            step = f"{retire} goes on with its retire, which has not ended, and leaves the folder"
+            if park.retire_ended(root, lane, launch):
+                step = f"once nothing in it is needed, {retire} deletes it, or says why not"
+            found.append((f"{lane} is {state}, its folder {own} kept as asked ({size}): ", step))
+        for tmp in agenttmp.retired_tmp(root, lane, launch, environ) if gone else ():
             try:
                 held = [*agenttmp.scratchpads(tmp, environ), tmp]
             except refusals.Refusal as refused:

@@ -224,16 +224,19 @@ def walk(
 
 
 def disk_use(top: Path, *, seconds: float | None = None, trifle: int = 0) -> str:
-    """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), entering no link (`walk`):
-    what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0.
-    Past `seconds` (MEASURED) it counts no further, and says `at least`; what may lead to a mount, slow and on
-    another disk, it does not count (#842). Empty for less than `trifle` bytes."""
+    """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), looking through no link
+    (`directories`), as one may lead to a mount that died: what a retire keeps of a lane's folder and doctor
+    finds left (#687). What cannot be read counts as 0. Past `seconds` (MEASURED) it counts no further, and
+    says `at least`; what may lead to a mount, slow and on another disk, it does not count (#842). Empty where
+    `top` is no directory, and for less than `trifle` bytes."""
+    if os.path.islink(top) or not os.path.isdir(top):
+        return ""
     if mounted(Path(os.path.realpath(top))):
         return "an unknown size, as something may be mounted there"
     total, most, until = 0, "", time.monotonic() + (seconds or MEASURED)
-    for path in (os.path.join(at, name) for at, names, files in walk(top) for name in (*names, *files)):
+    for entry in (entry for _, _, entries, _, _ in directories(os.fspath(top)) for entry in entries):
         with contextlib.suppress(OSError):
-            total += os.lstat(path).st_blocks * 512
+            total += entry.stat(follow_symlinks=False).st_blocks * 512
         if time.monotonic() > until:
             most = "at least "
             break

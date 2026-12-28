@@ -1,7 +1,7 @@
 """The removal of a lane's worktree, the one cleanup of every refused start and every retire: its launch
 record completed for a start cut off (`completed`), the tree removed (`remove`), then its agent's temporary
-directories (`agent_tmp`), and what became of its own folder (`folder`); and a link
-check's refusal with its step (`cleared`)."""
+directories (`agent_tmp`), its own folder kept when asked (`keep`), and what became of it (`folder`); and a
+link check's refusal with its step (`cleared`)."""
 
 from __future__ import annotations
 
@@ -22,11 +22,22 @@ from steward import (
     safefiles,
     samefile,
 )
-from steward.refusals import Marked, Refusal, Written
+from steward.refusals import Marked, Refusal, Refused, Written
 
 # What a retire's line says of a folder it deleted (`folder`): counted for a second at most, as nobody waits
 # longer for a size, and nothing below a mebibyte, as an agent's own temporary files alone take some 100 KiB
 WEIGHED, TRIFLE = 1.0, 1 << 20
+
+
+def keep(root: Path, lane: str, own: Path) -> dict:
+    """The lane's launch record, told that every retire keeps its `own` folder (`lane retire --keep-scratch`);
+    refused, before anything is stopped, where that is gone or never was."""
+    if not filesystem.probe(stat.S_ISDIR, own, follow=False):
+        raise Refused(
+            f"lane {lane} has no scratch folder here to keep, so nothing was done; to retire it all the "
+            "same, leave --keep-scratch out"
+        )
+    return lanerecord.update_record(root, lane, keep_scratch=True)
 
 
 def folder(own: Path, took: str) -> str:
@@ -76,10 +87,10 @@ def undeleted(said: str, failed: tuple[str, OSError] | None) -> Marked:
     return Marked((f"{said} ({error.strerror or error})",)).marked("The first entry left", Written(entry))
 
 
-def mounted(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
+def mounted(root: Path, lane: str, launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
     """Why nothing of the lane is deleted, by steward or Orca, while something is mounted in what its retire
     deletes, or steward cannot tell (`filesystem.mounted`, #842); else none."""
-    for path in [*dispatch.resolved(launch), *agenttmp.agent_tmp(launch, environ)]:
+    for path in [*dispatch.resolved(launch), *agenttmp.retired_tmp(root, lane, launch, environ)]:
         if held := filesystem.mounted(path):
             said = f"the worktree {launch['worktree']}: steward deletes nothing of the lane"
             return [undeleted(said, held).then("; clear that, then retire the lane")]
@@ -104,7 +115,7 @@ def remove(
     # Before anything here reads through one, `lanetree.left` too, and Orca's `worktree rm` every registration
     if cause := linkcheck.followed(launch, registrations=True):
         return [(f"the worktree {worktree}: ", *cleared(cause, ", then retire the lane"))]
-    if held := mounted(launch, backend.environ) or lanetree.locked(Path(worktree), gitdir):
+    if held := mounted(root, lane, launch, backend.environ) or lanetree.locked(Path(worktree), gitdir):
         return held
     lanerecord.update_record(root, lane, removing=head)
     left = backend.remove(lane, root / "src" / launch["repo"], launch)
@@ -113,17 +124,17 @@ def remove(
     if not left:  # the MCP config steward rendered beside it (`mcp.arguments`), no lane's work
         with contextlib.suppress(OSError):
             Path(worktree).with_name(f"{Path(worktree).name}.mcp.json").unlink()
-    return left or agent_tmp(launch, backend.environ)
+    return left or agent_tmp(root, lane, launch, backend.environ)
 
 
-def agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
-    """Delete each of the lane's agent's temporary directories (`agenttmp.agent_tmp`), its sessions'
+def agent_tmp(root: Path, lane: str, launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
+    """Delete each of the lane's agent's temporary directories (`agenttmp.retired_tmp`), its sessions'
     scratchpads beside it first (`agenttmp.scratchpads`), giving the owner's bits back on each directory in
     it, and nothing else (#427, #589). Stops at the first it cannot delete, or whose scratchpads it cannot
     tell, as the directory itself may be all that names them, and returns what is left of it, by its cause,
     as `remove` does: a link at or above any of them, before it deletes one, or the first entry it could not
     delete, a name the lane chose, behind its marker."""
-    for tmp in agenttmp.agent_tmp(launch, environ):
+    for tmp in agenttmp.retired_tmp(root, lane, launch, environ):
         try:
             held = [*agenttmp.scratchpads(tmp, environ, restore=True), tmp]
         except Refusal as refused:

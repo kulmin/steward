@@ -621,8 +621,9 @@ takes descriptors.
   stopped once a removal of steward's took its tree (`removing`), with its own folder or one of its agent's
   temporary directories still there, its sessions' scratchpads too (`lane retire`, #427, #589, #842), naming
   the one-line cleanup: `steward lane retire <lane>` again, which deletes them. A folder a retire was told to
-  keep is named so, with what it takes, until it is gone (#892). Such a stopped lane's missing tree is no
-  `lane.worktree` failure: steward removed it, so no work is lost.
+  keep is named so, with what it takes, until it is gone, and where the lane's retire has not ended, the line
+  says that this command goes on with it and leaves the folder (#892). Such a stopped lane's missing tree is
+  no `lane.worktree` failure: steward removed it, so no work is lost.
 - **Lane folders** (`lane.folder`): the coordinator's `doctor` warns about each folder in `local/worktrees/`
   of no live lane, with what it takes on disk and the step that frees it (#687), a lane the log still calls
   running included, by steward's own liveness test, never the log (#694): never one a process works in or
@@ -917,14 +918,18 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   unnamed. A plain `lane retire`, which the launch record lets act even on a start refused before
   `lane.started`, removes what is left once that is cleared; a retire that cannot remove it all stops the lane
   (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
-  Once the tree is gone, the same removal deletes the lane's own folder and its agent's temporary directories,
-  which its launch record names (`tmp`), and nothing else, as nothing of steward's lives outside the root
+  Once the tree is gone, the same removal deletes the lane's own folder, where the root is now, and its agent's
+  temporary directories, which its launch record names (`tmp`), and nothing else, as nothing of steward's
+  lives outside the root
   (#427; 547 retired lanes' held about 610,000 inodes of a shared /tmp); a retire that keeps the lane keeps
   them, and names the folder and what it takes. One that deletes the folder names it with what it took, counted
-  for a second at most, from 1 MiB on (#892). `--keep-scratch` leaves the folder alone, for a lane that goes on
-  with the work: the launch record says so before anything is stopped (`keep_scratch`), so the retire that ends
-  one kept or cut off, an ack's or a park's too, leaves it as well, and only `lane retire` of the lane once
-  retired deletes it. A lane on another machine refuses the option, as home would never name a folder kept
+  for a second at most once the agent is stopped, from 1 MiB on, or whatever it took when an earlier retire
+  left or kept it (#892). `--keep-scratch` leaves the folder alone, for a lane that goes on with the work: the
+  launch record says so before anything is stopped (`keep_scratch`), and one thing alone deletes it then,
+  `lane retire` without the option, given once the lane's retire has ended (`park.retire_ended`): on record, in
+  the log and, for a park, recorded parked. So no ack or park does, nor a `lane retire` that ends one kept or
+  cut off, or that waited while another retired the lane. Where the folder is gone, or the lane has none here,
+  the option refuses, and so it does for a lane on another machine, as home would never name a folder kept
   there. Every lane, on either backend, Claude or Codex, gets the folder at its start, made anew,
   `<root>/local/t/<the lane id's last 8 characters>/` (`agenttmp.own_tmp`, #842), for all it makes outside its
   worktree; its brief names it (`Scratch`), and a start that cannot make it refuses, as where a lane put a

@@ -27,17 +27,16 @@ TMP_MOST = plaintmux.SOCKET_MOST - 45
 
 def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
     """The lane's agent's temporary directories, which a retire deletes: those its launch record names
-    (`tmp`), but the lane's own folder while a retire keeps it (`keep_scratch`); else Claude Code's own for
-    the tree, by 2.1.316's rule (DESIGN §2, `lane retire`), relative to the tree, under each temp root its
-    environment may name, none for Codex, which keeps none, each by its backend's rule. A plain lane's agent
-    has the environment its spawn gives it (`plainspawn.spawn`), as `environ` holds it, so its root is the one
-    Claude Code takes. An Orca lane's has the Orca app's, but for its own folder (`own_env`), which `environ`
-    holds but for what Claude Code's sandbox changed (`SANDBOX_RUNTIME`): on macOS, the per-user directory
-    launchd gives every app as `TMPDIR`, by `confstr`,
+    (`tmp`); else Claude Code's own for the tree, by 2.1.316's rule (DESIGN §2, `lane retire`), relative to
+    the tree, under each temp root its environment may name, none for Codex, which keeps none, each by its
+    backend's rule. A plain lane's agent has the environment its spawn gives it (`plainspawn.spawn`), as
+    `environ` holds it, so its root is the one Claude Code takes. An Orca lane's has the Orca app's, but
+    for its own folder (`own_env`), which `environ` holds but for what Claude Code's sandbox changed
+    (`SANDBOX_RUNTIME`): on macOS, the per-user directory launchd gives every app as `TMPDIR`, by `confstr`,
     which no `TMPDIR` changes; on Linux, under the sandbox, whose `TMPDIR` is its own, each root the agent's
     may be."""
     if launch.get("tmp") is not None:
-        return [Path(tmp) for tmp in launch["tmp"] if tmp != launch.get("keep_scratch")]
+        return [Path(tmp) for tmp in launch["tmp"]]
     if launch.get("agent") != "claude" or not launch.get("worktree"):
         return []
     names, own = [environ.get(name) for name in dispatch.TMP_NAMES], launch.get("backend") == "plain"
@@ -69,6 +68,15 @@ def own_tmp(root: Path, lane: str) -> Path:
     (#842): `<root>/local/t/` and the lane id's last 8 characters, 40 of its random bits, so short enough at
     most roots to be its commands' temporary directory too (`TMP_MOST`)."""
     return safefiles.local_dir(root) / "t" / lane[-8:]
+
+
+def retired_tmp(root: Path, lane: str, launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
+    """What a retire deletes beside the lane's tree: its own folder (`own_tmp`), unless one was told to keep
+    it (`keep_scratch`), where it is now, as the root may have moved since the record named it (#892); then
+    its agent's other directories (`agent_tmp`)."""
+    own = safefiles.real(root, own_tmp(root, lane))
+    others = [tmp for tmp in agent_tmp(launch, environ) if tmp.parts[-2:] != own.parts[-2:]]
+    return others if launch.get("keep_scratch") else [own, *others]
 
 
 def own_env(launch: Mapping, environ: Mapping[str, str]) -> dict[str, str]:

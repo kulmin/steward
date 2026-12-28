@@ -102,7 +102,7 @@ def retire(
     *,
     agent_stopped: bool = False,
     by_hand: bool = False,
-    keep_scratch: bool = False,
+    keep_scratch: bool | None = None,
     hosted: bool = False,
 ) -> int:
     """`lane retire` of `lane`, as its options say; the ack of its done too (`inboxack`)."""
@@ -233,7 +233,7 @@ ACTIONS = {
         environ,
         agent_stopped=args.agent_stopped,
         by_hand=args.by_hand,
-        keep_scratch=args.keep_scratch,
+        keep_scratch=None if args.hosted else args.keep_scratch,  # hosted, it may be an ack's
         hosted=args.hosted,
     ),
     "redispatch": redispatch.redispatch,

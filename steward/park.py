@@ -1,6 +1,6 @@
 """A parked lane: the digest of the start its park vouches for (`digested`), the record of the lanes vouched
-for (`vouched`, `vouching`), whether its park is recorded (`unrecorded`), and what a redispatch starts it
-again from (`briefed`, `Redispatch`)."""
+for (`vouched`, `vouching`), whether its park is recorded (`unrecorded`) and its retire over
+(`retire_ended`), and what a redispatch starts it again from (`briefed`, `Redispatch`)."""
 
 from __future__ import annotations
 
@@ -36,9 +36,14 @@ def unrecorded(root: Path, lane: str, launch: Mapping | None) -> bool:
     """Whether a park (`laneretire.retire`) recorded on this host's launch record, `launch`, the tip it
     checked, and the log holds no `lane.parked` of root's for the lane yet: a park cut off before its event,
     which `laneretire._parked` records."""
-    return bool(launch and launch.get("parked")) and not any(
-        row["kind"] == "lane.parked" and row["actor"] == "root" for row in lanes.history(root, lane)
-    )
+    return bool(launch and launch.get("parked")) and not lanes.logged(root, lane, "lane.parked")
+
+
+def retire_ended(root: Path, lane: str, launch: Mapping) -> bool:
+    """Whether the lane is retired with nothing of that left for another retire to end: on this host's launch
+    record, `launch`, in the log, and, where a park retired it, recorded parked."""
+    logged = launch.get("retired") and lanes.logged(root, lane, "lane.retired")
+    return bool(logged) and not unrecorded(root, lane, launch)
 
 
 class Redispatch(NamedTuple):

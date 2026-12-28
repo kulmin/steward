@@ -15,9 +15,9 @@ from helpers import steward
 from lanefixtures import git, kept
 from plainfixtures import AS_STEP, worktree_of
 from startfixtures import assert_retired_again_closes
-from systemfixtures import needs
+from systemfixtures import Cut, cut, needs
 
-from steward import agenttmp, cli, doctorlanes, filesystem, lanerecord, lanes, process
+from steward import agenttmp, cli, doctorlanes, filesystem, lanelock, lanerecord, lanerun, lanes, process
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -50,35 +50,73 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
     assert receipts == [receipt, receipt] and lab.status(lane) == "retired"
 
 
+def left_named(root):
+    """What doctor says of what the retires left."""
+    left = doctorlanes.agent_leftovers(root, lanerecord.records(root), dict(os.environ))
+    return ["".join(line) for line in left]
+
+
 def test_a_lanes_scratch_folder_is_deleted_with_a_word_or_kept_on_demand_until_it_is_retired_again(
     lab, monkeypatch, capsys
 ):
     # A coordinator lost what a fresh lane was to go on with, as no retire said it deletes the folder (#892).
-    # One told to keep it, but refused for work in the tree, has the ack that ends it keep it too.
+    # One told to keep it, but refused for work in the tree, has the ack that ends it keep it too. What was
+    # kept goes with a word however small, and with nothing left to keep, the option says so.
     monkeypatch.chdir(lab.root)
     deleted, handed = lab.worked("--kind", "author"), lab.worked("--kind", "author")
     gone, own = (agenttmp.own_tmp(lab.root, lane) for lane in (deleted, handed))
-    for folder in (gone, own):
-        (folder / "results").write_bytes(b"x" * (3 << 20))
+    (gone / "results").write_bytes(b"x" * (3 << 20))
+    (own / "results").write_text("a few\n")
+    weight, size = filesystem.disk_use(gone), filesystem.disk_use(own)
     draft = Path(worktree_of(lab, handed), "notes.txt")
     draft.write_text("draft")
     assert cli.main(["lane", "retire", handed, "--keep-scratch"]) == 1
     draft.unlink()
     capsys.readouterr()
     assert cli.main(["lane", "retire", deleted]) == cli.main(["lane", "retire", handed]) == 0
-    size = filesystem.disk_use(own)
-    said = f"retired {deleted}, its folder {gone} deleted ({size})\nretired {handed}, its folder {own} kept "
+    said = (
+        f"retired {deleted}, its folder {gone} deleted ({weight})\nretired {handed}, its folder {own} kept "
+    )
     assert capsys.readouterr().out == f"{said}({size})\n"
     assert not gone.exists() and (own / "results").is_file()
-
-    def named():
-        left = doctorlanes.agent_leftovers(lanerecord.records(lab.root), dict(os.environ))
-        return ["".join(line) for line in left]
-
-    (line,) = named()
-    assert f"its folder {own} kept as asked ({size})" in line and f"`steward lane retire {handed}`" in line
-    assert cli.main(["lane", "retire", handed]) == 0 and not own.exists() and named() == []
+    (line,) = left_named(lab.root)
+    assert f"its folder {own} kept as asked ({size})" in line
+    assert f"`steward lane retire {handed}` deletes it" in line
+    assert cli.main(["lane", "retire", handed]) == 0 and not own.exists() and left_named(lab.root) == []
     assert capsys.readouterr().out == f"{handed} is already retired, its folder {own} deleted ({size})\n"
+    assert cli.main(["lane", "retire", handed, "--keep-scratch"]) == 1
+    assert "no scratch folder here to keep" in capsys.readouterr().err
+
+
+def test_a_folder_a_retire_was_told_to_keep_is_deleted_by_no_retire_that_ends_or_overlaps_that_one(
+    lab, monkeypatch
+):
+    # A park run again deleted one, and so did an ack beside the retire told to keep it (#892). Doctor says
+    # of each state what the retire it names does there.
+    monkeypatch.chdir(lab.root)
+    lane, raced = lab.worked("--kind", "author"), lab.worked("--kind", "author")
+    own = agenttmp.own_tmp(lab.root, lane)
+    with monkeypatch.context() as patched:
+        cut(patched, lanes, "append", lambda root, lane, kind, *args, **kwargs: kind == "lane.retired")
+        with pytest.raises(Cut):
+            cli.main(["lane", "retire", lane, "--keep-scratch"])
+    for ends in ({}, {"parked": "ab" * 20}):  # that one cut off, then a park before its `lane.parked`
+        lanerecord.update_record(lab.root, lane, **ends)
+        (line,) = left_named(lab.root)
+        assert line.endswith("goes on with its retire, which has not ended, and leaves the folder")
+        assert cli.main(["lane", "retire", lane]) == 0 and own.is_dir()
+    assert lab.status(lane) == "parked"
+    assert lanerun.retire(lab.root, lane, dict(os.environ)) == 0 and own.is_dir()  # as an ack calls it
+    assert cli.main(["lane", "retire", lane, "--keep-scratch"]) == 0 and own.is_dir()
+    locked = lanelock.locked
+
+    def beside(root, lane):  # one told to keep the folder takes the lane's lock first
+        monkeypatch.setattr(lanelock, "locked", locked)
+        assert cli.main(["lane", "retire", lane, "--keep-scratch"]) == 0
+        return locked(root, lane)
+
+    monkeypatch.setattr(lanelock, "locked", beside)
+    assert cli.main(["lane", "retire", raced]) == 0 and agenttmp.own_tmp(lab.root, raced).is_dir()
 
 
 def test_a_retire_of_a_lane_receipted_in_another_form_writes_no_second_receipt(lab, monkeypatch):

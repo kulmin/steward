@@ -137,7 +137,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "--keep-scratch",
         action="store_true",
         help="leave the lane's scratch folder for whoever goes on with its work, and say where it is; "
-        "retiring the lane once more without this deletes it",
+        "once it is retired, retiring it again without this deletes it",
     )
     retire.add_argument(
         "--hosted",

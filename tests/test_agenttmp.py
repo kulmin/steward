@@ -260,7 +260,9 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     held = [scratch / "a" / top.name / "-w", scratch / "b" / top.name / "-w"]
     for each in (*held, held[0].with_name("-w-2")):
         (each / "session").mkdir(parents=True)
-    assert laneremove.agent_tmp({"agent": "claude", "tmp": list(map(str, held))}, {}) == []
+    assert (
+        laneremove.agent_tmp(tmp_path, "lane_01A", {"agent": "claude", "tmp": list(map(str, held))}, {}) == []
+    )
     assert not any(map(os.path.lexists, held)) and (held[0].with_name("-w-2") / "session").is_dir()
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delattr(os, "O_PATH", raising=False)
@@ -289,7 +291,7 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     try:
         assert agenttmp.agent_tmp(launch, sandboxed) == [mine]
         assert named("/w", sandboxed, backend="plain") == plain_own
-        assert laneremove.agent_tmp(launch, sandboxed) == []
+        assert laneremove.agent_tmp(tmp_path, "lane_01A", launch, sandboxed) == []
     finally:
         with contextlib.suppress(OSError):
             os.chmod(mine / "session", 0o700)
@@ -338,7 +340,7 @@ def test_a_retire_deletes_its_sessions_scratchpads_and_none_whose_owner_it_canno
         ({"CLAUDE_CONFIG_DIR": str(tmp_path)}, f"It could not look up: {tmp_path / 'projects'}"),
         (shared, "CLAUDE_CODE_PROJECT_DIR_NAME has Claude keep every tree's transcripts in one folder"),
     ):
-        (left,) = laneremove.agent_tmp(launch, elsewhere)
+        (left,) = laneremove.agent_tmp(tmp_path, "lane_01A", launch, elsewhere)
         assert said in "".join(left) and (top / ours / unprompted).is_dir()
         assert all(map(os.path.lexists, made.values()))
     os.chmod(made[transcribed] / "sealed", 0)
@@ -346,7 +348,7 @@ def test_a_retire_deletes_its_sessions_scratchpads_and_none_whose_owner_it_canno
     for unread in (projects / root, projects):  # whether another names a session, then which are the lane's
         os.chmod(unread, 0)
         try:
-            (left,) = laneremove.agent_tmp(launch, environ)
+            (left,) = laneremove.agent_tmp(tmp_path, "lane_01A", launch, environ)
         finally:
             os.chmod(unread, 0o700)
         assert "could not tell" in "".join(left) and f"It could not look up: {unread}" in "".join(left)
@@ -354,20 +356,20 @@ def test_a_retire_deletes_its_sessions_scratchpads_and_none_whose_owner_it_canno
     link = made[unprompted]
     link.rename(tmp_path / "outside")
     link.symlink_to(tmp_path / "outside")
-    (left,) = laneremove.agent_tmp(launch, environ)
+    (left,) = laneremove.agent_tmp(tmp_path, "lane_01A", launch, environ)
     assert f"{link} is a link" in "".join(left) and (top / ours / unprompted).is_dir()
     link.unlink()
     (tmp_path / "outside").rename(link)
     os.chmod(top / ours, 0)
-    assert laneremove.agent_tmp(launch, environ) == []
+    assert laneremove.agent_tmp(tmp_path, "lane_01A", launch, environ) == []
     gone = [top / ours, made.pop(transcribed), made.pop(unprompted)]
     assert not any(map(os.path.lexists, gone))
     assert all((path / "sealed").is_dir() for path in made.values()) and (top / live / living).is_dir()
     top.rename(tmp_path / "disk")
     top.symlink_to(tmp_path / "disk")
-    assert laneremove.agent_tmp(launch, environ) == []
+    assert laneremove.agent_tmp(tmp_path, "lane_01A", launch, environ) == []
     for path in gone[:2]:
         path.mkdir(0o500)
-        (left,) = laneremove.agent_tmp(launch, environ)
+        (left,) = laneremove.agent_tmp(tmp_path, "lane_01A", launch, environ)
         assert f"{top} is a link" in "".join(left) and stat.S_IMODE(path.stat().st_mode) == 0o500
         path.rmdir()

@@ -130,6 +130,8 @@ def test_a_lane_is_started_answered_and_retired_on_the_other_machine_from_home(l
     # The step a handoff names for it works, at home at once
     handoff = steward("handoff", cwd=lab.root)
     assert lane in handoff.stderr and "`steward lane retire <lane>`" in handoff.stderr
+    refused = retire(lab, lane, "--keep-scratch")  # as nothing here would name the folder kept there (#892)
+    assert refused.returncode == 1 and "without --keep-scratch" in refused.stderr
     assert retire(lab, lane).stdout == f"retired {lane}\n"
     assert lab.status(lane) == "retired" and lane not in steward("handoff", cwd=lab.root).stderr
     assert steward("expect", "list", cwd=lab.root).stdout == ""

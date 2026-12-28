@@ -65,9 +65,11 @@ def test_a_lanes_scratch_folder_is_deleted_with_a_word_or_kept_on_demand_until_i
     monkeypatch.chdir(lab.root)
     deleted, handed = lab.worked("--kind", "author"), lab.worked("--kind", "author")
     gone, own = (agenttmp.own_tmp(lab.root, lane) for lane in (deleted, handed))
-    (gone / "results").write_bytes(b"x" * (3 << 20))
+    # Beside a chain of directories, below which the count comes back up to it
+    (gone / "a" / "b" / "c" / "d" / "e").mkdir(parents=True)
+    (gone / "a" / "results").write_bytes(os.urandom(3 << 20))
     (own / "results").write_text("a few\n")
-    weight, size = filesystem.disk_use(gone), filesystem.disk_use(own)
+    weight, size = "3.0 MiB", filesystem.disk_use(own)
     draft = Path(worktree_of(lab, handed), "notes.txt")
     draft.write_text("draft")
     assert cli.main(["lane", "retire", handed, "--keep-scratch"]) == 1

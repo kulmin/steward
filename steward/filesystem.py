@@ -234,9 +234,10 @@ def disk_use(top: Path, *, seconds: float | None = None, trifle: int = 0) -> str
     if mounted(Path(os.path.realpath(top))):
         return "an unknown size, as something may be mounted there"
     total, most, until = 0, "", time.monotonic() + (seconds or MEASURED)
-    for entry in (entry for _, _, entries, _, _ in directories(os.fspath(top)) for entry in entries):
+    walked = directories(os.fspath(top))
+    for fd, entry in ((fd, entry) for _, fd, entries, *_ in walked if fd is not None for entry in entries):
         with contextlib.suppress(OSError):
-            total += entry.stat(follow_symlinks=False).st_blocks * 512
+            total += os.stat(entry.name, dir_fd=fd, follow_symlinks=False).st_blocks * 512
         if time.monotonic() > until:
             most = "at least "
             break
@@ -261,7 +262,8 @@ def directories(
     """Each directory at and below `top`, never through a link, bottom up, so each comes after all below it:
     what gives its path, until the next is asked for, at a cost that grows with its length, so a caller asks
     only for those it names; a descriptor open on it until then, or None when it cannot be opened; its
-    entries, each one's type read already, so asking it again never raises; why it could not be opened, or
+    entries, each one's type read already, so asking it again never raises, while any other look goes by its
+    name through that descriptor, as the one it was read under may be closed; why it could not be opened, or
     read to its end (listed in part, or an entry that cannot be read); and, when it could not be opened, its
     name and a descriptor on the directory it is in, open until the next is asked for (for `top`, `dir_fd`,
     which `top` is relative to when given, else None, as its name is its path), so it can be looked up again

@@ -14,7 +14,7 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from helpers import CHECKOUT, steward
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from plainfixtures import worktree_of
 
 from steward import (
@@ -67,7 +67,9 @@ def test_a_spawn_whose_record_fails_starts_no_agent_and_says_what_may_still_run(
     monkeypatch.setattr(process, "stop_group", unlisted)
     if path == "start":
         (lab.tmp / "spec.md").write_text("Do the thing.")
-        assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+        assert (
+            cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+        )
         lane = lab.events()[0]["subject"].removeprefix("lane:")
     elif path == "send":
         assert cli.main(["lane", "send", lane, "--body", "go on"]) == 1
@@ -145,7 +147,7 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
         patched.setattr(module, name, cut_off)
         patched.chdir(lab.root)
         with contextlib.nullcontext() if at == "refused" else pytest.raises(KeyboardInterrupt):
-            cli.main(["lane", "start", "--kind", "author", *how, "--spec", str(lab.tmp / "spec.md")])
+            cli.main(["lane", "start", *CHOSEN, "--kind", "author", *how, "--spec", str(lab.tmp / "spec.md")])
     (lane,) = set(lanerecord.records(lab.root)) - set(resumed)
     worktree = lanerecord.owned(lab.root, lane)["worktree"]
     if at == "refused":
@@ -200,7 +202,8 @@ def paused(root, lane, kind, *args, **kwargs):
         time.sleep(0.05)
     return append(root, lane, kind, *args, **kwargs)
 lanes.append = paused
-sys.exit(cli.main(["lane", "start", "--spec", "-", "--kind", "author"]))
+argv = ["lane", "start", "--model", "opus", "--effort", "high", "--spec", "-", "--kind", "author"]
+sys.exit(cli.main(argv))
 """
 
 

@@ -255,11 +255,15 @@ def test_the_default_wait_is_per_agent(lab):
 def test_lane_list_and_now_show_a_lane_whose_started_event_lacks_its_fields(lab, capsys):
     # A lane.started synced in without kind, repo or agent (a Codex lane's write to state/, a corrupt line)
     # is still listed, each missing field as a placeholder, rather than failing every later list (#483); and
-    # `steward now` (the viewer's overview too) shows its kind as that placeholder, never as `None`.
+    # `steward now` (the viewer's overview too) shows its kind as that placeholder, never as `None`. Both
+    # say of one that recorded no model or effort, as before #890, that it has none.
     lanes.append(lab.root, "lane_01BARE", "lane.started", {"backend": "plain"}, os.environ, by="root")
     assert laneshow.list_lanes(lab.root, argparse.Namespace(all=False, json=False), {}) == 0
-    assert capsys.readouterr().out == "lane_01BARE  -            starting  -  -  -\n"
-    assert "\nLive lanes\n  lane_01BARE  -  starting  -  " in steward("now", cwd=lab.root).stdout
+    assert capsys.readouterr().out == "lane_01BARE  -            starting  -  -  -  no model, no effort\n"
+    assert (
+        "\nLive lanes\n  lane_01BARE  -  no model, no effort  starting  -  "
+        in steward("now", cwd=lab.root).stdout
+    )
 
 
 def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own():

@@ -12,7 +12,7 @@ import plainfixtures
 import pytest
 from gitfixtures import denied
 from helpers import CHECKOUT, TIMEOUT, steward
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from plainfixtures import AS_STEP, worktree_of
 
 # The fixtures of the plain lane tests
@@ -31,7 +31,7 @@ def test_a_directory_git_cannot_read_refuses_before_any_deletion_until_git_sees_
     hide = f"mkdir -p {sub}/d && echo precious > {sub}/d/f && chmod {mode} {sub}"
     lane = lab.worked("--kind", "author", "--pr", "7", did=hide)
     worktree = Path(worktree_of(lab, lane))
-    resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", lane)
+    resume = ("lane", "start", *CHOSEN, "--spec", "-", "--kind", "author", "--pr", "7", "--resume", lane)
     retry = ("lane", "retire", lane) if command == "retire" else resume
     try:
         kept = steward(*retry, cwd=lab.root, stdin="Do the thing.")
@@ -80,7 +80,7 @@ def test_a_directory_git_cannot_open_whatever_the_reason_refuses_first_until_the
     lane = lab.worked("--kind", "author", "--pr", "7", did="echo staged > staged && git add staged")
     worktree = Path(worktree_of(lab, lane))
     limit = f"ulimit -n {files} && " if files else ""
-    resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", lane)
+    resume = ("lane", "start", *CHOSEN, "--spec", "-", "--kind", "author", "--pr", "7", "--resume", lane)
     argv = ["sh", "-c", limit + 'exec "$0" "$@"', CHECKOUT / "bin" / "steward"]
     argv += ["lane", "retire", lane] if command == "retire" else resume
     run = {"cwd": lab.root, "capture_output": True, "text": True, "input": "Do the thing."}

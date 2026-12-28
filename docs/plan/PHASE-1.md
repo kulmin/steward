@@ -222,7 +222,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     relaunch delivered it.
 - Coordinator commands: `steward lane start --kind author|gate|accept|investigate --repo <name>
   [--issue N] [--pr N] [--head <sha>] [--base <ref>] [--branch <name>] [--due <duration>]
-  [--agent claude|codex] [--model M] [--effort E] --spec -` (`--pr` and `--head` are required with `--kind gate`), `lane list|show`, `lane send`, `lane reply`, `lane retire`.
+  [--agent claude|codex] --model M --effort E --spec -` (`--pr` and `--head` are required with `--kind gate`), `lane list|show`, `lane send`, `lane reply`, `lane retire`.
 - Lane commands, run from inside the lane: `steward lane done --outcome succeeded|failed --body …`,
   `lane ask --question … [--options …] [--wait <s>]`, `lane ask --resume <id> [--wait <s>]`,
   `lane heartbeat --phase …`, `lane escalate`, `lane check`. `lane ask` prints the ask id first, flushed,

@@ -128,7 +128,10 @@ def run_root(args: argparse.Namespace) -> int:
                     os.environ["CLAUDE_CONFIG_DIR"] = home
             given, known = NO_IDE, {"home": str(environment.claude_dir(os.environ))}
         else:
-            argv = orcaargv.codex_args(project, root, servers, rendered, None, None, root=True)
+            effort = project.codex_effort or config.DEFAULT_CODEX_EFFORT
+            argv = orcaargv.codex_args(
+                project, root, servers, rendered, project.codex_model, effort, root=True
+            )
             argv += ["resume", args.again, *prompt] if args.again else prompt
             home = codexhome.codex_home(root, "root")
             codexhome.link_login(os.environ, home)

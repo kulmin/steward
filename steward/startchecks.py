@@ -1,7 +1,8 @@
 """What `steward lane start` checks before it makes anything, and the one form of its refusal: the checks
-themselves, which give the start what it makes the lane from (`checked`, `Checked`), the base and branch it
-starts on (`check_names`), the text the agent's input carries (`uncarried`), the room for one more lane on
-this host (`room`), and a failed start's refusal (`denied`)."""
+themselves, which give the start what it makes the lane from (`checked`, `Checked`), the model and effort it
+runs on (`lanemodel.chosen`), the base and branch it starts on (`check_names`), the text the agent's input
+carries (`uncarried`), the room for one more lane on this host (`room`), and a failed start's refusal
+(`denied`)."""
 
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from steward import (
     laneaction,
     lanebrief,
     lanelock,
+    lanemodel,
     lanerecord,
     lanes,
     lease,
@@ -260,6 +262,8 @@ class Checked(NamedTuple):
     pr: str | None  # the PR's branch, of a lane with --pr but a PR reader
     resumed: str | None  # the lane a resume stops
     agent: str
+    model: str
+    effort: str
     executable: str | None  # a plain lane's agent, found on PATH
     servers: tuple[mcp.Server, ...]  # the lane's MCP servers
     backend: dispatch.DispatchBackend
@@ -289,9 +293,7 @@ def checked(
         raise laneaction.UsageError(
             "--agent-stopped is for --resume: it says the resumed lane's agent is stopped"
         )
-    for option, value in (("--model", args.model), ("--effort", args.effort)):
-        if value is not None and refusals.escaped(value) != value:  # lane.started holds it, which is UTF-8
-            raise laneaction.UsageError(f"{option} {refusals.escaped(value)} is not UTF-8")
+    agent, model, effort = lanemodel.chosen(project, args)
     due = parse_duration(args.due) if args.due is not None else project.due[args.kind]
     repo = laneaction.repo(project, args.repo)
     # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
@@ -351,7 +353,6 @@ def checked(
     with room(root, project, environ, resumed) as full:
         if full:
             raise Refused(full)
-    agent = args.agent or project.agent
     if hosted:  # its machine needs no Orca, and its home reads the lane from the log alone
         chosen, reason = "plain", ()
     else:
@@ -398,6 +399,8 @@ def checked(
         pr,
         resumed,
         agent,
+        model,
+        effort,
         executable,
         servers,
         backend,

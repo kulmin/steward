@@ -15,7 +15,20 @@ import urllib.parse
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-from steward import cache, cachesearch, clock, config, inboxack, lanes, log, now, report, shapes, watch
+from steward import (
+    cache,
+    cachesearch,
+    clock,
+    config,
+    inboxack,
+    lanemodel,
+    lanes,
+    log,
+    now,
+    report,
+    shapes,
+    watch,
+)
 
 if TYPE_CHECKING:  # which imports this module
     from steward.view import Viewer
@@ -180,7 +193,8 @@ def _lane(viewer: Viewer, connection: sqlite3.Connection, lane: str) -> Html:
             ("Status", row["status"] + (f", {row['outcome']}" if row["outcome"] else "")),
             ("Where", now.where(row)),
             ("Issue", f"#{row['issue']}" if row["issue"] else "-"),
-            ("Backend and agent", f"{row['backend'] or '-'}, {row['agent'] or '-'} {row['model'] or ''}"),
+            ("Backend and agent", f"{row['backend'] or '-'}, {row['agent'] or '-'}"),
+            ("Model and effort", lanemodel.shown(row)),
             ("Started", local(row["started_at"])),
             ("Done", local(row["done_at"])),
             ("Retired", local(row["retired_at"])),

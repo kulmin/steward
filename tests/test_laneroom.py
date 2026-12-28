@@ -11,6 +11,7 @@ from pathlib import Path
 
 import plainfixtures
 import pytest
+from lanefixtures import CHOSEN
 from rootfixtures import limit_lanes
 from startfixtures import DEFAULT, ONE_STARTED
 from systemfixtures import set_memory, write_script
@@ -83,7 +84,7 @@ def test_lane_start_leaves_the_floor_of_available_memory_free_once_its_lane_has_
         if platform == "darwin":
             pages = {"SC_PHYS_PAGES": total * 2**20 // 2**14, "SC_PAGE_SIZE": 2**14}
             start.setattr(os, "sysconf", pages.__getitem__)
-        code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+        code = cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
     said = capsys.readouterr().err
     if refused:
         refused = f"the host has {available} MiB of memory available, and {refused}"
@@ -122,7 +123,7 @@ def test_a_start_refuses_once_another_held_the_lock_of_the_hosts_starts_too_long
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with locks.flocked(os.open(registry_path(os.environ).parent, os.O_RDONLY)):
-        code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+        code = cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
     said = "steward lane start: another `steward lane start` still holds the lock of this host's lane starts "
     said += "after 0.1 s, so this one starts no lane: try again later"
     if sys.platform.startswith("linux"):
@@ -183,7 +184,7 @@ def test_a_lane_is_live_on_the_host_from_its_record_until_nothing_runs_it(lab, m
     monkeypatch.setattr(lanerecord, "write_record", write_record)
     monkeypatch.setattr(plain, "add_worktree", add_worktree)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+    assert cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
     lane = capsys.readouterr().out.strip()
     lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
     live = [(lab.root, lane)]

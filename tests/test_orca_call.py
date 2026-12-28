@@ -16,6 +16,7 @@ import orcafixtures
 import pytest
 from faketools import FIXTURES, ORCA_FAKES
 from helpers import TIMEOUT
+from lanefixtures import CHOSEN
 from orcafixtures import KEY, KEY_WITHHELD, commands, flag, orca_calls
 from systemfixtures import write_script
 from wording import GITHUB_TOKEN, STEP, WITHHELD
@@ -48,7 +49,9 @@ def test_on_macos_init_doctor_and_lane_start_run_the_orca_of_orcas_app(
         assert f"registered in Orca: {lab.root}\n" in capsys.readouterr().out
         report = doctor.diagnose(None, dict(os.environ), lab.root)
         assert (report["orca"]["cli"], report["orca"]["reachable"]) == (str(app / "orca"), True)
-        assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+        assert (
+            cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+        )
     lane = capsys.readouterr().out.strip()
     assert lanerecord.record(lab.root, lane)["backend"] == "orca"
     assert "orchestration worker-start" in commands(lab)

@@ -44,6 +44,8 @@ HAS_TMUX = shutil.which("tmux") is not None
 # lane runs: twice the 30 s every healthy row met before #279, and short enough that a row whose agent hangs
 # fails inside CI's 20-minute job, whose suite takes up to about 15 min on a slow runner (#312, #347, #591).
 WAIT, WAIT_CAP = 30, 60
+# The model and effort a start names (`lanemodel.chosen`); one a test names itself, after these, wins
+CHOSEN = ("--model", "opus", "--effort", "high")
 COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
 OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the coordinator's
 GIT_ENV = {
@@ -115,7 +117,7 @@ class Lab:
         (self.root / "project.toml").write_text(text + extra)
 
     def start(self, *args, spec="Do the thing.", env=None):
-        return steward("lane", "start", "--spec", "-", *args, cwd=self.root, stdin=spec, env=env)
+        return steward("lane", "start", *CHOSEN, "--spec", "-", *args, cwd=self.root, stdin=spec, env=env)
 
     def started(self, *args, **kwargs):
         result = self.start(*args, **kwargs)
@@ -147,7 +149,7 @@ class Lab:
             patched.chdir(self.root)
             stand_in = SimpleNamespace(Popen=popen, DEVNULL=subprocess.DEVNULL)
             patched.setattr(plainspawn, "subprocess", stand_in)
-            assert cli.main(["lane", "start", *args, "--spec", str(spec)]) == 0
+            assert cli.main(["lane", "start", *CHOSEN, *args, "--spec", str(spec)]) == 0
         lane = said.getvalue().strip()
         try:
             agents[0].communicate(b"\n", timeout=WAIT_CAP)

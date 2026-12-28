@@ -8,7 +8,7 @@ import orcafixtures
 import pytest
 from faketools import ORCA_FAKES
 from helpers import steward
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from orcafixtures import STAYS, commands, data_of, flag, keeps, orca_calls, raw, worker_running
 from startfixtures import UNCARRIED
 from systemfixtures import write_script
@@ -44,7 +44,8 @@ def test_no_dispatch_reaches_a_lane_before_its_agent_sits_at_its_prompt(
     monkeypatch.setattr(orcastart, "PROMPT_WAIT", 1.0)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    start = ["lane", "start", "--kind", "author", "--agent", agent, "--spec", str(lab.tmp / "spec.md")]
+    start = ["lane", "start", *CHOSEN, "--kind", "author", "--agent", agent]
+    start += ["--spec", str(lab.tmp / "spec.md")]
     assert cli.main(start) == 1
     refusal = capsys.readouterr().err
     assert "a dialog" in refusal and all(part in refusal for part in said), refusal

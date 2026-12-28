@@ -11,7 +11,7 @@ import subprocess
 import plainfixtures
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward
-from lanefixtures import git, hold
+from lanefixtures import CHOSEN, git, hold
 from leasefixtures import machine, sync
 from logfixtures import report
 from prfixtures import review
@@ -236,7 +236,7 @@ def test_only_a_lane_of_the_same_repo_and_of_an_id_steward_writes_keeps_a_start_
 
 def test_the_same_start_given_twice_at_once_is_one_lane(lab, far, monkeypatch):
     monkeypatch.chdir(lab.root)
-    argv = ["lane", "start", "--kind", "author", "--environment", "far", "--spec", __file__]
+    argv = ["lane", "start", *CHOSEN, "--kind", "author", "--environment", "far", "--spec", __file__]
     new_id, others = lanes.new_id, []
 
     def between(environ):  # the first one found no lane, and has none on record yet
@@ -316,7 +316,8 @@ def test_the_ack_of_a_lanes_done_retires_it_on_its_machine_once_or_says_that_it_
     assert f"steward lane retire {lane}" in acked.stderr and "lane.retired" not in kinds(far, lane)
     assert f"if far is gone for good, `steward lane retire {lane} --by-hand`" in acked.stderr
     # The next drain retires it too (#825), and then nothing connects for it again
-    assert f"{lane}  author  done  " in (now := steward("now", cwd=lab.root).stdout) and inboxack.STEP in now
+    now = steward("now", cwd=lab.root).stdout
+    assert f"{lane}  author  opus, high  done  " in now and inboxack.STEP in now
     assert steward("inbox", "drain", cwd=lab.root).stdout == f"retired {lane}\n"
     assert kinds(far, lane).count("lane.retired") == 1
     before = connections(lab)

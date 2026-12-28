@@ -11,7 +11,7 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from helpers import steward
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from logfixtures import forge
 from plainfixtures import worktree_of
 from startfixtures import UNCARRIED, skill
@@ -36,7 +36,7 @@ def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
 def test_a_brief_that_is_not_utf8_refuses_before_any_worktree_process_or_event(lab):
     # On stdin, which steward reads as UTF-8 with surrogate escapes under any locale (here one whose stdin
     # Python reads strictly), as no event can hold.
-    start = ["lane", "start", "--kind", "author", "--spec", "-"]
+    start = ["lane", "start", *CHOSEN, "--kind", "author", "--spec", "-"]
     env = {"LC_ALL": "en_US.UTF-8"}
     result = steward(*start, cwd=lab.root, stdin=b"Do th\xe9 thing.\n", text=False, env=env)
     assert result.returncode == 1 and b"surrogates not allowed" in result.stderr
@@ -81,7 +81,9 @@ def test_a_root_that_is_not_utf8_is_refused_in_one_line_before_init_or_a_start_w
 
     local = sorted(path.relative_to(lab.root) for path in (lab.root / "local").rglob("*"))  # init's host id
     moved = lab.root.rename(tmp_path / "project\n\x1b[31m\udcff")  # a project moved under such a path
-    result = steward("lane", "start", "--kind", "author", "--spec", "-", cwd=moved, stdin="Do the thing.")
+    result = steward(
+        "lane", "start", *CHOSEN, "--kind", "author", "--spec", "-", cwd=moved, stdin="Do the thing."
+    )
     assert (result.returncode, result.stdout) == (1, "")
     assert result.stderr == (
         f"steward lane start: {tmp_path}/project\\n\\x1b[31m\\xff is not UTF-8, as a project root must be\n"

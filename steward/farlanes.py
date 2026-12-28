@@ -27,6 +27,7 @@ from steward import (
     hostedstart,
     laneaction,
     lanelock,
+    lanemodel,
     lanerecord,
     laneretire,
     lanes,
@@ -109,12 +110,15 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if resumed or args.hosted:
         raise laneaction.UsageError("--environment takes no --resume or --hosted")
     startchecks.check_head(args)
+    project = config.load(root)
+    _, model, effort = lanemodel.chosen(project, args)  # as that machine does, before anything is on record
     name, brief = args.environment, cli.read(args.spec, "--spec")
     given = ((option, getattr(args, option)) for option in OPTIONS)
     words = [f"--{option}={value}" for option, value in given if value is not None]
     scrub.check(b"\n".join([*(word.encode() for word in words), brief]))
-    repo = laneaction.repo(config.load(root), args.repo)
+    repo = laneaction.repo(project, args.repo)
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue, "machine": name}
+    refs |= {"model": model, "effort": effort}
     held = lease.hold(root, environ)
     if held is None:
         raise lease.Unheld("LEASE: this project has none, so no other machine starts a lane for it")

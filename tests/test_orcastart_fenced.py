@@ -8,6 +8,7 @@ from pathlib import Path
 import orcafixtures
 import pytest
 from helpers import steward
+from lanefixtures import CHOSEN
 from orcafixtures import commands, data_of, orca_calls, worker_running
 
 from steward import cli, orcaworkers
@@ -90,9 +91,8 @@ def test_a_start_cut_off_in_worker_start_stops_its_agent_and_keeps_its_work(lab,
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with pytest.raises(KeyboardInterrupt):
-        cli.main(
-            ["lane", "start", "--kind", "author", "--agent", "codex", "--spec", str(lab.tmp / "spec.md")]
-        )
+        start = ["lane", "start", *CHOSEN, "--kind", "author", "--agent", "codex"]
+        cli.main([*start, "--spec", str(lab.tmp / "spec.md")])
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
     lab.wait((worktree / "notes.txt").exists, what="the draft", lane=lane)

@@ -10,7 +10,7 @@ import subprocess
 import plainfixtures
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward
-from lanefixtures import git, hold
+from lanefixtures import CHOSEN, git, hold
 from leasefixtures import OTHER, Stopped, host, machine, sync
 from startfixtures import DEFAULT, ONE_STARTED
 from systemfixtures import set_memory, write_script
@@ -39,7 +39,7 @@ SHA = hashlib.sha256(BRIEF.encode()).hexdigest()
 
 def argv(root, home=OTHER, epoch=3, lane=LANE):
     hosted = (lane, home, str(epoch), SHA, hostedstart.shared(root, "author"))
-    return ("lane", "start", "--kind", "author", "--spec", "-", "--hosted", *hosted)
+    return ("lane", "start", *CHOSEN, "--kind", "author", "--spec", "-", "--hosted", *hosted)
 
 
 def start(root, *args, brief=BRIEF, **named):
@@ -87,7 +87,7 @@ def test_a_hosted_lane_runs_on_the_other_machine_without_orca_and_counts_at_its_
     lab.wait(lambda: "lane.exited" in [event["kind"] for event in events()], "the lane's end")
     assert events()[0]["kind"] == "log.reserved" and {event["epoch"] for event in events()} == {1}
     assert BRIEF in lab.call(1)["stdin"]
-    plain = steward("lane", "start", "--kind", "author", "--spec", "-", cwd=far, stdin=BRIEF)
+    plain = steward("lane", "start", *CHOSEN, "--kind", "author", "--spec", "-", cwd=far, stdin=BRIEF)
     assert plain.returncode == 1 and "LEASE: held by" in plain.stderr
     # At home, once its log is there: each event applied, so the lane shows as one of its own
     shutil.copytree(far / "state" / "blobs", lab.root / "state" / "blobs", dirs_exist_ok=True)

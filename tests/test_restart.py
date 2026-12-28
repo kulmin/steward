@@ -8,7 +8,7 @@ import sys
 
 import pytest
 from helpers import CHECKOUT
-from lanefixtures import plain_lab
+from lanefixtures import CHOSEN, plain_lab
 
 from steward import lanerecord, restart
 
@@ -46,7 +46,7 @@ def test_a_lane_start_and_retire_wait_while_a_restart_runs(lab):
         return lanerecord.record(lab.root, lane[0]).get("retired")
 
     for argv, done in [
-        (["lane", "start", "--kind", "author", "--issue", "1", "--spec", "-"], started),
+        (["lane", "start", *CHOSEN, "--kind", "author", "--issue", "1", "--spec", "-"], started),
         (["lane", "retire"], retired),
     ]:
         with restart.holding([lab.root]) as alone:

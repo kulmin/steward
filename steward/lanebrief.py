@@ -78,13 +78,13 @@ def preamble(
     if sandboxed:  # the stale state the git root's lock leaves (#167), which the lane's own git dir holds
         lines.append(
             "- Git: your sandbox cannot delete a ref in a files-format repository, because git takes that "
-            "lock in the git directory's root, which stays read-only. So a rebase, cherry-pick, revert or "
-            "merge leaves its state behind, `git status` reports it still in progress and the next commit "
-            "can take a picked commit's author: after each one ends, finished or aborted, run "
-            '`(cd "$(git rev-parse --git-dir)" && '
-            "rm -f CHERRY_PICK_HEAD REBASE_HEAD REVERT_HEAD AUTO_MERGE)`. Avoid `branch -D`, `branch -m`, "
-            "`fetch --prune` and a `stash pop` or `stash drop` of the last entry, which fail or leave their "
-            "ref behind"
+            "lock in the git directory's root, which stays read-only. So with a git older than 2.98.0 a "
+            "rebase, cherry-pick, revert or merge leaves its state behind, `git status` reports it still in "
+            "progress and the next commit can take a picked commit's author: after each one ends, finished "
+            'or aborted, run `(cd "$(git rev-parse --git-dir)" && '
+            "rm -f CHERRY_PICK_HEAD REBASE_HEAD REVERT_HEAD AUTO_MERGE)`, which does no harm with a newer "
+            "git. With any git, avoid `branch -D`, `branch -m`, `fetch --prune` and a `stash pop` or `stash "
+            "drop` of the last entry, which fail or leave their ref behind"
         )
     # The lane's to run, never steward's, so a build file a lane wrote runs only with what the lane has.
     if repo.setup:

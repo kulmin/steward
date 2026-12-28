@@ -104,8 +104,8 @@ def test_a_commit_and_push_in_a_lane_worktree_write_only_what_its_sandbox_grants
 def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clean(lab, operation):
     # In Codex's own sandbox, with the roots its launch grants, a conflicted cherry-pick, rebase or revert in
     # a files-format repo, resolved and continued, then the preamble's clean-up, leaves no pseudo-ref and the
-    # next commit is the lane's own (#167). /tmp, which holds this repo, stays read-only, as it holds no
-    # real repo.
+    # next commit is the lane's own (#167), while a branch's deletion fails, whatever the git (#895). /tmp,
+    # which holds this repo, stays read-only, as it holds no real repo.
     lab.configure(backend="plain")
     lane = lab.started("--kind", "author", "--agent", "codex")
     lab.wait_kind(lane, "lane.exited")
@@ -125,7 +125,7 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
     script = (
         f"! git {operation} side && echo resolved > README && git add README && "
         f"GIT_EDITOR=true git {operation} --continue && {clean[1]} && "
-        "echo next > next && git add next && git commit --quiet -m next"
+        "echo next > next && git add next && git commit --quiet -m next && ! git branch -D side"
     )
     sandbox = [CODEX, "sandbox", "-c", 'sandbox_mode="workspace-write"']
     sandbox += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}"]
@@ -135,7 +135,7 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
     ran = subprocess.run(sandbox, cwd=tree, env=env, capture_output=True, text=True, timeout=TIMEOUT)
 
     assert ran.returncode == 0, ran.stderr
-    assert "packed-refs.lock" in ran.stderr  # the sandbox did keep git from deleting
+    assert "packed-refs.lock" in ran.stderr  # the sandbox did keep git from deleting a ref
     gitdir = Path(lanerecord.owned(lab.root, lane)["gitdir"])
     pseudo = ("CHERRY_PICK_HEAD", "REBASE_HEAD", "REVERT_HEAD", "AUTO_MERGE")
     assert [name for name in pseudo if (gitdir / name).exists()] == []

@@ -1377,8 +1377,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   The profile is TOML, which names only UTF-8 paths, and Codex reads `*`, `?`, `[`
   and `]` in a profile's path as a glob, with no escape (a write grant on one refuses Codex's start, and a
   deny on one misses the path itself), so a Codex lane's start whose root or git directory holds either is
-  refused, naming the path. Its environment holds no `TMUX` or `TMUX_PANE`
-  either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the network grant still
+  refused, naming the path. Its approval policy is `never`, at its launch and each relaunch, so Codex refuses a
+  command its model asks to run outside the sandbox. Unset, Codex's default decides: codex-cli 0.177.4 refused,
+  but since 0.180.0 a reviewer model may allow it, and it runs outside (#896). A Codex Orca lane and a Codex
+  root have no sandbox to leave: `--dangerously-bypass-approvals-and-sandbox` is full access with the policy
+  `never`, over any config file (read in 0.180.0's source), and a plain `codex` at the root gets both from the
+  root's file, where a value the owner set stays (`noask.CODEX_ROOT`, below). A plain lane's environment holds
+  no `TMUX` or `TMUX_PANE` either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the
+  network grant still
   reaches is a known limit (below). Neither inherits the user-global MCP servers: Claude launches with
   a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
   the worktree, never in it, so it cannot change a tracked file or be committed), each of the role's servers
@@ -1510,7 +1516,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   2026-11-08); headless `claude -p` offers no AskUserQuestion at all, and gets the deny all the same. That
   interactive Codex, as an Orca lane runs it, offers neither tool under the `-c` was not probed: it takes the
   `-c` that `steward root --agent codex` passes too. Approval prompts are no question to the owner here:
-  `codex exec` never asks, and an Orca lane and a Codex root run in the bypass mode Orca gives its agents.
+  a plain Codex lane's approval policy is `never`, and an Orca lane and a Codex root run in the bypass mode
+  Orca gives its agents.
 - **The agent is chosen, never guessed.** `--agent claude|codex` defaults to `dispatch.agent` in
   `project.toml` (default `claude`), never to the agent the coordinator happens to run in, so a lane started
   from a plain shell is deterministic.
@@ -1973,14 +1980,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     lane would stay unsandboxed anyway. A Codex lane can create and update refs but cannot delete one in a
     files-format repo (#165): a ref deletion takes `packed-refs.lock` in the git directory's root, which is not
     granted, because granting it would also grant `config` and `hooks`, which stay read-only. So any git
-    operation that has to delete a ref fails or leaves it behind: a rebase, cherry-pick or revert, with or
-    without conflicts, leaves `CHERRY_PICK_HEAD` (a rebase also `REBASE_HEAD`, a revert `REVERT_HEAD`), and
-    `git status` reports it still in progress and the next commit can take the picked commit's author; a
-    merge leaves `AUTO_MERGE`; and `branch -D`, `branch -m`, `fetch --prune` and the last `stash pop` or
-    `stash drop` fail or leave their ref. These pseudo-refs lie in the lane's own git directory, which it
-    writes, so a Codex lane's preamble tells it to remove them after each such operation and to avoid the
-    rest (#167). Codex's macOS sandbox (Seatbelt) grants the same writable roots as its Linux one, so the
-    limit and the remedy are the same there. A reftable-format repo has no such limit, because every ref
+    operation that has to delete a ref fails or leaves it behind: `branch -D`, `branch -m`, `fetch --prune` and
+    the last `stash pop` or `stash drop` fail or leave their ref. Git 2.98.0 deletes a pseudo-ref without that
+    lock (#895), but with an older git a rebase, cherry-pick or revert, with or without conflicts, leaves
+    `CHERRY_PICK_HEAD` (a rebase also `REBASE_HEAD`, a revert `REVERT_HEAD`), and `git status` reports it still
+    in progress and the next commit can take the picked commit's author; a merge leaves `AUTO_MERGE`. These
+    pseudo-refs lie in the lane's own git directory, which it writes, so a Codex lane's preamble tells it to
+    remove them after each such operation, harmless where git already did, and to avoid the rest (#167). Codex's macOS
+    sandbox (Seatbelt) grants the same writable roots as its Linux one, so the limit and the remedy are the
+    same there. A reftable-format repo has no such limit, because every ref
     write stays under `reftable`.
   - A repository that borrows objects from another (`objects/info/alternates`, as `clone --reference` or
     `--shared` writes it) starts no lane: a lane may write that file, so steward cannot tell the owner's

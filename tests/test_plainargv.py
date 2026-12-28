@@ -110,7 +110,7 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
     lane = lab.started("--kind", "author", "--agent", "codex")
     lab.wait_kind(lane, "lane.exited")
     launch = lab.call(1)
-    clean = re.search(r"`([^`]*rm -f[^`]*)`", launch["stdin"])
+    clean = re.search(r"`(find [^`]* -delete)`", launch["stdin"])
     assert clean, "the preamble gives no clean-up"
     roots = [
         path for path, access in codex_profile(launch["argv"]).items() if access == "write" and path[0] == "/"
@@ -221,8 +221,8 @@ for socket in map(os.path.realpath, {list(map(str, sockets))!r}):
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_a_plain_lane_launches_with_exactly_its_role_s_mcp_servers_and_records_them(lab, agent):
     # The project selects three servers, the author's set names one: its agent gets that one alone, Claude
-    # with its tools allowed beside the fixed list and nothing more, Codex as `-c` overrides, and lane.started
-    # names it (DESIGN §7 items 4 and 6).
+    # with its tools allowed beside the fixed list and nothing more, Codex as `-c` overrides, its tools
+    # allowed too, and lane.started names it (DESIGN §7 items 4 and 6).
     lab.configure(backend="plain", agent=agent)
     toml = lab.root / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
@@ -243,7 +243,8 @@ def test_a_plain_lane_launches_with_exactly_its_role_s_mcp_servers_and_records_t
     else:
         overrides = [value for value in argv if value.startswith("mcp_servers.")]
         servers = tomllib.loads("\n".join(overrides))["mcp_servers"]
-        assert len(overrides) == 3 and argv.index(overrides[0]) > argv.index("--ignore-user-config")
+        assert servers["dokploy-staging"]["default_tools_approval_mode"] == "approve"
+        assert len(overrides) == 4 and argv.index(overrides[0]) > argv.index("--ignore-user-config")
     assert list(servers) == ["dokploy-staging"]
     assert servers["dokploy-staging"]["env"] == {"STEWARD_PROJECT": str(lab.root), "STEWARD_LANE": lane}
 

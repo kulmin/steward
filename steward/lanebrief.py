@@ -50,7 +50,8 @@ def preamble(
     whether that is its commands' temporary directory (`temporary`), the setup it runs first, as written, in a
     fence longer than any run of backticks it holds, what of its work was `taken` back from GitHub
     (`dispatch.Adopted`), and, in Codex's sandbox (`sandboxed`), what that setup may write
-    (`plainargv.launch_args`) and how the lane clears the git state its sandbox keeps git from deleting."""
+    (`plainargv.launch_args`), how the lane clears the git state its sandbox keeps git from deleting, and how
+    it removes files, as Codex refuses a forced `rm`."""
     if target.mode == "detached":
         checkout = f"{target.sha} (detached, on no branch: PR #{pr}'s exact head)"
     elif target.mode == "pr-branch":
@@ -81,10 +82,13 @@ def preamble(
             "lock in the git directory's root, which stays read-only. So with a git older than 2.98.0 a "
             "rebase, cherry-pick, revert or merge leaves its state behind, `git status` reports it still in "
             "progress and the next commit can take a picked commit's author: after each one ends, finished "
-            'or aborted, run `(cd "$(git rev-parse --git-dir)" && '
-            "rm -f CHERRY_PICK_HEAD REBASE_HEAD REVERT_HEAD AUTO_MERGE)`, which does no harm with a newer "
-            "git. With any git, avoid `branch -D`, `branch -m`, `fetch --prune` and a `stash pop` or `stash "
-            "drop` of the last entry, which fail or leave their ref behind"
+            'or aborted, run `find "$(git rev-parse --git-dir)" -maxdepth 1 \\( -name CHERRY_PICK_HEAD -o '
+            "-name REBASE_HEAD -o -name REVERT_HEAD -o -name AUTO_MERGE \\) -delete`, which does no harm "
+            "with a newer git. With any git, avoid `branch -D`, `branch -m`, `fetch --prune` and a `stash "
+            "pop` or `stash drop` of the last entry, which fail or leave their ref behind"
+        )
+        lines.append(
+            "- Removals: Codex refuses `rm -f` and `rm -rf` anywhere; in your worktree use `rm -r <path>`"
         )
     # The lane's to run, never steward's, so a build file a lane wrote runs only with what the lane has.
     if repo.setup:

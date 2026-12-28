@@ -1,6 +1,6 @@
 """The removal of a lane's worktree, the one cleanup of every refused start and every retire: its launch
 record completed for a start cut off (`completed`), the tree removed (`remove`), then its agent's temporary
-directories (`agent_tmp`), its own folder kept when asked (`keep`), and what became of it (`folder`); and a
+directories (`agent_tmp`), its own folder kept when asked (`mark`), and what became of it (`folder`); and a
 link check's refusal with its step (`cleared`)."""
 
 from __future__ import annotations
@@ -29,29 +29,36 @@ from steward.refusals import Marked, Refusal, Refused, Written
 WEIGHED, TRIFLE = 1.0, 1 << 20
 
 
-def keep(root: Path, lane: str, own: Path) -> dict:
-    """The lane's launch record, told that every retire keeps its `own` folder (`lane retire --keep-scratch`);
-    refused, before anything is stopped, where that is gone or the record names none (`tmp`)."""
-    named = (lanerecord.record(root, lane) or {}).get("tmp")
-    if not named or not filesystem.probe(stat.S_ISDIR, own, follow=False):
+def mark(root: Path, lane: str, keep: bool) -> dict:
+    """The lane's launch record, told whether every retire keeps its own folder (`lane retire --keep-scratch`,
+    `--drop-scratch`); to `keep` one that is gone, or that the record names none (`tmp`), is refused before
+    anything is stopped."""
+    own, named = agenttmp.own_tmp(root, lane), (lanerecord.record(root, lane) or {}).get("tmp")
+    if keep and not (named and filesystem.probe(stat.S_ISDIR, own, follow=False)):
         raise Refused(
             f"lane {lane} has no scratch folder here to keep, so nothing was done; to retire it all the "
             "same, leave --keep-scratch out"
         )
-    return lanerecord.update_record(root, lane, keep_scratch=True)
+    return lanerecord.update_record(root, lane, keep_scratch=keep)
 
 
-def folder(own: Path, took: str) -> str:
-    """The clause of a retire's line on the lane's own folder (`agenttmp.own_tmp`): kept, with what it takes
-    now, or deleted, with what it `took` before, empty for a trifle; else empty, as when steward cannot look
-    at it."""
+def folder(root: Path, lane: str, took: str = "") -> str:
+    """The clause of a retire's or doctor's line on the lane's own folder (`agenttmp.own_tmp`): kept, with
+    what it takes now and, where a retire was told to keep it, the one command that deletes it; or deleted,
+    with what it `took` before, empty for a trifle; else empty, as when steward cannot look at it."""
+    own = agenttmp.own_tmp(root, lane)
     try:
         there = stat.S_ISDIR(os.lstat(own).st_mode)
     except FileNotFoundError:
         return f", its folder {own} deleted ({took})" if took else ""
     except OSError:  # a network mount that died, say
         return ""
-    return f", its folder {own} kept ({filesystem.disk_use(own)})" if there else ""
+    if not there:
+        return ""
+    if (lanerecord.record(root, lane) or {}).get("keep_scratch"):
+        step = f"once nothing in it is needed, `steward lane retire {lane} --drop-scratch` deletes it"
+        return f", its folder {own} kept as asked ({filesystem.disk_use(own)}; {step})"
+    return f", its folder {own} kept ({filesystem.disk_use(own)})"
 
 
 def cleared(cause: tuple[str, ...], step: str) -> Marked:

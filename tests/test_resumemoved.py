@@ -128,10 +128,8 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         # The folder a retire kept is named where it is now, and goes by the step doctor gives (#892)
         (left,) = [each["detail"] for each in report["checks"] if each["name"] == "lane.tmp"]
         own = agenttmp.own_tmp(new, lane)
-        assert (
-            f"its folder {own} kept as asked" in left and f"`steward lane retire {lane}` deletes it" in left
-        )
-        assert cli.main(["lane", "retire", lane]) == 0 and not own.exists()
+        assert f"its folder {own} kept as asked" in left and f"retire {lane} --drop-scratch` deletes" in left
+        assert cli.main(["lane", "retire", lane, "--drop-scratch"]) == 0 and not own.exists()
         # The parked lane starts again at the new path
         redone = steward("lane", "redispatch", lane, cwd=new)
         assert redone.returncode == 0, redone.stderr

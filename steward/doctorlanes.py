@@ -21,11 +21,11 @@ from steward import (
     lanelive,
     lanelock,
     lanerecord,
+    laneremove,
     lanes,
     lanetree,
     log,
     orcatree,
-    park,
     process,
     refusals,
     samefile,
@@ -82,16 +82,8 @@ def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, st
     for lane, launch in launches.items():
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
         state = "retired" if launch.get("retired") else "stopped, its worktree removed"
-        own, retire = agenttmp.own_tmp(root, lane), f"`steward lane retire {lane}`"
-        if gone and launch.get("keep_scratch") and (size := filesystem.disk_use(own)):
-            step: tuple[str, ...]
-            step = (f"{retire} goes on with its retire, which has not ended, and leaves the folder",)
-            try:
-                if park.retire_ended(root, lane, launch):
-                    step = (f"once nothing in it is needed, {retire} deletes it, or says why not",)
-            except log.ERRORS as error:  # as in `unretired`
-                step = refusals.parts(error)
-            found.append((f"{lane} is {state}, its folder {own} kept as asked ({size}): ", *step))
+        if gone and launch.get("keep_scratch") and (kept := laneremove.folder(root, lane)):
+            found.append((f"{lane} is {state}{kept}",))
         for tmp in agenttmp.retired_tmp(root, lane, launch, environ) if gone else ():
             try:
                 held = [*agenttmp.scratchpads(tmp, environ), tmp]

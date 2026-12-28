@@ -233,7 +233,7 @@ ACTIONS = {
         environ,
         agent_stopped=args.agent_stopped,
         by_hand=args.by_hand,
-        keep_scratch=None if args.hosted else args.keep_scratch,  # hosted, it may be an ack's
+        keep_scratch=args.keep_scratch,
         hosted=args.hosted,
     ),
     "redispatch": redispatch.redispatch,

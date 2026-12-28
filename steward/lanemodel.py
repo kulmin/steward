@@ -9,8 +9,8 @@ import sqlite3
 
 from steward import config, dispatch, laneaction
 
-# Where the coordinator reads which model and effort a task needs, named by its path, as a running session may
-# have loaded the skill of an older steward
+# Where the coordinator reads how to choose the model and effort a task needs, named by its path, as a running
+# session may have loaded the skill of an older steward
 MODEL_CHOICE = dispatch.CHECKOUT / "skills" / "steward-dispatch" / "SKILL.md"
 # Claude Code's levels. It takes `ultracode` too, which is `xhigh` with workflows on and no level, and runs on
 # its default at any other word, with no more than a warning
@@ -21,25 +21,23 @@ CLAUDE_MODELS = re.compile(r"opus|sonnet|haiku|claude-(?:opus|sonnet|haiku)-[0-9
 
 
 def chosen(project: config.Config, args: argparse.Namespace) -> tuple[str, str, str]:
-    """The lane's agent, and the model and effort the coordinator chose for its task: the options', else, for
-    Codex, project.toml's. Refused without either, so no lane runs on what nobody chose, and on a model no
-    lane may have: for Claude any but `CLAUDE_MODELS`, for Codex, whose names are open, Fable (#890)."""
+    """The lane's agent, and the model and effort the coordinator chose for its task, the options'. Refused
+    without either, whatever the agent, so no lane runs on what nobody chose (#900), and on a model no lane
+    may have: for Claude any but `CLAUDE_MODELS`, for Codex, whose names are open, Fable (#890)."""
     laneaction.check_utf8(args, "model", "effort")
     agent = args.agent or project.agent
     codex = agent == "codex"
-    model = args.model or (project.codex_model if codex else "")
-    effort = args.effort or (project.codex_effort if codex else "")
-    table = f"by the task, from the table under Model choice in {MODEL_CHOICE}"
+    model, effort = args.model or "", args.effort or ""
+    guidance = f"for the task by the provider's own current guidance: see Model choice in {MODEL_CHOICE}"
     given = {"--model": model, "--effort": effort}
     if missing := [option for option, value in given.items() if not value.strip()]:
-        toml = ", or set plain.codex_model and plain.codex_effort in project.toml" if codex else ""
         raise laneaction.UsageError(
             f"no {' and no '.join(missing)} chosen, and a lane never runs on a default: pass --model and "
-            f"--effort, both chosen {table}{toml}"
+            f"--effort, both chosen {guidance}"
         )
     if not codex and effort not in CLAUDE_EFFORTS:
         raise laneaction.UsageError(
-            f"--effort {effort!r} is none of {', '.join(CLAUDE_EFFORTS)}: pass one of them, chosen {table}"
+            f"--effort {effort!r} is none of {', '.join(CLAUDE_EFFORTS)}: pass one of them, chosen {guidance}"
         )
     if "fable" in model.lower() if codex else not CLAUDE_MODELS.fullmatch(model):
         rule = (
@@ -49,7 +47,7 @@ def chosen(project: config.Config, args: argparse.Namespace) -> tuple[str, str, 
             "never on Fable"
         )
         raise laneaction.UsageError(
-            f"the model is {model!r}, and {rule}: pass another with --model, chosen {table}"
+            f"the model is {model!r}, and {rule}: pass another with --model, chosen {guidance}"
         )
     return agent, model, effort
 

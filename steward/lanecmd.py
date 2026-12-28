@@ -71,13 +71,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument("--agent", choices=config.AGENTS, help="default: dispatch.agent in project.toml")
     start.add_argument(
         "--model",
-        help="the model family the task needs, by steward-dispatch's Model choice, never "
-        "Fable (required, unless a Codex lane has project.toml's plain.codex_model)",
+        help="the model family the provider's own guidance recommends for the task, by steward-dispatch's "
+        "Model choice, never Fable (required)",
     )
     start.add_argument(
         "--effort",
-        help="the reasoning effort the task needs, by the same table (required, unless a "
-        "Codex lane has project.toml's plain.codex_effort)",
+        help="the reasoning effort that guidance recommends for the task (required)",
     )
     start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
     start.add_argument(

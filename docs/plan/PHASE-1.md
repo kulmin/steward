@@ -198,7 +198,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     list (`Bash Read Edit Write Glob Grep`) lives in `project.toml` per lane kind. `lane start` generates the
     per-role MCP config next to the worktree, never in the checkout; in phase 1 it is empty for every role,
     and §7's renderer fills it in phase 1b without changing the flags (for Codex as `-c mcp_servers.…`
-    overrides). `project.toml` sets Claude's allowed tools and a Codex lane's model and effort.
+    overrides). `project.toml` sets Claude's allowed tools; the start names the model and effort.
     `--agent` defaults to `dispatch.agent` in `project.toml` (default `claude`), never to the agent the coordinator runs in;
   - the process: `steward lane supervise <lane>` (internal) runs the agent, in a tmux session
     `steward-<lane>` when tmux exists, else as a background process; either way it tees the agent's stdout to

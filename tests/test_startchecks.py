@@ -25,7 +25,7 @@ lab = plainfixtures.lab
 
 
 def test_a_missing_snippet_refuses_before_any_worktree_process_or_event(lab):
-    lab.configure(author=["touch-it-move-it", "absent"])
+    lab.configure(author=["checks-in-services", "absent"])
     result = lab.start("--kind", "author")
     assert result.returncode == 1 and "absent" in result.stderr
     assert lab.events() == []
@@ -50,7 +50,7 @@ def test_a_control_character_in_the_agents_input_refuses_the_start_in_one_line_b
     lab, spec, rule, setup, refused
 ):
     # Orca's worker start fails on one with no word of why; the plain backend refuses it the same.
-    (lab.root / "rules" / "touch-it-move-it.md").write_text(rule)
+    (lab.root / "rules" / "checks-in-services.md").write_text(rule)
     lab.configure(setup=setup)
     result = lab.start("--kind", "author", spec=spec)
     assert result.returncode == 1 and result.stderr.count("\n") == 1 and refused in result.stderr

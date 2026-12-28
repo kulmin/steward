@@ -1,5 +1,5 @@
 """A root moved to a case-renamed path by the runbook's steps, resume among them, works there and nothing
-leads to the old path; and the owner's two renames, one after the other, leave doctor clean."""
+leads to the old path; and two renames, one after the other, leave doctor clean."""
 
 import json
 import os
@@ -24,7 +24,7 @@ syncthing = resumefixtures.syncthing
 
 
 # The case rename of #472: a root of the test's `~/Projects`, as `init` makes one there
-@pytest.mark.parametrize("project", ["home/Projects/freightclaims"], indirect=True)
+@pytest.mark.parametrize("project", ["home/Projects/my-app"], indirect=True)
 def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_and_nothing_leads_to_the_old(
     lab, syncthing, monkeypatch, capsys, fake_bin
 ):
@@ -37,7 +37,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         **COORDINATOR,
     }.items():
         monkeypatch.setenv(name, str(value))
-    old, new = lab.root, lab.projects / "FreightClaims"
+    old, new = lab.root, lab.projects / "My-App"
     # What init made at the old path, in its Orca terminal: the Orca repos, the memory link and steward's
     # block of `.stignore`; a note in the root's memory, and one in the clone's, which Claude keys by its path
     coordinating(monkeypatch, old)
@@ -46,7 +46,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
     clone = claude_memory(old / "src" / "app", os.environ)
     clone.mkdir(parents=True)
     (clone / "note.md").write_text("the clone's\n")
-    assert "/freightclaims/local\n" in (lab.projects / ".stignore").read_text()
+    assert "/my-app/local\n" in (lab.projects / ".stignore").read_text()
     lab.set_behaviour(PARKS)
     lane = lab.started("--kind", "author", "--issue", "472")
     branch = f"steward/{lane.lower()}"
@@ -115,7 +115,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         # Resumed only once the block names the new path, so no scan ever reads the moved root's own files
         folder, resumed, ignores = syncthing.patched[-1]
         assert (folder, resumed) == ("projects", False) and len(syncthing.patched) == 2
-        assert "/FreightClaims/local\n" in ignores and "/freightclaims/" not in ignores
+        assert "/My-App/local\n" in ignores and "/my-app/" not in ignores
         syncthing.connected = True
         resume(capsys)
         assert moved() == [("FAIL", detail) for detail in in_orca]
@@ -162,16 +162,14 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
             return path.read_text() if path.is_file() else ""
 
         assert not [path for path in machine if str(old) in f"{path}\n{held(path)}"]
-        assert "/freightclaims/" not in held(lab.projects / ".stignore")
+        assert "/my-app/" not in held(lab.projects / ".stignore")
     finally:
         stop(lab)
 
 
-# The owner's first use: Syncthing running, `~/Projects` not shared yet, so nothing is on record for the first
-@pytest.mark.parametrize("project", ["home/Projects/freightclaims"], indirect=True)
-def test_the_owners_two_renames_one_after_the_other_leave_doctor_clean(
-    lab, syncthing, monkeypatch, capsys, fake_bin
-):
+# A first use: Syncthing running, `~/Projects` not shared yet, so nothing is on record for the first
+@pytest.mark.parametrize("project", ["home/Projects/my-app"], indirect=True)
+def test_two_renames_one_after_the_other_leave_doctor_clean(lab, syncthing, monkeypatch, capsys, fake_bin):
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     for name, value in {
         "FAKE_ORCA_STATE": lab.tmp / "orca",
@@ -181,9 +179,9 @@ def test_the_owners_two_renames_one_after_the_other_leave_doctor_clean(
         **COORDINATOR,
     }.items():
         monkeypatch.setenv(name, str(value))
-    claims, check = lab.root, lab.projects / "freightcheck"
-    assert steward("init", "--new", str(check)).returncode == 0
-    for root in (claims, check):
+    app, tool = lab.root, lab.projects / "my-tool"
+    assert steward("init", "--new", str(tool)).returncode == 0
+    for root in (app, tool):
         coordinating(monkeypatch, root)
         assert cli.main(["init"]) == 0
     syncthing.folders.clear()
@@ -203,12 +201,12 @@ def test_the_owners_two_renames_one_after_the_other_leave_doctor_clean(
             folder["devices"] = [{"deviceID": ME}, {"deviceID": PEER}]
         return doctor.diagnose(None, dict(os.environ), new)
 
-    for old, new in ((claims, lab.projects / "FreightClaims"), (check, lab.projects / "FreightCheck")):
+    for old, new in ((app, lab.projects / "My-App"), (tool, lab.projects / "My-Tool")):
         report = moved(old, new)
         assert report["ok"], [each for each in report["checks"] if each["status"] == "FAIL"]
         (line,) = [each for each in report["checks"] if each["name"] == "moved"]
         assert (line["status"], line["detail"]) == ("OK", f"{new} moved from {old}; nothing here leads there")
     assert [row[:2] for row in syncthing.patched] == [("steward-projects", True), ("steward-projects", False)]
     ignores = (lab.projects / ".stignore").read_text()
-    assert "/FreightClaims/local\n" in ignores and "/FreightCheck/local\n" in ignores
-    assert "/freightclaims/" not in ignores and "/freightcheck/" not in ignores
+    assert "/My-App/local\n" in ignores and "/My-Tool/local\n" in ignores
+    assert "/my-app/" not in ignores and "/my-tool/" not in ignores

@@ -192,7 +192,7 @@ Every wake runs the same steps, in one turn:
 ## Rules
 
 - **Decide end to end, and never block on the owner** (`steward-entry` › Never block on the owner). Root needs
-  the owner only on production, legacy source data, shared identity or secrets, and records each such need
+  the owner only on production, source data, shared identity or secrets, and records each such need
   as an owner request rather than asking, because every question stalls the pipeline. Give a request
   `--check <command>` whenever a command can tell that the owner took the step (`test ! -e <old folder>`
   after a rename): the watcher resolves it once the check exits 0, and you never poll the step by hand. A
@@ -256,8 +256,8 @@ run in its daemons, so your lanes and this session run on through it. Its `RESTA
 could not. Never quit or restart Orca yourself for an update.
 
 **Orca: re-prove an upgrade.** Doctor's `orca.cli` line names the installed Orca and warns while it is not the
-version steward was proven on (`PROVEN` in `steward/orca.py`), naming the one to re-prove (an upgrade broke the
-orca backend once, #475); `watch restart`'s `PROVE` line names it once, as it restarts Orca onto it. Brief one
+version steward was proven on (`PROVEN` in `steward/orca.py`), naming the one to re-prove (an upgrade can break the
+orca backend, #475); `watch restart`'s `PROVE` line names it once, as it restarts Orca onto it. Brief one
 lane to re-prove it; you run none of it. On a scratch `orca-ide serve` of
 that version, with its own HOME and data (never the owner's Orca), the lane re-records each fixture in
 `tests/fixtures/orca/` that is a recording (not those `tests/fakeorca.py` says follow Orca's source) and fixes

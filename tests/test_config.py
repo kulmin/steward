@@ -24,7 +24,7 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         ('[[repos]]\nname = "app"\nslug = "o/a"\n[[repos]]\nname = "App"\nslug = "o/b"', "repos[1].name"),
         ('[rules]\nauthor = ["../../secrets"]', "rules.author"),
         ('[rules]\nauthor = ["style"]\ngate = ["Style"]', "rules.gate"),
-        ('[rules]\nauthr = ["touch-it-move-it"]', "rules.authr"),
+        ('[rules]\nauthr = ["checks-in-services"]', "rules.authr"),
         ('[due]\ngate = "soon"', "due.gate"),
         ("[plain.allowed_tools]\ngate = [1]", "plain.allowed_tools.gate"),
         # Relative, it would name a tool in the caller's directory, which a lane chooses

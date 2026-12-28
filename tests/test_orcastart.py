@@ -197,7 +197,7 @@ def test_a_control_character_in_the_agents_input_refuses_the_start_before_any_or
     lab, spec, rule, setup, refused
 ):
     # Orca's worker start failed on one with only an outcome_unknown: now Orca is not called at all.
-    (lab.root / "rules" / "touch-it-move-it.md").write_text(rule)
+    (lab.root / "rules" / "checks-in-services.md").write_text(rule)
     lab.configure(setup=setup)
     result = lab.start("--kind", "author", spec=spec)
     assert result.returncode == 1 and result.stderr.count("\n") == 1 and refused in result.stderr

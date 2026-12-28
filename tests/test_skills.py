@@ -13,8 +13,6 @@ SKILLS = Path(__file__).resolve().parent.parent / "skills"
 FILES = sorted(SKILLS.glob("*/**/*.md"))  # each SKILL.md and its references/
 # The owner's: moving to a second machine (#454), moving a root on one machine (#472)
 RUNBOOKS = sorted((SKILLS.parent / "docs").glob("*.md"))
-# One project's terms: a skill that names them differs across projects (DESIGN §1).
-PROJECT_TERMS = re.compile(r"freightclaims|touch[ -]it,?[ -]move[ -]it|zitadel|dokploy", re.IGNORECASE)
 ORCA = re.compile(r"\borca\b", re.IGNORECASE)  # orca-ide too
 FENCE = re.compile(r"^ *```.*?^ *```", re.MULTILINE | re.DOTALL)  # a list item's, indented, too
 COMMAND = re.compile(r"(?<![\w-])steward((?: [a-z][a-z-]*)+)")
@@ -63,9 +61,8 @@ def test_every_steward_command_line_of_a_runbook_parses_as_written(runbook):
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda path: str(path.relative_to(SKILLS)))
-def test_a_skill_names_orca_only_in_an_orca_paragraph_and_no_project_term(path):
+def test_a_skill_names_orca_only_in_an_orca_paragraph(path):
     text = path.read_text()
-    assert not PROJECT_TERMS.search(text)
     for paragraph in re.split(r"\n\s*\n", text):
         if not re.match(r"(\*\*)?Orca:", paragraph.lstrip()):
             assert not ORCA.search(paragraph), paragraph

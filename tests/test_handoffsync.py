@@ -153,7 +153,7 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
     for directory in (vault.parent, note.parent):
         directory.mkdir(parents=True, exist_ok=True)
     # A top-level file steward syncs, which nothing in handoff names, as one steward starts to sync later
-    new, rule = lab.root / "plan.md", lab.root / "rules" / "touch-it-move-it.md"
+    new, rule = lab.root / "plan.md", lab.root / "rules" / "checks-in-services.md"
     for path in (vault.with_name("README"), vault, note.parent.with_name("MEMORY.md"), note, new):
         path.write_bytes(b"kept")
     # Each ignored by a pattern only Syncthing's own matcher knows, a file sorting first beside it not; the

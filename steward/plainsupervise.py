@@ -155,10 +155,9 @@ def _run(
     """Run the agent once with `stdin`, teeing its output to the lane's log (and the tmux pane), and record
     a Codex session from its `thread.started` line, until the agent exits (`_lines`). Returns its exit code
     and, should it have failed, its last line of output, the error, as parts: `claude -p`'s final result's
-    message (`Not logged in · Please run /login`) or `codex exec --json`'s `turn.failed` event (both verified
-    2026-10-19), that line already `log.fitted`: it may be tens of MB, and its scan must not hold the lane
-    lock, which `lane reply` and `lane send` wait for. An agent that could not start has no code, only the
-    error."""
+    message (`Not logged in · Please run /login`) or `codex exec --json`'s `turn.failed` event,
+    that line already `log.fitted`: it may be tens of MB, and its scan must not hold the lane lock, which
+    `lane reply` and `lane send` wait for. An agent that could not start has no code, only the error."""
     env = plainspawn.agent_env(root, lane, environ)
     if (
         pinned := lanerecord.owned(root, lane).get("tmp_env")

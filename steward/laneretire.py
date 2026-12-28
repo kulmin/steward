@@ -180,8 +180,8 @@ def retire(
         status = lanes.status(root, lane)  # which knows one sent that never started, and one parked
         if status is None:
             raise Refused(f"no lane {lane} in {root}")
-        if keep_scratch:
-            laneremove.mark(root, lane, True)
+        if keep_scratch is not None:  # refused, as nothing here is that lane's
+            laneremove.mark(root, lane, keep_scratch)
         if status == "retired":
             return f"{lane} is already retired"
         if not by_hand:

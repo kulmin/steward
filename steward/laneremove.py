@@ -27,14 +27,20 @@ from steward.refusals import Marked, Refusal, Refused, Written
 # What a retire's line says of a folder it deleted (`folder`): counted for a second at most, as nobody waits
 # longer for a size, and nothing below a mebibyte, as an agent's own temporary files alone take some 100 KiB
 WEIGHED, TRIFLE = 1.0, 1 << 20
+ELSEWHERE = (
+    "lane {lane}'s scratch folder can only be deleted on {machine}, so nothing was done here: run `steward "
+    "lane retire {lane} --drop-scratch` in the project there"
+)
 
 
 def mark(root: Path, lane: str, keep: bool) -> dict:
     """The lane's launch record, told whether every retire keeps its own folder (`lane retire --keep-scratch`,
-    `--drop-scratch`); to `keep` one that is gone, or that the record names none (`tmp`), is refused before
-    anything is stopped."""
-    own, named = agenttmp.own_tmp(root, lane), (lanerecord.record(root, lane) or {}).get("tmp")
-    if keep and not (named and filesystem.probe(stat.S_ISDIR, own, follow=False)):
+    `--drop-scratch`); to `keep` one that is gone, or that the record names none (`tmp`), or to drop one of a
+    lane with no record here, is refused before anything is stopped."""
+    own, launch = agenttmp.own_tmp(root, lane), lanerecord.record(root, lane)
+    if launch is None and not keep:
+        raise Refused(ELSEWHERE.format(lane=lane, machine="the machine that ran it"))
+    if keep and not ((launch or {}).get("tmp") and filesystem.probe(stat.S_ISDIR, own, follow=False)):
         raise Refused(
             f"lane {lane} has no scratch folder here to keep, so nothing was done; to retire it all the "
             "same, leave --keep-scratch out"

@@ -61,6 +61,8 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         assert cli.main(["handoff", "--here", "--park"]) == 0
         out = capsys.readouterr().out
         assert "lease: kept by this host, as the project stays on this machine\n" in out
+        (parked,) = [line for line in out.splitlines() if line.startswith(f"lanes: parked {lane} at ")]
+        assert f", its folder {agenttmp.own_tmp(old, lane)} kept as asked (" in parked
         assert [row[:2] for row in syncthing.patched] == [("projects", True)]  # before the `mv`
         head = git("rev-parse", branch, cwd=lab.origin)
         os.rename(old, new)

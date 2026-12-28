@@ -154,8 +154,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         action="store_false",
         dest="keep_scratch",
         default=None,
-        help="delete the scratch folder --keep-scratch left, once nothing in it is needed; a lane not "
-        "retired yet is retired as without it",
+        help="delete the scratch folder --keep-scratch left, once nothing in it is needed, on the machine "
+        "that ran the lane, as any other refuses; a lane not retired yet is retired as without it",
     )
     retire.add_argument(
         "--hosted",

@@ -19,6 +19,7 @@ from prfixtures import review
 from systemfixtures import set_memory, write_script
 
 from steward import (
+    agenttmp,
     cache,
     cli,
     dispatch,
@@ -133,7 +134,12 @@ def test_a_lane_is_started_answered_and_retired_on_the_other_machine_from_home(l
     assert lane in handoff.stderr and "`steward lane retire <lane>`" in handoff.stderr
     refused = retire(lab, lane, "--keep-scratch")  # as nothing here would name the folder kept there (#892)
     assert refused.returncode == 1 and "without --keep-scratch" in refused.stderr
-    assert retire(lab, lane).stdout == f"retired {lane}\n"
+    own, drop = agenttmp.own_tmp(far, lane), ("lane", "retire", lane, "--drop-scratch")
+    lanerecord.update_record(far, lane, keep_scratch=True)  # as a retire typed there records it
+    step = f"so nothing was done here: run `steward {' '.join(drop)}` in the project there"
+    assert f"on far, {step}" in steward(*drop, cwd=lab.root).stderr and "lane.retired" not in kinds(far, lane)
+    assert retire(lab, lane).stdout.startswith(f"far: retired {lane}, its folder {own} kept as asked (")
+    assert f"on the machine that ran it, {step}" in steward(*drop, cwd=lab.root).stderr and own.is_dir()
     assert lab.status(lane) == "retired" and lane not in steward("handoff", cwd=lab.root).stderr
     assert steward("expect", "list", cwd=lab.root).stdout == ""
     assert all(call.startswith("-a ") and " dev@far steward lane " in call for call in connections(lab))

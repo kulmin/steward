@@ -929,7 +929,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   then, in whatever state the lane is, but says that it is kept, with the one command that deletes it: `lane
   retire --drop-scratch`, which takes the mark off and then retires as without it. Where the folder is gone,
   or the lane has none here, `--keep-scratch` refuses, and so it does for a lane on another machine, as home
-  would never name a folder kept there. Every lane, on either backend, Claude or Codex, gets the folder at its
+  would never name a folder kept there. `--drop-scratch` refuses, before it does anything, on a machine with no
+  launch record of the lane, its home or one the project was handed to, and says to run it on the machine that
+  ran the lane. What home passes on of a retire there that names the folder starts with that machine's name.
+  Every lane, on either backend, Claude or Codex, gets the folder at its
   start, made anew,
   `<root>/local/t/<the lane id's last 8 characters>/` (`agenttmp.own_tmp`, #842), for all it makes outside its
   worktree; its brief names it (`Scratch`), and a start that cannot make it refuses, as where a lane put a

@@ -21,6 +21,7 @@ from steward import (
     keep,
     laneaction,
     lanerecord,
+    laneremove,
     laneretire,
     laneshow,
     lanestart,
@@ -107,7 +108,9 @@ def retire(
 ) -> int:
     """`lane retire` of `lane`, as its options say; the ack of its done too (`inboxack`)."""
     lane = lanerecord.resolve(root, lane)
-    if farlanes.record(root, lane):
+    if far := farlanes.record(root, lane):
+        if keep_scratch is False:
+            raise Refused(laneremove.ELSEWHERE.format(lane=lane, machine=far["machine"]))
         if keep_scratch:
             raise Refused(
                 f"lane {lane} runs on another machine, where nothing would name a folder kept there: have it "

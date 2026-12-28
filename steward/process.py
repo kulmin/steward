@@ -381,6 +381,6 @@ def _marked(pgid: int, started: str | None, marker: str) -> bool:
 
 
 EXEC_WAIT = 2.0  # seconds steward waits for a process just started to show its own command line
-LIST_WAIT = 10.0  # seconds ps or lsof may take: lsof took 0.12 s for 936 processes on macOS (#832)
+LIST_WAIT = 10.0  # seconds ps or lsof may take: lsof takes well under 1 s on macOS (#832)
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
 SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish", "tcsh", "csh"})  # by `_shell`'s reading

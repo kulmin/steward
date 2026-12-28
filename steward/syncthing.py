@@ -16,8 +16,8 @@ from steward import filesystem
 from steward.refusals import Marked, Refusal, Written
 
 TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
-# The REST calls that walk the folder, a scan its files and the others its whole index (Syncthing v2 took 12 s
-# to browse 66,000 entries on a host at load 22, #530), and the seconds one of them may take
+# The REST calls that walk the folder, a scan its files and the others its whole index (Syncthing v2 can take
+# over 10 s to browse a large folder on a busy host, #530), and the seconds one of them may take
 WALKS = frozenset({"/rest/db/scan", "/rest/db/browse", "/rest/db/need", "/rest/db/completion"})
 WALK_WAIT = 120.0
 # A GUI that listens on every address is asked at its loopback one

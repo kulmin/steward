@@ -121,7 +121,7 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
         "/steward/local\n"
     ) in ignores
     assert {lab.taker, lab.projects / "steward"} <= set(project.registered(os.environ))
-    assert git("ls-files", cwd=lab.taker) == ".gitignore\nproject.toml\nrules/touch-it-move-it.md"  # its own
+    assert git("ls-files", cwd=lab.taker) == ".gitignore\nproject.toml\nrules/checks-in-services.md"
     link = claude_memory(lab.taker, os.environ)  # 5
     assert link.is_symlink() and link.resolve() == (lab.taker / "memory").resolve()
     # And each agent's guard at the root, which Syncthing did not carry

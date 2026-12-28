@@ -31,7 +31,7 @@ lab = plainfixtures.lab
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_lane_round_trip(lab, monkeypatch, launch):
     # Inherited Orca and agent variables never reach the agent, whether steward or the tmux server has them.
-    lab.configure(author=["touch-it-move-it", "second"], backend="plain")
+    lab.configure(author=["checks-in-services", "second"], backend="plain")
     (lab.root / "rules" / "second.md").write_text("Second rule, verbatim.\n  ")
     if launch == "tmux":
         use_tmux(monkeypatch, lab, {"ORCA_FROM_SERVER": "1"})
@@ -108,7 +108,7 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     parts = [skill("steward-lane"), spec, RULE, "Second rule, verbatim.\n  "]
     positions = [stdin.index(part) for part in parts]
     assert positions == sorted(positions) and stdin.endswith(parts[-1])
-    assert [rule["name"] for rule in started["rules"]] == ["touch-it-move-it", "second"]
+    assert [rule["name"] for rule in started["rules"]] == ["checks-in-services", "second"]
     # Every blob it names holds what it should: `lane start` names them, and the append stores them (#379).
     assert [blobs.get(lab.root, rule["blob"]).decode() for rule in started["rules"]] == parts[2:]
     assert blobs.get(lab.root, started["spec"]).decode() == spec

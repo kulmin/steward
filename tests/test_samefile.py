@@ -243,7 +243,7 @@ assert resumecode.stale_virtualenvs(root, root / "src") is False
 )
 def test_a_path_of_any_length_takes_little_memory_and_names_nothing(project, call, part, size):
     # A lane, or anything else on the host, may write a path of any length where steward reads one: each walk
-    # over it once took memory by the square of its length, 1.9 GB at 40 KB, and the host with it (#853). One
+    # over it once took memory by the square of its length, 1.9 GB at 40 KB (#853). One
     # the system could open, at 4 KB, took 26 s.
     needs("a heap bound")
     child = subprocess.run(

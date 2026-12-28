@@ -27,7 +27,7 @@ wake for the PRs it owns, never a per-PR polling loop, so there is still one Git
   only when a surviving mutant changes such behaviour and a test at the cheapest layer meets all six.
   Absence guards (a test whose only job is to prove that deleted code, names or features do not exist) fail
   criterion 1 and are never added; ratchets that bound what new code may do, such as the stdlib-only test,
-  the "no bare `orca`" test and the skills' forbidden-term lint, are not absence guards and stay.
+  and the "no bare `orca`" test, are not absence guards and stay.
 - Every change to a command updates its `--help` text and, when behaviour differs from DESIGN.md, the design.
 
 | Slice | Delivers | Depends on | Issue |
@@ -450,7 +450,7 @@ a temporary `HOME`.
 - A write through the viewer's database connection fails, so it is read-only by construction.
 - All event, brief and snippet text is HTML-escaped; a brief containing `<script>` renders as text.
 - Every page renders on an empty project and on a 1,000-event fixture.
-- An event stored at 00:30 UTC appears as 08:30 for `Asia/Makassar`.
+- An event stored at 00:30 UTC appears as 08:30 for `Asia/Singapore`.
 - `/api/version` changes after a new event is ingested.
 
 **Tests:** the server on an ephemeral port in a thread, requests through `urllib`, the escaping and

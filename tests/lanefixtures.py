@@ -63,7 +63,7 @@ GATE_GH = """case "$*" in
 *) echo "the lab's gh serves no $*" >&2; exit 1 ;;
 esac"""
 RULE = """\
-# Touch it, move it
+# Checks in services
 
 A lane that changes a controller method moves that method's authorization checks into the service and lowers
 the ratchet count in the same PR. Gates verify the count fell for each touched method.
@@ -106,7 +106,7 @@ class Lab:
         git("commit", "--quiet", "-m", "ignore", cwd=self.seed)
         git("push", "--quiet", "origin", "HEAD:main", cwd=self.seed)
 
-    def configure(self, setup="", author=("touch-it-move-it",), backend="auto", agent="claude", extra=""):
+    def configure(self, setup="", author=("checks-in-services",), backend="auto", agent="claude", extra=""):
         """Rewrite project.toml from `steward init`'s skeleton with one repo, `app`."""
         repo = f'[[repos]]\nname = "app"\nslug = "kulmin/app"\nsetup = {json.dumps(setup)}\n\n'
         text = re.sub(r"(?m)^\[dispatch\]$", lambda _: repo + "[dispatch]", self.skeleton, count=1)
@@ -309,7 +309,7 @@ def build(root, tmp_path, fake_bin, monkeypatch, made):
         hold(lab.origin, (root / "local" / "host-id").read_text().strip())
         for path, template in repos.items():
             shutil.copytree(path, template, symlinks=True, ignore=SAMPLES)
-    (root / "rules" / "touch-it-move-it.md").write_text(RULE)
+    (root / "rules" / "checks-in-services.md").write_text(RULE)
     lab.configure()
     # Claude's config in the test's HOME, where steward records a Claude Orca lane's worktree trusted, and
     # its user settings, where the owner accepted its Bypass Permissions warning once (#572)

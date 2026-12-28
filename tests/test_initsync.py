@@ -203,7 +203,7 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
     # DESIGN §6.3: the block first, so nothing it excludes is ever shared; then ~/Projects as its own folder,
     # made through the REST API, or the owner's steps where steward cannot; never a change to another folder
     projects, home = isolated_env / "Projects", {**shared.folders[0], "id": "home", "path": str(isolated_env)}
-    (isolated_env / ".stignore").write_text("/Projects\n")  # the home folder's, as on the owner's host
+    (isolated_env / ".stignore").write_text("/Projects\n")  # the home folder's
     steps = (
         f"in Syncthing's GUI, add the folder {projects}, labelled Projects, of type Send & Receive (its "
         "Advanced tab), and share it with the other machine once the two are paired"

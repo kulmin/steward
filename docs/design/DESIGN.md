@@ -1445,7 +1445,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `.git`, `.codex`, `.agents` and `.aws` while a command runs, and leaves them when it ends first
   (codex-cli 0.177.4 and 0.180.0), and an empty `/tmp/.git` stops every scratch project below `/tmp`. So a command
   that names a path in `/tmp` itself fails there; zsh's here-documents, which ignore `TMPDIR`, go to the lane's
-  folder by `TMPPREFIX` (`agenttmp.own_env`). At the top of the worktree Codex also keeps `.agents`,
+  folder by `TMPPREFIX` (`agenttmp.own_env`). On macOS, at a project path over 41 bytes, `mktemp` without a path
+  (`-d` or `-t` too) fails, as Apple's `mktemp` uses the user's own temporary directory before `TMPDIR`; `mktemp -d "$TMPDIR/x.XXXXXX"` works. At the top of the worktree Codex also keeps `.agents`,
   `.codex` and `.aws` read-only, so a lane could neither edit the repo's own skills nor merge a base that
   changed them: `.agents` is granted where the checkout holds it as a folder, never as a link, as Codex would
   grant what the link leads to; the other two stay read-only. The repo's `config` and `hooks` stay read-only, so a

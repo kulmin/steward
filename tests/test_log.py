@@ -167,9 +167,9 @@ def test_a_synced_time_past_year_9999_prints_as_written(project):
     ],
 )
 def test_log_filters(project, filters, expected):
-    # A time without an offset is the owner's: 19:00 in Makassar (UTC+8) is 11:00 UTC.
+    # A time without an offset is in the project's zone: 19:00 in Singapore (UTC+8) is 11:00 UTC.
     toml = project / "project.toml"
-    toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Makassar"', toml.read_text()))
+    toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Singapore"', toml.read_text()))
 
     def append(text, clock, **fields):
         events.append(project, environ={**os.environ, "STEWARD_CLOCK": clock}, **fields, data={"text": text})

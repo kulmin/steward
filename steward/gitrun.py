@@ -137,8 +137,8 @@ def git(
             "GIT_ALLOW_PROTOCOL": "https:ssh:file",
         }
     # Each thread of a fetch's index-pack holds a delta base and the object it rebuilds from it, up to 100 MiB
-    # each on GitHub, and git's own count is half the CPUs, up to 20: a fetch of 3 million objects and 30
-    # files of 64 MiB took 3.6 GiB of heap at 20 threads, and 0.7 GiB, as fast, at 3 (#230).
+    # each on GitHub, and git's own count is half the CPUs, up to 20: a large fetch would pass the heap
+    # bound at 20 threads, and is as fast at 3 (#230).
     # As the promisor, which a lazy fetch the call starts asks with these settings (#144), with the filter
     # that fetch asks by, so it never writes one into steward's own config. Not for a git that moves a whole
     # repository (`grows`), which asks origin for all it needs and whose settings reach each git it runs, a
@@ -232,8 +232,8 @@ def bounded() -> Iterator[bool]:
     """Where every git of steward's starts: within it steward's own soft RLIMIT_DATA is its gits' heap bound
     (`heap`), which a git started there keeps, as a child keeps every limit of the process that starts it, and
     however it is left, steward's own is back. A `preexec_fn` would set the bound in the child instead, but
-    makes Python fork the whole of steward and run Python there, where without one it vforks: 2.8 ms of CPU
-    for each git against 0.95 (#416). It holds the lock of every start (`children.STARTING`) from its set to
+    makes Python fork the whole of steward and run Python there, where without one it vforks, which
+    costs less CPU for each git (#416). It holds the lock of every start (`children.STARTING`) from its set to
     its restore, so no other start, on any thread, interleaves them or keeps the bound. It yields whether the
     bound holds: a host may refuse it, as XNU does, and a git then starts without it (`doctor`); any other
     failure to set it is the git's failure to be set up, as SubprocessError."""

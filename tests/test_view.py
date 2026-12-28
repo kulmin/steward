@@ -22,7 +22,7 @@ from wording import GITHUB_TOKEN, WITHHELD
 from steward import blobs, cache, lanes, safefiles
 from steward.view import Viewer
 
-T0 = "2026-10-17T00:30:00Z"  # 08:30 in Asia/Makassar
+T0 = "2026-10-17T00:30:00Z"  # 08:30 in Asia/Singapore
 PAGES = ("/", "/lanes", "/reports", "/log", "/monitors")
 
 

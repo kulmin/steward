@@ -104,13 +104,13 @@ def test_a_commit_and_push_in_a_lane_worktree_write_only_what_its_sandbox_grants
 def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clean(lab, operation):
     # In Codex's own sandbox, with the roots its launch grants, a conflicted cherry-pick, rebase or revert in
     # a files-format repo, resolved and continued, then the preamble's clean-up, leaves no pseudo-ref and the
-    # next commit is the lane's own (#167). /tmp, which holds this repo, stays read-only, as it holds no
-    # real repo.
+    # next commit is the lane's own (#167), while a branch's deletion fails, whatever the git (#895). /tmp,
+    # which holds this repo, stays read-only, as it holds no real repo.
     lab.configure(backend="plain")
     lane = lab.started("--kind", "author", "--agent", "codex")
     lab.wait_kind(lane, "lane.exited")
     launch = lab.call(1)
-    clean = re.search(r"`([^`]*rm -f[^`]*)`", launch["stdin"])
+    clean = re.search(r"`(find [^`]* -delete)`", launch["stdin"])
     assert clean, "the preamble gives no clean-up"
     roots = [
         path for path, access in codex_profile(launch["argv"]).items() if access == "write" and path[0] == "/"
@@ -125,7 +125,7 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
     script = (
         f"! git {operation} side && echo resolved > README && git add README && "
         f"GIT_EDITOR=true git {operation} --continue && {clean[1]} && "
-        "echo next > next && git add next && git commit --quiet -m next"
+        "echo next > next && git add next && git commit --quiet -m next && ! git branch -D side"
     )
     sandbox = [CODEX, "sandbox", "-c", 'sandbox_mode="workspace-write"']
     sandbox += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}"]
@@ -135,7 +135,7 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
     ran = subprocess.run(sandbox, cwd=tree, env=env, capture_output=True, text=True, timeout=TIMEOUT)
 
     assert ran.returncode == 0, ran.stderr
-    assert "packed-refs.lock" in ran.stderr  # the sandbox did keep git from deleting
+    assert "packed-refs.lock" in ran.stderr  # the sandbox did keep git from deleting a ref
     gitdir = Path(lanerecord.owned(lab.root, lane)["gitdir"])
     pseudo = ("CHERRY_PICK_HEAD", "REBASE_HEAD", "REVERT_HEAD", "AUTO_MERGE")
     assert [name for name in pseudo if (gitdir / name).exists()] == []
@@ -221,8 +221,8 @@ for socket in map(os.path.realpath, {list(map(str, sockets))!r}):
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_a_plain_lane_launches_with_exactly_its_role_s_mcp_servers_and_records_them(lab, agent):
     # The project selects three servers, the author's set names one: its agent gets that one alone, Claude
-    # with its tools allowed beside the fixed list and nothing more, Codex as `-c` overrides, and lane.started
-    # names it (DESIGN §7 items 4 and 6).
+    # with its tools allowed beside the fixed list and nothing more, Codex as `-c` overrides, its tools
+    # allowed too, and lane.started names it (DESIGN §7 items 4 and 6).
     lab.configure(backend="plain", agent=agent)
     toml = lab.root / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
@@ -243,7 +243,8 @@ def test_a_plain_lane_launches_with_exactly_its_role_s_mcp_servers_and_records_t
     else:
         overrides = [value for value in argv if value.startswith("mcp_servers.")]
         servers = tomllib.loads("\n".join(overrides))["mcp_servers"]
-        assert len(overrides) == 3 and argv.index(overrides[0]) > argv.index("--ignore-user-config")
+        assert servers["dokploy-staging"]["default_tools_approval_mode"] == "approve"
+        assert len(overrides) == 4 and argv.index(overrides[0]) > argv.index("--ignore-user-config")
     assert list(servers) == ["dokploy-staging"]
     assert servers["dokploy-staging"]["env"] == {"STEWARD_PROJECT": str(lab.root), "STEWARD_LANE": lane}
 
@@ -262,6 +263,26 @@ def codex_launch(root, git_dirs):
         effort="low",
         writes=git_dirs,
     )
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["folder", "link"])
+def test_a_codex_lane_writes_its_checkout_s_own_skills_but_never_through_a_link(lab, linked):
+    # Codex keeps `.agents` read-only unless granted, so a lane could not edit or merge the repo's skills; a
+    # grant on a link would let it write what the link leads to, outside its sandbox (#896).
+    skills = lab.seed / ".agents"
+    if linked:
+        skills.symlink_to(lab.tmp)
+    else:
+        skills.mkdir()
+        (skills / "skill.md").write_text("a skill")
+    git("add", ".agents", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "skills", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    lab.configure(backend="plain")
+    lane = lab.started("--kind", "author", "--agent", "codex")
+    lab.wait_kind(lane, "lane.exited")
+    granted = codex_profile(lab.call(1)["argv"]).get(f"{worktree_of(lab, lane)}/.agents")
+    assert granted == (None if linked else "write")
 
 
 @pytest.mark.parametrize("project", ['proj🚀"\\\x7f'], indirect=True)

@@ -129,7 +129,7 @@ while True:
 """
 
 # Orca: `--version` names the one installed (`UNTOLD`); `status --json` the app that runs, in its recorded
-# answer (a scratch orca-ide 1.4.309's), or as 1.4.305's source answers while none runs; a terminal is a tmux
+# answer (orca-ide 1.4.309's), or as 1.4.305's source answers while none runs; a terminal is a tmux
 # pane, `term_<n>` for `%<n>`, whose shell gets Orca's variables, as Orca's has. With `orca.goes`, the next
 # `terminal show` is the last terminal call it answers, as an Orca that stops answering then.
 ORCA = r"""
@@ -195,7 +195,7 @@ answer(error={"code": "unfaked", "message": " ".join(args)})
 # Orca's app: it runs the Orca installed as it started, and records its command line and environment, then
 # which Orca it runs, so a status that names it finds that record there.
 # Its daemon's terminal host, which it starts the first time, runs a lane's terminal and outlives it, as
-# Orca's does (#631's live run); a lane, or a root, it runs in its own processes, as before Orca's daemons,
+# Orca's does (#631); a lane, or a root, it runs in its own processes, as before Orca's daemons,
 # ends with it.
 APP = r"""
 import json, os, signal, subprocess, sys

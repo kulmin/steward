@@ -102,7 +102,7 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 - **Gates verify, not redo.** Check that the author's evidence matches the head rather than producing it
   again, and test by hand only behaviour nobody has tested yet. On a later round, within step 2's delta,
   verify that each earlier finding is fixed and no thread is left open (`steward-lane` › Rules); do not
-  repeat checks the last round passed on unchanged code. "Why is pr1847-gate lane retesting the same shit
+  repeat checks the last round passed on unchanged code. "Why is [the] gate lane retesting the same shit
   the other idiot passed before"
 - **Read a verdict's evidence and the diff, not its severity.** A coordinator reading a verdict checks that
   its evidence supports it, on the PR or, for a recorded one, in `steward gate show <N> --body`. "gate it up

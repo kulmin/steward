@@ -52,7 +52,7 @@ def test_the_lanes_page_has_a_group_for_every_status_a_lane_can_be_in():
 
 def test_times_are_shown_in_the_projects_time_zone(project, serve):
     toml = project / "project.toml"
-    toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Makassar"', toml.read_text()))
+    toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Singapore"', toml.read_text()))
     started(project, "lane_tz")
     for ts, text in (("2026-10-17T00:45:00Z", "early note"), ("2026-10-17T01:15:00Z", "late note")):
         events.append(project, "note", actor="root", data={"text": text}, environ=at(ts))

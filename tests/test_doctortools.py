@@ -84,7 +84,7 @@ REPROVE = f"; steward was proven on Orca {orca.PROVEN}: re-prove it on "
 def test_doctors_orca_line_names_the_installed_orca_and_warns_unless_steward_was_proven_on_it(
     project, fake_bin, monkeypatch, version, status, says
 ):
-    # An Orca upgrade broke the orca backend once (#475): doctor names the Orca installed and, unless
+    # An Orca upgrade can break the orca backend (#475): doctor names the Orca installed and, unless
     # steward's suite and last live run proved that one, the version to re-prove (#546), even with Orca down.
     monkeypatch.setenv("FAKE_ORCA_VERSION", version)
     report = doctor.diagnose(str(project), dict(os.environ), project)

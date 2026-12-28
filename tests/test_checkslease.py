@@ -34,8 +34,8 @@ def declare_check(root, script):
 def test_only_the_lease_holder_runs_the_checks_so_a_host_that_cannot_reach_the_target_never_alerts(
     lab, monkeypatch
 ):
-    # 2026-12-16 (#663): a host without the lease, whose ssh to the target failed, logged an ALERT every
-    # minute, and the holder, whose check passed, cleared each one, its relay waking the coordinator for each
+    # #663: a host without the lease, whose ssh to the target fails, would log an ALERT every minute, and
+    # the holder, whose check passes, would clear each one, its relay waking the coordinator for each
     # CLEAR. Only the holder runs the checks now; a runner a root armed elsewhere waits for the lease.
     failing = "ssh exit 255: sign_and_send_pubkey: signing failed"
     declare_check(lab.root, f"echo run >> runs\nif [ -e unreachable ]; then echo '{failing}'; exit 1; fi")

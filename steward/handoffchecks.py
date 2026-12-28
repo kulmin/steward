@@ -280,8 +280,6 @@ def vault_unconflicted(root: Path) -> None:
     if copies := sorted(name for name in names_in(vault.parent) if syncrules.original(name) == vault.name):
         step = (
             "a Syncthing conflict copy of the vault is there; merge it at your own terminal with "
-            f"`keepassxc-cli merge {vault} <the copy>`, adding `-k <key file>` if the vault still needs its "
-            "key file (local/keys/agents.keyx) and `--key-file-from <key file>` if the copy does, and "
-            "archive the copy"
+            f"`keepassxc-cli merge {vault} <the copy>`, and archive the copy"
         )
         raise Refusal(*Marked((step,)).marked("The copy", Written(str(vault.parent / copies[0]))))

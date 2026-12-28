@@ -242,7 +242,10 @@ def _answered(
             step = "receive"
             said, fds = secretsocket.received(client, deadline, files)
         except TimeoutError:  # it answers by `by`, unless it is stopped or was unlocked before #410
-            raise Refusal("refused: the agent gave no whole answer in time") from None
+            raise Refusal(
+                "refused: the agent gave no whole answer in time, as when it is stopped or this machine is "
+                "overloaded; try again once that is over"
+            ) from None
         except OSError as error:
             # Its line of secretsocket.CAUSES: a peer that closed unread, as for another uid, or none
             raise secretsocket.refusal(root / "local" / "secret", step, error) from None
@@ -251,7 +254,7 @@ def _answered(
     try:
         answer = json.loads(said)
     except ValueError:  # it ended, or its send timed out, between the descriptors' first bytes and the rest
-        raise Refusal("refused: the agent's answer ended before it was whole") from None
+        raise Refusal("refused: the agent's answer ended before it was whole; try again") from None
     spoken = answer.pop("protocol", 0)
     if "refused" in answer and spoken < secretsocket.PROTOCOL:  # its words may be a bare KeyError's
         raise Stale(STALE)

@@ -280,9 +280,13 @@ UNHELD = (
         ("a named file", UNHELD),
         ("none", UNHELD),
         ("one of two", UNHELD),
-        ("cut off", "the agent's answer ended before it was whole"),
-        ("closed unread", "the agent gave no answer"),
-        ("silent", "the agent gave no whole answer in time"),
+        ("cut off", "the agent's answer ended before it was whole; try again"),
+        ("closed unread", secretsocket.UNANSWERED.removeprefix("refused: ")),
+        (
+            "silent",
+            "the agent gave no whole answer in time, as when it is stopped or this machine is overloaded; "
+            "try again once that is over",
+        ),
     ],
     ids=["a removed directory", "a named file", "none", "one of two", "cut off", "closed unread", "silent"],
 )

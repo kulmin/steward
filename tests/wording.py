@@ -1,7 +1,6 @@
 """Words that tests across steward look for: a secret-shaped string and how steward withholds what holds one
 (`GITHUB_TOKEN`, `WITHHELD`), the refusal of a locked vault (`LOCKED`), words of others shaped as a step of
-steward's (`STEP`), doctor's remedy for stopped watchers (`ADOPT`), and what a vault that does not open adds
-where no key file is here (`keyless`)."""
+steward's (`STEP`), and doctor's remedy for stopped watchers (`ADOPT`)."""
 
 import sys
 
@@ -33,12 +32,3 @@ ADOPT = (
     "no root on record runs on this host, so nothing arms them: the session at the root that is to"
     " coordinate runs `steward adopt`, or the owner starts one with `steward root`"
 )
-
-
-def keyless(project):
-    """What the refusal of a vault that does not open adds where `project` has no key file to try."""
-    return (
-        "; the password may be wrong, the vault may be missing, damaged or unreadable, or it may be an old "
-        f"one that needs its key file: then copy that to {project / 'local' / 'keys' / 'agents.keyx'}, mode "
-        "600, from a machine that has it"
-    )

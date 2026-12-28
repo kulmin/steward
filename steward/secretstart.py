@@ -144,7 +144,7 @@ def remembered(
                         with open(reading, "rb") as word:
                             said = word.read()
                     if said != b"{}":  # its refusal, or nothing from an agent that ended first
-                        ended = [(False, "refused: the agent ended")]
+                        ended = [(False, "refused: the agent ended; try again")]
                         refused = json.loads(said)["refused"] if said else ended
                         raise secretsocket.NoAgent(
                             *(Written(text) if written else text for written, text in refused)
@@ -209,7 +209,7 @@ def _agent(
         except secrettool.Exited as error:
             raise oskeyring.unremembered(
                 "the password the OS keyring holds does not open it, as when it was changed on another "
-                f"machine (keepassxc-cli exit {error.code}){vault.keyless()}",
+                f"machine (keepassxc-cli exit {error.code}){keepassxc.SHUT}",
                 "keeps the new one there with `steward secret remember` at that terminal, or removes the old "
                 "one with `steward secret forget`",
             ) from None

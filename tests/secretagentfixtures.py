@@ -60,10 +60,10 @@ def landlocked(writable):
 # send of descriptors that the system refuses with the errno given or that meets the open-file limit, lowered
 # at its call to the descriptors open then, a chdir into the path given that a sandbox's rule refuses
 # (EPERM), a link made at the path given that fails with the errno given, the code this host has
-# (`renewal._code`) as given and loaded, a Ctrl-C that reaches an
-# agent as it starts, a Codex lane's sandbox (LANDLOCK) that lets it write beneath the folders given alone,
-# or, in place of a command, `secretclient.renew` as `steward watch tool` runs it at a
-# tick. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
+# (`renewal._code`) as given and loaded, a Ctrl-C that reaches an agent as it starts, a Codex lane's sandbox
+# (LANDLOCK) that lets it write beneath the folders given alone, or, in place of a command,
+# `secretclient.renew` as `steward watch tool` runs it at a tick. Its argv holds the row's tmp_path, by which
+# the vault fixture finds an agent.
 OWNER = (
     LANDLOCK
     + """
@@ -221,11 +221,10 @@ def nowhere(tmp_path, *said):
     assert not [path for path in files if PASSWORD.encode() in path.read_bytes()]
 
 
-def keepassxc(project, *argv, keyed=False):
-    """What the fake keepassxc-cli logs for `argv`: the vault, and the key file where it is `keyed`."""
-    key = f"-k {project / 'local' / 'keys' / 'agents.keyx'} " if keyed else ""
+def keepassxc(project, *argv):
+    """What the fake keepassxc-cli logs for `argv`, the vault among them."""
     rest = " ".join([*argv[1:-1], str(project / "vault" / "agents.kdbx"), argv[-1]]).strip()
-    return f"keepassxc-cli {argv[0]} -q {key}{rest}\n"
+    return f"keepassxc-cli {argv[0]} -q {rest}\n"
 
 
 OLDER = "refused: this steward is older than the vault's agent; run the installed one"
@@ -275,14 +274,10 @@ def os_keyring(project, tmp_path, *state, password=PASSWORD):
             body = body.replace(name, str(value))
         write_script(system / tool, body)
     for name in state:
-        (kept / name).write_text(as_kept(password) if name == "stored" else "")
+        mac, held = sys.platform == "darwin", password.encode()
+        text = held.hex() if mac else "".join(f"\\{byte:03o}" for byte in held)
+        (kept / name).write_text(text if name == "stored" else "")
     return system
-
-
-def as_kept(password):
-    """`password` as this system's fake OS keyring keeps it (`stored`)."""
-    held = password.encode()
-    return held.hex() if sys.platform == "darwin" else "".join(f"\\{byte:03o}" for byte in held)
 
 
 def on_path(monkeypatch, system):

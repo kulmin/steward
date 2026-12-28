@@ -21,7 +21,6 @@ from secretfixtures import (
     configure,
     ended,
     given,
-    keyfile,
     logged,
     secret_events,
 )
@@ -53,10 +52,8 @@ def test_a_write_starts_no_call_once_the_session_ended_during_the_last(
 ):
     # `edit` refuses a missing entry; the session ended while it ran, so `add` never starts. A TOTP secret's
     # write, likewise, starts no later call once the session ended during the one before, its merge included;
-    # with no import, the export, more than a pipe holds, has no reader, and the write still ends. Nor does a
-    # refused `edit` start again with the key file that is here.
+    # with no import, the export, more than a pipe holds, has no reader, and the write still ends.
     configure(project, "keepassxc")
-    keyfile(project)
     lived = iter([True] * lives)  # live before the first call (and the import), ended after
     by = time.monotonic() + secretsocket.WAIT
     held = KeePassXC(config.load(project))

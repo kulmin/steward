@@ -151,11 +151,10 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
     """Step 5's check of the backend `[secrets] backend` names, which never prompts: none is used while
     `secrets.agent_prefix` is empty (doctor's rule). For keepassxc a project with no vault yet is warned of
     (`keepassxc.unmade`, #584); with one, the agent the owner unlocks (#373), or one the OS keyring starts
-    (#447), must answer for the prefix, else a warning names why none does and both remedies, or, for an agent
-    steward cannot ask, as its folder cannot be reached, the cause and fix `secretsocket.CAUSES` names for
-    that step's errno; for secret-service, a lookup through the owner's desktop keyring, by `secret-tool`
-    where doctor finds it, answer, else a warning. The lookup matches no entry and its output goes nowhere, so
-    no value is read."""
+    (#447), must answer for the prefix, else a warning gives the refusal as it is, with its own step alone: no
+    one step fits them all, as an unlock refuses while an agent runs; for secret-service, a lookup through the
+    owner's desktop keyring, by `secret-tool` where doctor finds it, answer, else a warning. The lookup
+    matches no entry and its output goes nowhere, so no value is read."""
     prefix = project.agent_prefix
     if not prefix:
         _say("secrets: none used, as secrets.agent_prefix is empty")
@@ -164,17 +163,13 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
         if keepassxc.unmade(root):
             _say(f"WARN: secrets: {keepassxc.UNMADE}")
             return
-        # Each step that reaches the agent refuses by its errno, its cause and fix (`secretsocket.CAUSES`)
         try:
             secretclient.asked(root, {"list": prefix.rstrip("/"), "lane": None}, environ)
         except Refusal as error:
-            unlock = "the owner unlocks the vault with `steward secret unlock` at their own terminal"
+            why = f"the agent does not answer for {prefix}"
             if isinstance(error, secretsocket.NoAgent):
-                none = "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret: "
-                _say(log.recordable(none, *parts(error)))
-            else:
-                said = Marked((f"WARN: secrets: the agent does not answer for {prefix}: ", *parts(error)))
-                _say(log.recordable(*said.then(f"; {unlock}")))
+                why = "no agent holds the vault unlocked, so no lane reads a secret"
+            _say(log.recordable(f"WARN: secrets: {why}: ", *parts(error)))
             return
         _say(f"secrets: keepassxc: the agent answers for {prefix}")
         return

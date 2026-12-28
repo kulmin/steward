@@ -144,7 +144,7 @@ def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
         if project.secret_backend == "keepassxc"
         else ""
     )
-    kdbx, vault.key_file = vault.vault, None  # an old key file at its path is never used
+    kdbx = vault.vault
     if not keepassxc.unmade(root):
         raise Refusal(f"refused: a vault is already at {kdbx}{then}")
     mask = os.umask(0o077)
@@ -217,8 +217,7 @@ def remember(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> i
     secretagent.hardened()
     typed = os.fsencode(_typed(vault.vault))
     vault.password = typed + b"\n"
-    # A wrong one is kept nowhere
-    vault.call(["ls"], [], "vault", str(vault.vault), time.monotonic() + secretsocket.WAIT)
+    vault.opened(time.monotonic() + secretsocket.WAIT)  # a wrong one is kept nowhere
     found.store(typed)
     if found.look() != "stored":
         raise Refusal("refused: the OS keyring does not show the password steward gave it; it may be locked")
@@ -253,24 +252,12 @@ def unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     the chdir into the folder, each as its step (`secretsocket.within`); anything but a socket at the socket's
     name, by `lstat` alone (`safefiles.planted`), so a `lock` during the prompt still finds no socket or a
     killed agent's; the vault and its KDBX signature (`secretagent.openable`). After it come only the
-    password's check, which refuses too for a vault damaged past its signature, as it is read no further here,
-    or one whose key file is not here, as only a try tells (`keepassxc.KeePassXC.call`); then
-    the socket's and the agent's making, which refuse there only for what no look before can foresee: a name
-    planted at the socket's during the prompt, or a system's limit met. The agent then holds
+    password's check, which refuses too for a vault damaged past its signature, as it is read no further here;
+    then the socket's and the agent's making, which refuse there only for what no look before can foresee: a
+    name planted at the socket's during the prompt, or a system's limit met. The agent then holds
     `keepassxc.KeePassXC`, made here: so the prefix, the tool and the vault it uses are those of now, whatever
     project.toml says later; and the lock, as the child never leaves the block it was forked in."""
     owned(environ, "the vault's password", 0)
-    start(root)
-    print(
-        "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
-        "end of this terminal's session"
-    )
-    return 0
-
-
-def start(root: Path, password: bytes = b"", held: bool = False) -> None:
-    """Fork the agent as `unlock` does, with the vault's `password`, or else the one it asks for; it keeps the
-    vault's lock where the caller has it `held`."""
     if os.getsid(0) == os.getpid():  # as `ssh -t host steward secret unlock` runs it
         raise Refusal(
             "refused: unlock leads its own session, which ends when it exits, and the agent with it; run it "
@@ -281,14 +268,13 @@ def start(root: Path, password: bytes = b"", held: bool = False) -> None:
         raise Refusal("refused: secrets.backend is secret-service, which the desktop session unlocks")
     vault, folder = keepassxc.KeePassXC(project), secretsocket.agent_folder(root)
     secretagent.stdio()
-    lock = locks.locked(  # retried as long as a caller's look at it (`secretsocket.connected`) holds it
-        folder / secretsocket.LOCK,
-        top=safefiles.local_dir(root),
-        cause=secretagent.UNSTARTED,
-        timeout=watch.PROBED,
-    )
-    with (
-        contextlib.nullcontext(held) if held else lock as held,
+    with (  # retried as long as a caller's look at it (`secretsocket.connected`) holds it
+        locks.locked(
+            folder / secretsocket.LOCK,
+            top=safefiles.local_dir(root),
+            cause=secretagent.UNSTARTED,
+            timeout=watch.PROBED,
+        ) as held,
         socket.socket(socket.AF_UNIX) as listener,
     ):
         if not held:
@@ -300,7 +286,7 @@ def start(root: Path, password: bytes = b"", held: bool = False) -> None:
         with secretsocket.within(folder):  # its steps before the prompt (#423)
             secretagent.unplanted(folder)
             secretagent.openable(vault)
-            vault.password = (password or os.fsencode(_typed(vault.vault))) + b"\n"
+            vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
             bound = secretagent.listening(listener, vault)
             leader = os.getsid(0)  # the terminal's shell, whose session's end ends the agent
             started = process.start_time(leader)
@@ -309,6 +295,11 @@ def start(root: Path, password: bytes = b"", held: bool = False) -> None:
                     with contextlib.suppress(OSError):  # it serves as well with one it could not close
                         secretagent.unheld(listener.fileno())
                     secretagent.serve(listener, vault, bound, lambda: process.alive(leader, started))
+    print(
+        "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
+        "end of this terminal's session"
+    )
+    return 0
 
 
 def strong(vault: Path) -> str:

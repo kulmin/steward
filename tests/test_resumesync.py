@@ -96,9 +96,7 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
     steal = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
     expected = {
         "vault": "steward resume: a Syncthing conflict copy of the vault is there; merge it at your own "
-        f"terminal with `keepassxc-cli merge {taker}/vault/agents.kdbx <the copy>`, adding `-k <key file>` "
-        "if the vault still needs its key file (local/keys/agents.keyx) and `--key-file-from <key file>` if "
-        "the copy does, and archive the copy"
+        f"terminal with `keepassxc-cli merge {taker}/vault/agents.kdbx <the copy>`, and archive the copy"
         f"{again}. The copy: {taker}/vault/agents.{copy}.kdbx\n",
         "copy": "steward resume: a Syncthing conflict copy is there, as two machines wrote one file; merge "
         f"it into that file, then remove the copy{again}. The copy: {taker}/memory/notes.{copy}.md\n",

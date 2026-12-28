@@ -182,7 +182,7 @@ COMMANDS: list[Command] = [
         "secret",
         {
             **dict.fromkeys(("run", "header", "get", "show", "totp", "list"), LANE),
-            **dict.fromkeys(("set", "create", "unlock", "remember", "forget", "drop-key-files"), WRITE),
+            **dict.fromkeys(("set", "create", "unlock", "remember", "forget"), WRITE),
             "lock": READ,
         },
     ),

@@ -43,11 +43,12 @@ def launch_args(
     workspace-write`, with `--add-dir`, can deny nothing: it reads everything, writes what that sandbox
     wrote (its worktree, /tmp, its TMPDIR) and the roots steward grants (the lane's own, `writes`, too), and
     reaches the network, but never the directory of steward's own tmux server's socket (`plaintmux.server`),
-    so it cannot connect to that server, which would run its commands outside the sandbox (#449). Either agent
-    reaches the MCP servers `servers` alone, which `mcp` gives it (`mcp.arguments`), and no other (DESIGN §7
-    item 4): Claude takes only `--mcp-config`'s (`mcp.claude_flags`), with each one's tools allowed; Codex
-    skips its user config and with it every server that config holds, and runs without the features that bring
-    in servers of their own (`NO_SERVERS_CODEX`)."""
+    so it cannot connect to that server, which would run its commands outside the sandbox (#449). Its approval
+    policy is `never`: unset, Codex 0.180.0 lets a reviewer model allow a command outside (#896). Either agent
+    reaches the MCP servers `servers` alone, which `mcp` gives it (`mcp.arguments`), with each one's tools
+    allowed, and no other (DESIGN §7 item 4): Claude takes only `--mcp-config`'s (`mcp.claude_flags`); Codex,
+    whose `never` would refuse their writing tools, skips its user config and with it every server that config
+    holds, and runs without the features that bring in servers of their own (`NO_SERVERS_CODEX`)."""
     if agent == "claude":
         argv = [
             executable,
@@ -70,11 +71,17 @@ def launch_args(
     ]
     entries = ['":root"={"."="read"}', '":workspace_roots"={"."="write"}']
     entries += [f'{_toml(path)}="{access}"' for path, access in paths]
-    argv = [executable, "exec", "--json", "--ignore-user-config", *NO_SERVERS_CODEX, *mcp, "-m", model]
+    argv = [executable, "exec", "--json", "--ignore-user-config", *NO_SERVERS_CODEX, *mcp]
+    for server in servers:
+        argv += ["-c", f'mcp_servers.{server.name}.default_tools_approval_mode="approve"']
     return [
         *argv,
+        "-m",
+        model,
         "-c",
         f"model_reasoning_effort={effort}",
+        "-c",
+        'approval_policy="never"',
         "-c",
         'default_permissions="steward"',
         "-c",

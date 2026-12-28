@@ -207,6 +207,9 @@ def start(
             # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
             server = str(plaintmux.server(root)) if checked.backend.name == "plain" else None
             lanerecord.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=fits, server=server)
+            if checked.repo.setup:
+                setup = own_tmp / lanebrief.SETUP_FILE
+                safefiles.replace(setup, checked.repo.setup, top=safefiles.local_dir(root))
             session = None
             # On its role's servers (DESIGN §7)
             rendered = mcp.arguments(checked.project, checked.servers, checked.agent, worktree)
@@ -223,6 +226,10 @@ def start(
             else:
                 if checked.agent == "claude":
                     session = events.uuid4()
+                # Codex keeps the checkout's own skills read-only unless granted by name; a link there would
+                # grant what it leads to, outside the worktree
+                skills = worktree / ".agents"
+                granted = [skills] if skills.is_dir() and not skills.is_symlink() else []
                 argv = plainargv.launch_args(
                     checked.agent,
                     executable=checked.executable,
@@ -233,7 +240,7 @@ def start(
                     mcp=rendered,
                     model=checked.model,
                     effort=checked.effort,
-                    writes=[*lanetree.git_dirs(gitdir), mine],
+                    writes=[*lanetree.git_dirs(gitdir), mine, *granted],
                 )
             preamble = lanebrief.preamble(
                 checked.project,

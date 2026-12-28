@@ -89,7 +89,8 @@ Each rule carries its reason and, where there is one, the owner's words.
   set them up anew (your virtualenv or packages may bring your worktree's code) and delete them and the
   `.index` file after. Never delete unsaved work (unpushed commits, uncommitted changes, unreported results),
   what is not yours, or a file git tracks with `rm`; write every path out in full, never from a variable
-  (empty, `"$dir"/*` deletes from the root) or a command's output. "do not keep data for the sake of keeping
+  (empty, `"$dir"/*` deletes from the root) or a command's output. Codex refuses a command that holds `rm -f`
+  or `rm -rf`: use `rm -r`. "do not keep data for the sake of keeping
   data, clean up after yourself"
 - **Run only the tests of the code you changed,** naming their files; never a whole suite, a repeat loop or
   a mutation batch locally: the host runs other lanes, and CI runs everything. The project's rules name the
@@ -100,10 +101,10 @@ Each rule carries its reason and, where there is one, the owner's words.
   host's places, which all projects share, and a wait that is cut off starts again at the end of the line. The
   output and exit code are the command's, but for 124, its time limit, and 125, not run: neither is a result.
 - **Run scripts from a file.** Write a probe or other script to a file in your `Scratch` folder and run that
-  file (`sh <file>`), never inline as `sh -c '<script>'`, `bash -c '<script>'` or `eval`, and tell every
-  subagent you start the same. Claude Code stops on a shell script it cannot check, such as one that runs
-  rm, with a prompt that bypass mode does not skip, and no one watches your terminal, so the lane waits there
-  until the coordinator finds it (#332).
+  file (`sh <file>`), never inline as `sh -c '<script>'`, `bash -c '<script>'` or `eval` but for your
+  brief's Setup line, and tell every subagent you start the same. Claude Code stops on a shell script it
+  cannot check, such as one that runs rm, with a prompt that bypass mode does not skip, and no one watches your
+  terminal, so the lane waits there until the coordinator finds it (#332).
 - **Bank evidence as you go.** Open your report with `steward report write --kind <kind> --title <t>`, which
   prints its id, and add commands, outputs and SHAs to it as you produce them, each with
   `steward report append <id>` (the section on stdin) or `steward report attach <id> <file>`, so an

@@ -75,6 +75,8 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
         switches = [f"features.{name}=false" for name in ("apps", "plugins", "skill_mcp_dependency_install")]
         assert all(launch[launch.index(switch) - 1] == "-c" for switch in switches)
         assert relaunch[: len(launch)] == launch
+        # No command leaves the sandbox because its model asked, whatever Codex's own default (#896)
+        assert launch[launch.index('approval_policy="never"') - 1] == "-c"
         # The shared repo's config and hooks are never writable to the lane, only what a commit writes, and
         # of steward's root the state, the cache's own directory and the lane's own folder (#842), never one
         # holding the launch records or the watchers' check copies.

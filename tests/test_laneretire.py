@@ -17,7 +17,7 @@ from plainfixtures import AS_STEP, worktree_of
 from startfixtures import assert_retired_again_closes
 from systemfixtures import needs
 
-from steward import cli, lanerecord, lanes, process
+from steward import agenttmp, cli, doctorlanes, filesystem, lanerecord, lanes, process
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -48,6 +48,37 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
     assert capsys.readouterr().out == f"retired {lane}\n{lane} is already retired\n"
     receipts = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.retired"]
     assert receipts == [receipt, receipt] and lab.status(lane) == "retired"
+
+
+def test_a_lanes_scratch_folder_is_deleted_with_a_word_or_kept_on_demand_until_it_is_retired_again(
+    lab, monkeypatch, capsys
+):
+    # A coordinator lost what a fresh lane was to go on with, as no retire said it deletes the folder (#892).
+    # One told to keep it, but refused for work in the tree, has the ack that ends it keep it too.
+    monkeypatch.chdir(lab.root)
+    deleted, handed = lab.worked("--kind", "author"), lab.worked("--kind", "author")
+    gone, own = (agenttmp.own_tmp(lab.root, lane) for lane in (deleted, handed))
+    for folder in (gone, own):
+        (folder / "results").write_bytes(b"x" * (3 << 20))
+    draft = Path(worktree_of(lab, handed), "notes.txt")
+    draft.write_text("draft")
+    assert cli.main(["lane", "retire", handed, "--keep-scratch"]) == 1
+    draft.unlink()
+    capsys.readouterr()
+    assert cli.main(["lane", "retire", deleted]) == cli.main(["lane", "retire", handed]) == 0
+    size = filesystem.disk_use(own)
+    said = f"retired {deleted}, its folder {gone} deleted ({size})\nretired {handed}, its folder {own} kept "
+    assert capsys.readouterr().out == f"{said}({size})\n"
+    assert not gone.exists() and (own / "results").is_file()
+
+    def named():
+        left = doctorlanes.agent_leftovers(lanerecord.records(lab.root), dict(os.environ))
+        return ["".join(line) for line in left]
+
+    (line,) = named()
+    assert f"its folder {own} kept as asked ({size})" in line and f"`steward lane retire {handed}`" in line
+    assert cli.main(["lane", "retire", handed]) == 0 and not own.exists() and named() == []
+    assert capsys.readouterr().out == f"{handed} is already retired, its folder {own} deleted ({size})\n"
 
 
 def test_a_retire_of_a_lane_receipted_in_another_form_writes_no_second_receipt(lab, monkeypatch):

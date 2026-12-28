@@ -141,6 +141,7 @@ RECORD = {
     "identity": str,
     "server": Path,  # the socket of steward's tmux server for a plain lane (`plaintmux.server`), since #449
     "tmp": [Path],
+    "keep_scratch": Path,  # the lane's own folder, once a retire was told to keep it (`laneretire.retire`)
     # A plain lane's agent's temporary roots, set or unset, and where its git stops (`plainspawn.spawn`)
     "tmp_env": dict.fromkeys((*TMP_NAMES, "GIT_CEILING_DIRECTORIES"), Path),
     # Whether the start made the agent its own temporary directory (`lanestart.start`), unrecorded before #427

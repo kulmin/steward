@@ -75,11 +75,16 @@ def agent_leftovers(launches: dict[str, dict], environ: dict[str, str]) -> list[
     """Each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`),
     whose own folder or agent's temporary directory (`agenttmp.agent_tmp`) or a scratchpad of its sessions'
     (`agenttmp.scratchpads`) is still there, as a retire before #427 or #589 or one that could not delete all
-    of it left it, with the retire that removes it, or why steward cannot tell."""
+    of it left it, or one told to keep the folder (`keep_scratch`), with the retire that removes it, or why
+    steward cannot tell."""
     found: list[tuple[str, ...]] = []
     for lane, launch in launches.items():
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
         state = "retired" if launch.get("retired") else "stopped, its worktree removed"
+        kept = launch.get("keep_scratch")
+        if gone and kept and os.path.lexists(kept):
+            said = f"{lane} is {state}, its folder {kept} kept as asked ({filesystem.disk_use(Path(kept))}): "
+            found.append((said, f"once nothing in it is needed, `steward lane retire {lane}` deletes it"))
         for tmp in agenttmp.agent_tmp(launch, environ) if gone else ():
             try:
                 held = [*agenttmp.scratchpads(tmp, environ), tmp]

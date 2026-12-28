@@ -1,11 +1,13 @@
 """The removal of a lane's worktree, the one cleanup of every refused start and every retire: its launch
 record completed for a start cut off (`completed`), the tree removed (`remove`), then its agent's temporary
-directories (`agent_tmp`); and a link check's refusal with its step (`cleared`)."""
+directories (`agent_tmp`), and what became of its own folder (`folder`); and a link
+check's refusal with its step (`cleared`)."""
 
 from __future__ import annotations
 
 import contextlib
 import os
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -21,6 +23,23 @@ from steward import (
     samefile,
 )
 from steward.refusals import Marked, Refusal, Written
+
+# What a retire's line says of a folder it deleted (`folder`): counted for a second at most, as nobody waits
+# longer for a size, and nothing below a mebibyte, as an agent's own temporary files alone take some 100 KiB
+WEIGHED, TRIFLE = 1.0, 1 << 20
+
+
+def folder(own: Path, took: str) -> str:
+    """The clause of a retire's line on the lane's own folder (`agenttmp.own_tmp`): kept, with what it takes
+    now, or deleted, with what it `took` before, empty for a trifle; else empty, as when steward cannot look
+    at it."""
+    try:
+        there = stat.S_ISDIR(os.lstat(own).st_mode)
+    except FileNotFoundError:
+        return f", its folder {own} deleted ({took})" if took else ""
+    except OSError:  # a network mount that died, say
+        return ""
+    return f", its folder {own} kept ({filesystem.disk_use(own)})" if there else ""
 
 
 def cleared(cause: tuple[str, ...], step: str) -> Marked:

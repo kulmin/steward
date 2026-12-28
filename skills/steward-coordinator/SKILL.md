@@ -172,12 +172,15 @@ Every wake runs the same steps, in one turn:
    nothing but the next drain, which retires what it left and prints the same lines; only a line cut off in
    the instant after its lane's end was logged never comes, so then read in `steward now` which lanes are
    stopped, their worktree kept. A delivery that arrived meanwhile stays pending and is printed by the next
-   drain. After each retire, remove, without asking, each folder doctor's `lane.folder` lines name, by that
-   line's step, never git inside it; and what you made in `local/` yourself once its results are reported or
-   committed, within the lane contract's limits; nothing else there. A folder doctor says steward cannot tell
-   about is never removed by you: name it, with its size, to the owner in your next reply. Never delete a kept
-   tree's work: it goes to its lane's resume or push. "do not keep data for the sake of keeping data, clean up
-   after yourself"
+   drain. A retire, the ack's too, deletes the lane's scratch folder. When another lane goes on with what is
+   in it, run `steward lane retire <lane> --keep-scratch` before the ack and put the path it prints in the new
+   brief; once that lane is done, `steward lane retire <lane>` deletes it. What is small belongs in the lane's
+   report instead. After each retire, remove, without asking, each folder doctor's `lane.folder` lines name,
+   by that line's step, never git inside it; and what you made in `local/` yourself once its results are
+   reported or committed, within the lane contract's limits; nothing else there. A folder doctor says steward
+   cannot tell about is never removed by you: name it, with its size, to the owner in your next reply. Never
+   delete a kept tree's work: it goes to its lane's resume or push. "do not keep data for the sake of keeping
+   data, clean up after yourself"
 6. **Dispatch** what you decided for each done, now that its ack settled the lane. A lane the ack kept for
    a paused round's unpushed commits is resumed, never replaced, nor its PR gated on a head without them:
    `steward lane start --kind author --pr <N> --resume <lane> --spec brief.md`, then retire the stopped lane

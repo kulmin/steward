@@ -223,20 +223,22 @@ def walk(
         stack.extend(os.path.join(at, name) for name in reversed(names) if name in entered)
 
 
-def disk_use(top: Path) -> str:
+def disk_use(top: Path, *, seconds: float | None = None, trifle: int = 0) -> str:
     """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), entering no link (`walk`):
     what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0.
-    Past MEASURED seconds it counts no further, and says `at least`; what may lead to a mount, slow and on
-    another disk, it does not count (#842)."""
+    Past `seconds` (MEASURED) it counts no further, and says `at least`; what may lead to a mount, slow and on
+    another disk, it does not count (#842). Empty for less than `trifle` bytes."""
     if mounted(Path(os.path.realpath(top))):
         return "an unknown size, as something may be mounted there"
-    total, most, until = 0, "", time.monotonic() + MEASURED
+    total, most, until = 0, "", time.monotonic() + (seconds or MEASURED)
     for path in (os.path.join(at, name) for at, names, files in walk(top) for name in (*names, *files)):
         with contextlib.suppress(OSError):
             total += os.lstat(path).st_blocks * 512
         if time.monotonic() > until:
             most = "at least "
             break
+    if total < trifle and not most:
+        return ""
     power = min(len(SIZE_UNITS) - 1, (total.bit_length() - 1) // 10) if total else 0
     return most + (f"{total} bytes" if power == 0 else f"{total / 1024**power:.1f} {SIZE_UNITS[power]}")
 

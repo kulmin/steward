@@ -620,8 +620,9 @@ takes descriptors.
 - **Agent leftovers** (`lane.tmp`): the coordinator's `doctor` warns about each lane this host retired, or
   stopped once a removal of steward's took its tree (`removing`), with its own folder or one of its agent's
   temporary directories still there, its sessions' scratchpads too (`lane retire`, #427, #589, #842), naming
-  the one-line cleanup: `steward lane retire <lane>` again, which deletes them. Such a stopped lane's missing
-  tree is no `lane.worktree` failure: steward removed it, so no work is lost.
+  the one-line cleanup: `steward lane retire <lane>` again, which deletes them. A folder a retire was told to
+  keep is named so, with what it takes, until it is gone (#892). Such a stopped lane's missing tree is no
+  `lane.worktree` failure: steward removed it, so no work is lost.
 - **Lane folders** (`lane.folder`): the coordinator's `doctor` warns about each folder in `local/worktrees/`
   of no live lane, with what it takes on disk and the step that frees it (#687), a lane the log still calls
   running included, by steward's own liveness test, never the log (#694): never one a process works in or
@@ -919,11 +920,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   Once the tree is gone, the same removal deletes the lane's own folder and its agent's temporary directories,
   which its launch record names (`tmp`), and nothing else, as nothing of steward's lives outside the root
   (#427; 547 retired lanes' held about 610,000 inodes of a shared /tmp); a retire that keeps the lane keeps
-  them, and names the folder and what it takes. Every lane, on either backend, Claude or Codex, gets the
-  folder at its start, made anew, `<root>/local/t/<the lane id's last 8 characters>/` (`agenttmp.own_tmp`,
-  #842), for all it makes outside its worktree; its brief names it (`Scratch`), and a start that cannot make
-  it refuses, as where a lane put a link at that name; the start follows none below `local/`
-  (`safefiles.real`). It is the agent's `CLAUDE_CODE_TMPDIR` and `TMPDIR` too (`agenttmp.own_env`), so what its
+  them, and names the folder and what it takes. One that deletes the folder names it with what it took, counted
+  for a second at most, from 1 MiB on (#892). `--keep-scratch` leaves the folder alone, for a lane that goes on
+  with the work: the launch record says so before anything is stopped (`keep_scratch`), so the retire that ends
+  one kept or cut off, an ack's or a park's too, leaves it as well, and only `lane retire` of the lane once
+  retired deletes it. A lane on another machine refuses the option, as home would never name a folder kept
+  there. Every lane, on either backend, Claude or Codex, gets the folder at its start, made anew,
+  `<root>/local/t/<the lane id's last 8 characters>/` (`agenttmp.own_tmp`, #842), for all it makes outside its
+  worktree; its brief names it (`Scratch`), and a start that cannot make it refuses, as where a lane put a
+  link at that name; the start follows none below `local/` (`safefiles.real`). It is the agent's
+  `CLAUDE_CODE_TMPDIR` and `TMPDIR` too (`agenttmp.own_env`), so what its
   commands write to a temporary directory lands there by itself: a plain lane's by its spawn, and an Orca
   lane's by `steward launch`, which execs its agent, as Orca's `worker-start` passes no environment. With them
   goes `GIT_CEILING_DIRECTORIES`, `local/`, so a git there, in no repository, never finds the root's. A command

@@ -35,6 +35,7 @@ from steward import (
     park,
     refusals,
     restart,
+    safefiles,
     submodules,
     watch,
 )
@@ -166,11 +167,13 @@ def retire(
     *,
     by_hand: bool = False,
     park: bool = False,
+    keep_scratch: bool = False,
 ) -> str:
     """Retire the lane: stop its agent, then remove its worktree unless it holds work, and record it retired;
     returns what to print, or raises Kept, the lane stopped, naming what is kept. To `park` it (`handoff
     --park`), origin's branch must also hold its HEAD, whose tip it records as parked with its brief and
-    report (`_parked`)."""
+    report (`_parked`). `keep_scratch` leaves its own folder (`agenttmp.own_tmp`), as its record says, so a
+    later retire that ends this one keeps it too; one of the lane once retired deletes it (#892)."""
     # What is stopped and removed is this host's launch record's: a lane may forge its lane.started's worktree
     # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
     launch = lanerecord.record(root, lane)
@@ -190,7 +193,10 @@ def retire(
     backend = laneaction.BACKENDS[launch["backend"]](root, environ)
     with restart.held_off(root), lanelock.locked(root, lane):  # never while a restart runs
         # As it is now: a start in flight, or another retire, records under this lock.
-        launch = lanerecord.owned(root, lane)
+        launch, own = lanerecord.owned(root, lane), agenttmp.own_tmp(root, lane)
+        if keep_scratch:
+            launch = lanerecord.update_record(root, lane, keep_scratch=str(safefiles.real(root, own)))
+        took = filesystem.disk_use(own, seconds=laneremove.WEIGHED, trifle=laneremove.TRIFLE)
         if launch.get("retired"):
             # A retire cut off between its record and its event leaves the event to this one. Only root's
             # receipt counts, in whatever form an older steward wrote it; one the lane wrote does not.
@@ -199,11 +205,14 @@ def retire(
             )
             if not logged:
                 retired(root, lane, environ)
+            elif launch.get("keep_scratch") and not keep_scratch:
+                launch = lanerecord.update_record(root, lane, keep_scratch=None)
             _parked(root, lane, environ)  # and a park cut off between the two, to its event
-            # What a retire before #427 left of its agent's, which `doctor` names (`lane.tmp`)
+            # What an earlier retire left or kept, which `doctor` names (`lane.tmp`)
             if left := laneremove.agent_tmp(launch, environ):
                 raise Refused(f"{lane} is retired, but could not remove {recordable(*left[0])}")
-            return f"{lane} is already retired" if logged else f"retired {lane}"
+            said = f"{lane} is already retired" if logged else f"retired {lane}"
+            return said + laneremove.folder(own, took)
         launch = laneremove.completed(root, lane, launch)
         kept = _stop(backend, lane, launch, agent_stopped)
         reasons: list[tuple[str, ...]] = [kept] if kept else []
@@ -308,8 +317,7 @@ def retire(
             refusal = Kept(*reason)
             if present and os.path.isdir(worktree):  # never a tree that leads through a link (`followed`)
                 refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"  # slow, so first
-            if os.path.isdir(own := agenttmp.own_tmp(root, lane)) and not os.path.islink(own):
-                refusal.held += f", its folder {own} kept ({filesystem.disk_use(own)})"
+            refusal.held += laneremove.folder(own, took)
             lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             raise refusal
         if tip:  # before the retire, so one cut off after it is recorded parked again (above)
@@ -327,7 +335,7 @@ def retire(
             why = ("its pull failed, so it stays kept for the next one: ", *refusals.parts(error))
         if why:
             print(log.shown(f"steward lane retire: Orca's Run {run}: {recordable(*why)}"), file=sys.stderr)
-    return f"retired {lane}"
+    return f"retired {lane}{laneremove.folder(own, took)}"
 
 
 def by_hand_alone(root: Path, lane: str, environ: Mapping[str, str]) -> str:

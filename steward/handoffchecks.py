@@ -33,10 +33,12 @@ from steward import (
     plainspawn,
     safefiles,
     samefile,
+    syncplan,
     syncrules,
 )
 from steward.orca import said
 from steward.park import unrecorded
+from steward.project import remote_slug
 from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 _say = log.say
@@ -205,13 +207,18 @@ def branch_of(checkout: Path) -> str:
 
 def tool_checkout() -> tuple[Path, str]:
     """The tool's own checkout and its slug, which the project it is a repo of names: at
-    `<project>/src/<name>`, that project's `[[repos]]` entry `<name>` (DESIGN §6.6 step 2). Refused anywhere
-    else, as then only the checkout's own config names its origin, and a lane may write that (#122, #128)."""
+    `<project>/src/<name>`, that project's `[[repos]]` entry `<name>` (DESIGN §6.6 step 2), or, where none
+    lists it, a clone of steward's own repository (#902); the project's root is one `install` knows
+    (`syncplan.tool_root`). Refused anywhere else, as then only the checkout's own config names its origin,
+    and a lane may write that (#122, #128), so it can name that one alone."""
     tool, top = dispatch.CHECKOUT, dispatch.CHECKOUT.parent.parent
     found = tool.parent.name == "src" and filesystem.probe(stat.S_ISREG, top / "project.toml")
-    listed = config.load(top).repos if found else ()
+    known = syncplan.tool_root(syncrules.projects(os.environ))
+    listed = config.load(top).repos if known and found else ()
     if slug := next((repo.slug for repo in listed if repo.name == tool.name), None):
         return tool, slug
+    if known and remote_slug(tool) == gitfetch.STEWARD:
+        return tool, gitfetch.STEWARD
     raise Refused(
         f"{tool}, the tool's own checkout, is no `[[repos]]` entry of a project, so only its own config, "
         "which a lane may write, names its origin; keep it at <project>/src/<name>, listed as that project's "

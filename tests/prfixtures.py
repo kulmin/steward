@@ -16,9 +16,10 @@ from steward import cache, ci, githubwatch, locks, safefiles
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
 # as gh fails on a later page. The watcher's poll is answered from the PRs `pulls` holds, open or not, for the
-# first repo it names, any other having none, each PR it asks for by number too, with as many checks, suites
-# and reviews as it asks for, as GitHub answers: a number `pulls` lacks is an error beside the rest, which
-# fails gh, and a string, or a poll for more than 500,000 nodes, fails it all.
+# first repo it names, any other having none, the first 100 open listed, and each PR a query asks for by
+# number, with as many checks, suites and reviews as it asks for, as GitHub answers: a number `pulls` lacks is
+# an error beside the rest, which fails gh, and a string, or a poll for more than 500,000 nodes, fails it all,
+# as `unlisted`, when set, fails a query that lists none.
 # A head's rollup holds no check of an Actions run on an event `rolled_up` leaves out, as GitHub's; its check
 # suites hold the runs of all, read by the suites' ids, and `pr ready` reads the head's commit alone.
 # Each repo's issues come from `issues`, by its slug, 100 at a time in the order of
@@ -96,9 +97,12 @@ if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
     repos = args[-1].count("pulls: pullRequests(")
     if repos * 100 * (4 + sum(map(page_of, ("checkSuites", "contexts", "reviews")))) > 500_000:
         sys.exit("gh: the query exceeds the maximum limit of 500,000 nodes")
+    if not repos and served.get("unlisted"):
+        sys.exit(served["unlisted"])
     pulls = {pull["number"]: pull for pull in served["pulls"]}
     numbers = [int(n) for n in re.findall(r"p(\\d+): pullRequest", args[-1])]
-    repo = {"pulls": {"nodes": [first(pull) for pull in pulls.values() if pull["state"] == "OPEN"]}}
+    listed = [first(pull) for pull in pulls.values() if pull["state"] == "OPEN"][:100]
+    repo = {"pulls": {"nodes": listed}} if repos else {}
     repo |= {f"p{n}": pulls.get(n) and first(pulls[n]) for n in numbers}
     errors = [
         {"type": "NOT_FOUND", "path": ["r0", f"p{n}"], "message": f"{UNRESOLVED} {n}."}

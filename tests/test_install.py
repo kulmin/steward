@@ -136,16 +136,18 @@ def test_install_removes_only_steward_s_links_to_a_renamed_skill(isolated_env, w
         assert [os.readlink(d / "steward") for d in (shared, claude)] == [str(old), str(shared / "steward")]
 
 
-def test_install_leaves_a_placed_alarm_timer(isolated_env, fake_bin, cloned):
-    # `steward resume` and every update run it plain; `steward alarm` alone sets up the timer (#594)
+def test_install_places_the_update_s_timer_and_leaves_a_placed_alarm_s(isolated_env, fake_bin, cloned):
+    # `steward resume` and every update run it plain; `steward alarm` alone sets up the alarm's (#594, #902)
     calls, units = isolated_env / "calls", isolated_env / ".config" / "systemd" / "user"
-    changes = "*enable*|*disable*|*daemon-reload*"
-    write_script(fake_bin / "systemctl", f'case "$*" in {changes}) echo "$*" >> "{calls}";; esac')
+    cases = f'*UnitPath*) echo "{units}.control";; *enable*|*disable*|*stop*) echo "$*" >> "{calls}";;'
+    write_script(fake_bin / "systemctl", f'case "$*" in {cases} esac')
     units.mkdir(parents=True)
     for suffix in ("service", "timer"):
         (units / f"steward-alarm.{suffix}").write_text("placed")
     assert install(cloned).returncode == 0
-    assert {path.read_text() for path in units.iterdir()} == {"placed"} and not calls.exists()
+    assert {path.read_text() for path in units.glob("steward-alarm.*")} == {"placed"}
+    assert calls.read_text() == "--user enable --now steward-update.timer\n"
+    assert f'"{cloned}/bin/steward" "update"\n' in (units / "steward-update.service").read_text()
 
 
 def test_install_keeps_skills_readable_when_claude_skills_links_to_the_shared_dir(isolated_env, unrooted):

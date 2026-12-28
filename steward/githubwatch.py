@@ -1,6 +1,7 @@
 """`steward watch github`: the project's one GitHub poller, one GraphQL request a tick for the open PRs of
-every repo project.toml marks `watch = true`, and one more for checks it leaves out (`ci.runs`), which writes
-each PR's transitions as events and fills the cache's `prs` mirror, and for its issues (`githubissues`); and
+every repo project.toml marks `watch = true` and for its issues (`githubissues`), and one more each for the
+PRs that left those lists and for checks it leaves out (`ci.runs`), which writes each PR's transitions as
+events and fills the cache's `prs` mirror; and
 the readers of both, never GitHub: `steward pr wait <N> --head <sha>` (`wait`) and `steward now` (`view`)."""
 
 from __future__ import annotations
@@ -23,9 +24,10 @@ LIMITED = re.compile(r"rate limit", re.IGNORECASE)  # gh's words for GitHub's pr
 BACKOFF = 3600.0  # the most seconds the watcher waits after a rate-limited answer
 POLL = 1.0  # seconds between `pr wait`'s reads of the cache
 GITHUB = ("github.head", "github.ci", "github.review", "github.merged", "github.closed")
-# What the watcher reads of each review on a PR and, in one request for every watched repo (`_query`), of
+# What the watcher reads of each review on a PR and, in one request for every watched repo (`_tick`), of
 # each PR; of what does not fit the first page, all is read apart (`github.every`)
 REVIEW = "id state body submittedAt author { login } commit { oid }"
+LISTED = "pulls: pullRequests(states: OPEN, first: 100) { nodes { ...pull } }"  # a repo's open PRs
 PULL = f"""id number title state headRefOid mergeCommit {{ oid }}
   commits(last: 1) {{ nodes {{ commit {{ {ci.HEAD} }} }} }}
   reviews(last: 50) {{ pageInfo {{ hasPreviousPage }} nodes {{ {REVIEW} }} }}"""
@@ -36,15 +38,16 @@ _SAID: set[str] = set()  # the lines the watcher said of a part of a poll it ski
 
 
 def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
-    """Poll the open PRs of every watched repo, and those the watcher's events leave open, in one GraphQL
-    request; write each transition the events do not hold yet, and the mirror, each row fresh for two
-    intervals. The check runs the heads' rollups leave out are read in one request more for them all, when
-    there are any it has not read yet (`ci.runs`). A rate-limited answer, to the poll, to that read or to one
-    of a PR's checks or reviews past the first page, backs off, twice as long each time in a row up to
-    BACKOFF, said in one line, and the tick reads no more, keeping the PRs it read. A part of the answer
-    GitHub gives an error for instead, a PR or a repo, is skipped and the error said once, and a PR asked for
-    by number that GitHub does not find is closed; every other PR is written as ever. The issues come last,
-    so nothing their read meets costs a PR its events."""
+    """Poll the open PRs of every watched repo in one GraphQL request, and those the watcher's events leave
+    open that no list holds, by number, in one more for them all, when there are any; write each transition
+    the events do not hold yet, and the mirror, each row fresh for two intervals. The check runs the heads'
+    rollups leave out are read in one request more for them all, when there are any it has not read yet
+    (`ci.runs`). A rate-limited answer, to the poll, to either of those reads or to one of a PR's checks or
+    reviews past the first page, backs off, twice as long each time in a row up to BACKOFF, said in one line,
+    and the tick reads no more, keeping the PRs it read. A part of the answer GitHub gives an error for
+    instead, a PR or a repo, is skipped and the error said once, and a PR asked for by number that GitHub does
+    not find is closed; every other PR is written as ever. The issues come last, so nothing their read meets
+    costs a PR its events."""
     if time.monotonic() < _LIMITED["until"]:
         return
     repos = [repo for repo in config.load(root).repos if repo.watch]
@@ -64,48 +67,76 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
         return True
 
     try:
-        answer = json.loads(
-            github.gh("api", "graphql", "-f", f"query={_query(repos, history, kept)}", partial=True)
+        # A repo's issues are under a name of their own, as an error on them nulls all it holds
+        answer = _asked(
+            "viewer { login }",
+            *(_of(f"r{index}", repo, LISTED) for index, repo in enumerate(repos)),
+            *(_of(f"i{i}", repo, githubissues.asked(kept.get(repo.name))) for i, repo in enumerate(repos)),
         )
     except Refusal as error:
         if limited(error):
             return
         raise
-    errors = answer.get("errors") or []
-    for error in errors:
-        where = ".".join(map(str, error.get("path") or ["the poll"]))
-        _say(*Marked((f"skipped {where}",)).marked("GitHub said", Written(str(error.get("message")))))
-    named = [tuple(error.get("path") or ()) for error in errors]
-    unfound = {path for path, error in zip(named, errors, strict=True) if error.get("type") == "NOT_FOUND"}
     moment, read, rows, gone, held = clock.now(environ), [], [], [], False
     stale = clock.iso(moment + datetime.timedelta(seconds=2 * interval))
-    for index, repo in enumerate(repos):
-        alias, found = f"r{index}", answer["data"][f"r{index}"]
-        if found is None:  # GitHub could not answer for the repo: an error said why
-            continue
-        listed = [
-            ((alias, "pulls", "nodes", place), pull) for place, pull in enumerate(found.pop("pulls")["nodes"])
-        ]
-        pulls = {}
-        for path, pull in [*listed, *(((alias, key), pull) for key, pull in found.items())]:
-            if not any(error[: len(path)] == path for error in named):
-                pulls[pull["number"]] = pull
-            elif path in unfound:  # one the events leave open, by number, which GitHub does not have
-                gone.append((repo.name, int(path[1].removeprefix("p"))))
-                _write(root, environ, repo, gone[-1][1], "github.closed", "as GitHub finds no such PR")
-        for number, pull in pulls.items():
-            commits = pull["commits"]["nodes"]
-            try:
-                nodes, left = ci.rolled(commits[0]["commit"]) if commits else ([], [])
-                pull["reviews"] = github.every(pull, "reviews", "PullRequest", REVIEW)
-            except Refusal as error:  # the read of its checks or reviews past the first page failed
-                if held := limited(error):
+
+    def take(answered: dict) -> set[tuple[str, int]]:
+        """Read every PR of `answered`, listed or by number, until a rate-limited answer: those it holds."""
+        nonlocal held
+        errors = answered.get("errors") or []
+        for error in errors:
+            where = ".".join(map(str, error.get("path") or ["the poll"]))
+            _say(*Marked((f"skipped {where}",)).marked("GitHub said", Written(str(error.get("message")))))
+        named = [tuple(error.get("path") or ()) for error in errors]
+        unfound = {
+            path for path, error in zip(named, errors, strict=True) if error.get("type") == "NOT_FOUND"
+        }
+        holds = set()
+        for index, repo in enumerate(repos):
+            alias = f"r{index}"
+            found = dict(answered["data"].get(alias) or {})  # none: not asked, or an error said why
+            listed = found.pop("pulls", {"nodes": []})["nodes"]
+            entries = [((alias, "pulls", "nodes", place), pull) for place, pull in enumerate(listed)]
+            pulls = {}
+            for path, pull in [*entries, *(((alias, key), pull) for key, pull in found.items())]:
+                if not any(error[: len(path)] == path for error in named):
+                    pulls[pull["number"]] = pull
+                elif path in unfound:  # one asked for by number, which GitHub does not have
+                    gone.append((repo.name, int(path[1].removeprefix("p"))))
+                    _write(root, environ, repo, gone[-1][1], "github.closed", "as GitHub finds no such PR")
+            holds.update((repo.name, number) for number in pulls)
+            for number, pull in pulls.items():
+                if held:
                     break
-                _say(f"skipped {repo.name}#{number}: ", *parts(error))
-                continue
-            read.append((repo, pull, nodes, left))
-        if held:
-            break
+                commits = pull["commits"]["nodes"]
+                try:
+                    nodes, left = ci.rolled(commits[0]["commit"]) if commits else ([], [])
+                    pull["reviews"] = github.every(pull, "reviews", "PullRequest", REVIEW)
+                except Refusal as error:  # the read of its checks or reviews past the first page failed
+                    if not (held := limited(error)):
+                        _say(f"skipped {repo.name}#{number}: ", *parts(error))
+                    continue
+                read.append((repo, pull, nodes, left))
+        return holds
+
+    holds = take(answer)
+    # Each PR the events leave open that no list holds (merged, closed or past its repo's first page), by
+    # number, in each repo GitHub answered for
+    unlisted = []
+    for index, repo in enumerate(repos):
+        numbers = " ".join(
+            f"p{number}: pullRequest(number: {number}) {{ ...pull }}"
+            for (name, number), prior in history.items()
+            if name == repo.name and not prior["ended"] and (name, number) not in holds
+        )
+        if numbers and answer["data"][f"r{index}"] is not None:
+            unlisted.append(_of(f"r{index}", repo, numbers))
+    if unlisted and not held:
+        try:
+            take(_asked(*unlisted))
+        except Refusal as error:  # they stay open in the events, so the next tick asks again
+            if not (held := limited(error)):
+                _say("skipped each PR no list holds: ", *parts(error))
     runs = {}
     try:
         if not held:
@@ -140,23 +171,17 @@ def _say(*said: str) -> None:
         print(log.shown(line), file=sys.stderr, flush=True)
 
 
-def _query(repos: list[config.Repo], history: dict, kept: dict[str, dict]) -> str:
-    """One request for every repo's open PRs, the first 100, and each PR the events leave open, by number:
-    the one whose state says merged or closed. A slug is only what `config.SLUG` admits, a number an int. Its
-    issues (`githubissues.asked`) are under a name of their own, as an error on them nulls all it holds."""
-    queried = []
-    for index, repo in enumerate(repos):
-        owner, name = repo.slug.split("/")
-        known = "".join(
-            f" p{number}: pullRequest(number: {number}) {{ ...pull }}"
-            for (each, number), prior in history.items()
-            if each == repo.name and not prior["ended"]
-        )
-        pulls = f"pulls: pullRequests(states: OPEN, first: 100) {{ nodes {{ ...pull }} }}{known}"
-        of = f'repository(owner: "{owner}", name: "{name}")'
-        issues = githubissues.asked(kept.get(repo.name))
-        queried.append(f"r{index}: {of} {{ {pulls} }} i{index}: {of} {{ {issues} }}")
-    return f"query {{ viewer {{ login }} {' '.join(queried)} }}\nfragment pull on PullRequest {{ {PULL} }}"
+def _of(alias: str, repo: config.Repo, fields: str) -> str:
+    """`fields` of `repo`, under `alias`: a slug is only what `config.SLUG` admits."""
+    owner, name = repo.slug.split("/")
+    return f'{alias}: repository(owner: "{owner}", name: "{name}") {{ {fields} }}'
+
+
+def _asked(*fields: str) -> dict:
+    """GitHub's answer to the query of `fields`, each PR in them read as `PULL`, errors beside its data and
+    all."""
+    query = f"query {{ {' '.join(fields)} }}\nfragment pull on PullRequest {{ {PULL} }}"
+    return json.loads(github.gh("api", "graphql", "-f", f"query={query}", partial=True))
 
 
 def _history(connection: sqlite3.Connection) -> dict[tuple[str, int], dict]:

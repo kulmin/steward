@@ -28,7 +28,7 @@ from steward import (
     syncrules,
     syncthing,
 )
-from steward.project import ProjectError, registered, unregister
+from steward.project import ProjectError, registered, stored, unregister
 from steward.refusals import Marked, Refusal, Refused, Written
 
 PAUSED = "sync-paused"  # in `local/`: the folders `pause` paused for a move of the root, an ID per line
@@ -187,6 +187,22 @@ def move_record(root: Path) -> Path | None:
         return Path(safefiles.contents(local / MOVED, whose="steward", top=local).decode())
     except FileNotFoundError:
         return None
+
+
+def under_way(root: Path) -> bool:
+    """Whether the root is handed off to move and still where it was: init at its new path finds it moved, and
+    one here abandons the move (`abandon`). By the name the listing holds (`stored`), as the record is, so a
+    root is moved by a rename of case alone."""
+    return move_record(root) == stored(root)
+
+
+def abandon(root: Path) -> None:
+    """Forget a move that is `under_way`, as init runs before the `mv`: so none is recorded that is not to
+    come, whatever folder init keeps paused."""
+    if under_way(root):
+        (safefiles.local_dir(root) / MOVED).unlink()
+        again = f"to move {root} later, run `steward handoff --here` again"
+        print(log.inert(f"abandoned: the move it was handed off for; {again}"))
 
 
 def moved_from(root: Path) -> Path | None:

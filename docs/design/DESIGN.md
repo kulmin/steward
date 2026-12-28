@@ -147,10 +147,10 @@ project, so its checkout sits under its project root like any other code repo (�
 wherever that root is (#646):
 
 ```sh
-git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward && ~/Projects/kulmin/steward/src/steward/install
+git clone https://github.com/kulmin/steward.git ~/Projects/kulmin/steward/src/steward && ~/Projects/kulmin/steward/src/steward/install
 ```
 
-`install` is idempotent and does seven things:
+`install` is idempotent and does eight things:
 1. Links `~/.local/bin/steward`.
 2. Links the skills into `~/.agents/skills` and `~/.claude/skills`, and removes its own links to a skill
    folder the checkout no longer has, so a renamed skill leaves no stale link (#643).
@@ -168,7 +168,7 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    `~/Projects` itself, which holds every project; a checkout anywhere else (in no `src/`, in the `src/` of a
    folder outside `~/Projects` with no `project.toml`, or at `~/Projects/src/<repo>`) gets its links and one
    line, `note: <checkout> is in no project root's src/, so install runs no init or doctor`, in place of
-   steps 4, 5 and 7, so `init` never writes a skeleton at a root `install` only guessed. `init` registers an existing `project.toml` and writes a skeleton only when there is none,
+   steps 4, 5 and 8, so `init` never writes a skeleton at a root `install` only guessed. `init` registers an existing `project.toml` and writes a skeleton only when there is none,
    the root is not under `~/Projects`, **and** no Syncthing folder syncs the directory. A Syncthing folder holds a `.stfolder` marker in the
    directory or an ancestor, and it counts as not syncing the directory only when its `.stignore` provably
    excludes it: a literal `/a/b` line naming the directory or an ancestor (one with a slash at its end,
@@ -200,7 +200,11 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    terminal at the root, when Orca answers, it registers the root as an Orca repo (`repo add`) unless Orca has
    it already (§2).
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock, Orca install.
-7. Runs `steward doctor --project <root>` on step 5's root, as a report: `install` exits non-zero only when a link
+7. Places the update's timer (below, Updating), unless one runs this checkout's steward already or `steward
+   update off` turned it off. From such a checkout, or one in no project root's `src/`, which no update
+   moves, it takes away another checkout's instead, as that one's next `install` would link `steward` back to
+   it.
+8. Runs `steward doctor --project <root>` on step 5's root, as a report: `install` exits non-zero only when a link
    is refused (step 1 or 2), never on doctor's verdict, which on a second machine FAILs on `lease` until
    `steward resume`, whose step 1 runs `install`, takes the lease (§6.6, #454).
 
@@ -211,9 +215,31 @@ the tip of the branch the checkout is on, fast-forwards to it, unless HEAD holds
 coordinates any project on it, steward's own or not. A machine that only runs lanes for another one (§6.2)
 makes one such try after each start its home sends, one its code cannot read too, in a process that outlives
 the login (`hostedlogin`, #803), and logs any failure at once, as no later tick would, where home's log shows
-it once synced. With neither, `git pull` and `install` by hand update it. One lock, in the `local/` of the
-project that holds the checkout, admits one update at a time, whichever project's watcher, resume or hosted
-start makes it.
+it once synced. One lock, in the `local/` of the project that holds the checkout, admits one update at a time,
+whichever project's watcher, resume, hosted start or timer makes it.
+- **Without a coordinator (#902)** a user timer runs the same step for the checkout's own project every 5
+  minutes, as `steward update`, while this user is logged in: the systemd units `steward-update.service` and
+  `.timer`, or the launchd agent `steward-update`, by the code that places the alarm's (`usertimer`). `install`
+  places it, `steward update on` places it anew and `steward update off` removes it and leaves
+  `local/update-off`, by which each later `install`, an update's too, places none until `on`; doctor then says
+  so, without a WARN unless one is still there, as after an `off` the service manager refused. Nothing inside the root
+  can start anything while no steward runs, and an update as steward is used would leave the skills old, which
+  agents read without it. Its runs get the `PATH` it was placed with, as a service manager's own may find only
+  a Python too old, and the `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `CLAUDE_CONFIG_DIR`, so its `install`
+  finds the user's registry and folders; never a proxy, whose URL may hold a password: git's `http.proxy` is
+  where that goes. One that is there stays as it is through each update, whose `install` may run in the
+  timer's own run, which launchd would end. It logs nothing: its exit is what the service manager keeps, and
+  doctor's `tool` line WARNs when no timer runs this checkout's steward or its last run failed, which `steward
+  update` says the cause of. A coordinator's watcher logs what stops it, as before.
+- **Steward's own repository is public,** so its fetch goes over HTTPS with no login, whatever form origin
+  has: no credential helper runs, and no `insteadOf`, `http.extraHeader` or `http.proactiveAuth` the owner set
+  for all of GitHub holds, only an `insteadOf` of the whole URL `https://github.com/kulmin/steward.git`.
+  A clone of it at a project's `src/` that no `[[repos]]` lists is followed too. A project that lists another
+  repository, a fork or a private copy, has it fetched by origin's own transport, with the owner's git settings.
+- **A root about to move** (`handoff --here`) that holds the checkout gets no update until it has moved, as the
+  `install`'s init would abandon the move and resume the sync the handoff paused. It is about to move while
+  `local/moved-from` names the path it is at: any init there removes that record. The handoff takes the update's lock to pause it,
+  so an update under way ends first.
 - **The trial.** Every command of the host runs from that checkout, so a commit is tried from a temporary copy
   before it is merged: told of no project, Orca or home, its launcher must load every module but the viewer
   and print `steward watch`'s help, with the word by which a watcher takes a hand-over. One that fails is left,
@@ -2135,7 +2161,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
 | `drain.py`, `show_msgs.py` | `steward inbox drain [--ack <delivery>]` |
 | `lane_stall_monitor.py` (+ the unpushed-commit check from `lane_watch.py`) | `steward watch lanes` |
 | `expect.sh`, `expect_watch.py`, `expectations.done` | `steward expect add\|close\|list`, `steward watch expectations` |
-| `gh_snapshot.py` (the only poller) | `steward watch github` (below): one batched GraphQL request a tick for every `watch = true` repo, and one more for the checks it leaves out, so no REST and no ETag, writing the cache's `prs` mirror, with transitions written as events |
+| `gh_snapshot.py` (the only poller) | `steward watch github` (below): one batched GraphQL request a tick for every `watch = true` repo, and one more each for the PRs that left its lists and for the checks it leaves out, so no REST and no ETag, writing the cache's `prs` mirror, with transitions written as events |
 | `pr_monitor.py` | `steward watch prs`: the same SNAPSHOT/CHANGED/ALERT lines, including HOST-MEMORY |
 | `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (0 for yes; each other answer has its own code, never a refusal's 1 or a usage error's 2) |
 | `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pr ready <N>` (#359): one shared gate/Codex/CI classifier |
@@ -2636,18 +2662,21 @@ and never repeats an unchanged state:
   coordinator command), never a lane's. Its lock refuses a second one on this host; one per project across
   machines comes with the lease (B9). Every `--interval` (60 s by default for it) it polls, in one GraphQL
   request through `gh`, the first 100 open PRs of every repo whose `[[repos]]` entry in `project.toml` says
-  `watch = true` (default false), and each PR its events leave open, by number, which is how it learns of a
-  merge or a close. It uses no REST, so it needs no ETag. GitHub leaves the checks of some Actions runs out
-  of the rollup that request reads: those a `workflow_dispatch` started, and those of events such as
+  `watch = true` (default false). Each PR its events leave open that no list holds (merged, closed or past the
+  first 100) it asks for by number, in one more request for them all, which is how it learns of a merge or a
+  close; when that read fails, the next tick asks again. It uses no REST, so it needs no ETag. GitHub leaves
+  the checks of some Actions runs out
+  of the rollup a poll reads: those a `workflow_dispatch` started, and those of events such as
   `dynamic`, `workflow_run`, `schedule` and `issue_comment`. The request also lists each head's check suites,
   so the tick reads the check runs of each Actions suite the rollup holds nothing of, whatever its event, in
   one more request for all heads together (one per 100 such suites, and one per 100 check runs of a suite with
   more than 100), and not again once the suite completed, until it changes; when that read fails, no PR that
   needs it is judged that tick (#868). Of each PR the request holds the first 100 checks, the last 50 check
   suites and the last 50 reviews; a PR with more of one has all of that one read apart, 100 at a time.
-  GitHub's 500,000 nodes a request and 5,000 points an hour bound the poll; each watched repo and each known
-  open PR adds to both. A rate-limited answer (gh's words `rate limit`, for the primary and the secondary
-  limit), to the poll, to that read or to the read of a PR's checks or reviews past the first page, backs it
+  GitHub's 500,000 nodes a request and 5,000 points an hour bound the poll; each watched repo adds to both, and
+  so does each PR asked for by number. A rate-limited answer (gh's words `rate limit`, for the primary and
+  the secondary limit), to the poll, to either of those reads or to the read of a PR's checks or reviews past
+  the first page, backs it
   off, twice as long each time in a row from twice the interval, up to an hour, said in one line on stderr,
   and the tick reads no more; the first tick with no such answer ends the run. A part of an answer GitHub
   gives an error for instead (a PR, a repo) is skipped and the error said once on stderr, while every other PR
@@ -4368,8 +4397,9 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    never to remove it, which would lose the commits an unreadable branch hides. Each, the
    tool repo too, is read through steward's own git directory for it and asked of GitHub at its slug, never
    by what its own config, which a lane may write, names: the tool repo at the slug of the project that
-   lists it, at `<project>/src/<name>` as that project's `[[repos]]` entry `<name>`. A tool checkout
-   anywhere else, or one its project does not list, refuses, named, with that layout as the remedy. A
+   lists it, at `<project>/src/<name>` as that project's `[[repos]]` entry `<name>`, or
+   steward's own, where no project lists it and it is a clone of that one (#902). Any other tool checkout
+   refuses, named, with that layout as the remedy. A
    checkout with no git repository (no `.git`, as an archive copy has), the tool's in or out of that layout
    or a `[[repos]]` one, refuses, named, with the remedy to replace it with a clone (`steward init`, which
    clones it, where nothing is there), so git never reads the repository of a directory above it; the ops
@@ -4510,7 +4540,7 @@ not exclude; an `#escape=` is taken out, as Syncthing refuses the whole file wit
 renamed. A refusal once this host holds the lease, from the moment its take's push lands, says so, with its
 epoch, and that the owner corrects the cause on this machine.
 1. **Tool.** Update the tool repo and re-run `install` if it changed, the step `steward watch tool` makes
-   again and again while a root runs (§2, Updating). The tool's checkout, where
+   again and again while a root runs, and a timer also without one (§2, Updating). The tool's checkout, where
    handoff's step 2 requires it, is fast-forwarded to its branch on origin, read through steward's own git
    directory and asked of GitHub at its slug, unless it holds that tip already; `install` runs when its
    commit is not the one this host last installed for the project (`local/installed`), so a run again after
@@ -5300,7 +5330,7 @@ owner's ruling of 2026-10-19.
     (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
     `init.lock` beside it that guards it and the `stignore.lock` that guards steward's block (§6.3), whose directory lane starts lock (§2), and the files other tools read where they look for them
     (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
-    unit, the alarm's launchd agent and, while `steward alarm on` runs, its test's (#594), the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2), and the one
+    unit, the update's timer, which `steward update off` removes (#902), the alarm's launchd agent and, while `steward alarm on` runs, its test's (#594), the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2), and the one
     record steward writes into another tool's own file: a Claude Orca lane's worktree marked trusted in
     Claude's config, as Orca marks the folder of every agent it launches (§7 item 4). The owner's Codex home
     (`~/.codex`, or `$CODEX_HOME`) gets no such record (the coordinator's ruling for phase 5, #510): steward

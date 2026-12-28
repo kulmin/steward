@@ -1,7 +1,7 @@
-"""Step 1 of `steward resume`, and each tick of `steward watch tool` (`toolwatch`): the tool's own checkout
-fast-forwarded to its branch on origin, each new commit tried from a copy of its own before it is merged and
-merged while no steward loads the checkout's code, then its `install` run when this host has not installed
-that commit for the project."""
+"""Step 1 of `steward resume`, each tick of `steward watch tool` (`toolwatch`) and `steward update`, which a
+user timer runs (`tooltimer`): the tool's own checkout fast-forwarded to its branch on origin, each new commit
+tried from a copy of its own before it is merged and merged while no steward loads the checkout's code, then
+its `install` run when this host has not installed that commit for the project."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from steward import (
     gitrun,
     handoffchecks,
     locks,
+    move,
     owngit,
     renewal,
     repositories,
@@ -34,6 +35,21 @@ from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
+PUBLIC = gitfetch.https_url(gitfetch.STEWARD)
+# How git asks for that one without a login (#902): no credential helper, and no `insteadOf` of the owner's
+# that sends all of GitHub elsewhere, to ssh say, nor a header or a login they set for it, which may be stale:
+# git takes the longest match, and this is the whole URL
+ANONYMOUS = {
+    "GIT_CONFIG_COUNT": "4",
+    "GIT_CONFIG_KEY_0": "credential.helper",
+    "GIT_CONFIG_VALUE_0": "",
+    "GIT_CONFIG_KEY_1": f"url.{PUBLIC}.insteadOf",
+    "GIT_CONFIG_VALUE_1": PUBLIC,
+    "GIT_CONFIG_KEY_2": f"http.{PUBLIC}.extraHeader",
+    "GIT_CONFIG_VALUE_2": "",
+    "GIT_CONFIG_KEY_3": f"http.{PUBLIC}.proactiveAuth",
+    "GIT_CONFIG_VALUE_3": "none",
+}
 LOADING = 60  # seconds its update waits for the stewards that load its code, each a moment
 
 
@@ -56,25 +72,39 @@ def tried(checkout: Path, where: str, fix: str) -> None:
         raise Refusal(*Marked(stays).marked("It said", Written(said)))
 
 
+@contextlib.contextmanager
+def alone(home: Path) -> Iterator[None]:
+    """Where no update of the tool's checkout in the project `home` runs, by the lock each takes: another ends
+    first."""
+    local = safefiles.local_dir(home)
+    cause = "steward cannot take the lock of the tool's update, so it does not update it"
+    with locks.locked(
+        local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: children.cancelled
+    ) as held:
+        if not held:
+            raise children.Cancelled
+        yield
+
+
 def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
-    """Step 1, and each tick of `steward watch tool`: the tool's checkout, at its project's `src/<name>`
+    """One update, whoever asks for it: the tool's checkout, at its project's `src/<name>`
     (`handoffchecks.tool_checkout`), fast-forwarded to its branch on origin, through steward's own git
     directory for it and asked of GitHub at its slug, never by what its own config names; then its `install`
     runs, its stdout `output`, when the commit it is at is not the one this host last installed for the
     project (`INSTALLED`), so a run again after an install that failed installs again. One at a time on this
-    host, whichever project runs it, by a lock beside the checkout, in its own project's `local/`. Returns
-    what it found, whether this run's code is the old one, as the tool's commit changed since this process
-    looked first or its modules since it loaded them, and whether `install` ran."""
+    host, whichever project runs it, by a lock beside the checkout, in its own project's `local/` (`alone`).
+    Returns what it found, whether this run's code is the old one, as the tool's commit changed since this
+    process looked first or its modules since it loaded them, and whether `install` ran."""
     owngit.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoffchecks.tool_checkout()
     started = owngit.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
-    local = safefiles.local_dir(tool.parent.parent)
-    cause = "steward cannot take the lock of the tool's update, so it does not update it"
-    with locks.locked(
-        local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: children.cancelled
-    ) as alone:
-        if not alone:
-            raise children.Cancelled
+    with alone(home := tool.parent.parent):
+        # Its `install` runs init, which at the old path would abandon the move and resume the sync
+        if move.under_way(home):
+            raise Refused(
+                f"{home} is handed off to move, so steward is not updated: move it, then run `steward init` "
+                "at its new path, or run that here to abandon the move"
+            )
         branch, head = _pulled(tool, slug)
         record = (top := safefiles.local_dir(root)) / INSTALLED
         try:
@@ -109,11 +139,15 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
         )
     ref = ("refs/heads/", Written(branch))
     common = owngit.common_dir(tool)
-    url = gitfetch.origin_url(tool, slug)
+    # Steward's own needs no login, whatever form origin has; another's is fetched as its owner set it
+    own = slug == gitfetch.STEWARD
+    url, how = (PUBLIC, ANONYMOUS) if own else (gitfetch.origin_url(tool, slug), None)
     # ls-remote lists each ref whose tail its pattern matches, a glob (`refs/heads/a/refs/heads/<branch>`):
     # only the line of the exact name is the branch's
     with _for_now():
-        listed = [line.partition("\t") for line in git("ls-remote", url, ref, remote=url).split("\n")]
+        listed = [
+            line.partition("\t") for line in git("ls-remote", url, ref, remote=url, env=how).split("\n")
+        ]
     tip = next((sha for sha, _, name in listed if name == f"refs/heads/{branch}"), "")
     if not tip:
         unknown = (
@@ -126,7 +160,7 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
     with tempfile.TemporaryDirectory(prefix="steward-") as scratch:
         packed, copy = Path(scratch, "tar"), Path(scratch, "steward")
         with _for_now():
-            git(*gitfetch.FETCH, url, tip, remote=url, grows=common)
+            git(*gitfetch.FETCH, url, tip, remote=url, grows=common, env=how)
             git("archive", "--format=tar", f"--output={packed}", tip)
             with tarfile.open(packed) as files:  # trusted, as what it holds is run: a link leads anywhere
                 files.extractall(copy, filter="fully_trusted")

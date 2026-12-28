@@ -14,7 +14,7 @@ from lanefixtures import git
 from resumefixtures import installs, pushed
 from systemfixtures import write_script
 
-from steward import cli, dispatch, tooltimer
+from steward import cli, dispatch, tooltimer, usertimer
 
 # The fixtures of resume's tests, and the host of the timers'
 lab = resumefixtures.lab
@@ -93,6 +93,9 @@ def test_a_fork_is_fetched_as_its_owner_set_it(lab, capsys):
     )
     git("remote", "set-url", "origin", "git@github.com:someone/steward.git", cwd=lab.tool)
     rewrite = f"url.{lab.tool_origin}.insteadOf"
+    # Steward's own repository is not there, so nothing comes from it
+    git("config", "--global", "--unset", rewrite, f"^{URL}$", cwd=lab.tmp)
+    git("config", "--global", "--add", "url.file:///nowhere/.insteadOf", URL, cwd=lab.tmp)
     git("config", "--global", "--add", rewrite, "git@github.com:someone/steward.git", cwd=lab.tmp)
     head = pushed(lab, {"README": "newer\n"})
     assert update(capsys)[0] == 0
@@ -109,12 +112,16 @@ def test_an_update_keeps_a_local_commit_and_says_so(lab, capsys):
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
-def test_the_timer_runs_an_update_on_the_path_it_was_placed_with_and_goes_whole(
+def test_the_timer_runs_an_update_as_the_shell_that_placed_it_would_and_goes_whole(
     host, tool, monkeypatch, platform
 ):
     monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/their claude")
+    monkeypatch.setenv("HTTPS_PROXY", "http://user:password@proxy")  # which no unit file may hold
     assert host.steward("update", "on")[0] == 0
-    argv = ["/usr/bin/env", f"PATH={host.ours}", str(tool), "update"]
+    folders = [f"{name}={os.environ[name]}" for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME")]
+    folders.append("CLAUDE_CONFIG_DIR=/their claude")
+    argv = ["/usr/bin/env", f"PATH={host.ours}", *folders, str(tool), "update"]
     placed = tooltimer.timer().placed()
     if platform == "darwin":
         assert plistlib.loads(placed[0].read_bytes()) == {
@@ -149,6 +156,27 @@ def test_install_places_the_timer_once_and_over_another_checkout_s(host, tool, m
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_off_stays_off_until_on(host, tool, monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    place = usertimer.Timer.place
+
+    def crossed(timer):  # an `off` while an `install`, in the timer's own run say, is placing the timer
+        host.steward("update", "off")
+        place(timer)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(usertimer.Timer, "place", crossed)
+        assert "`steward update off` turned the timer off" in tooltimer.arm()
+    host.calls()
+    assert "`steward update off` turned the timer off" in tooltimer.arm()  # each later `install`
+    assert host.calls() == []
+    assert tooltimer.timer().placed() == [] and os.listdir(host.loaded) == []
+    off = f"no timer updates {dispatch.CHECKOUT}, by choice: `steward update on` turns it on"
+    assert host.doctor("tool") == [("OK", off)]
+    assert host.steward("update", "on")[0] == 0 and tooltimer.arm().startswith("ok: a timer keeps")
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_doctor_says_whether_steward_follows_its_branch_and_what_to_do(host, tool, monkeypatch, platform):
     def line():
         ((status, detail),) = host.doctor("tool")
@@ -163,6 +191,7 @@ def test_doctor_says_whether_steward_follows_its_branch_and_what_to_do(host, too
     host.launchd(exit_code=1)
     status, detail = line()
     assert status == "WARN" and "its last update failed: run `steward update`, which says why" in detail
+    assert "`git config --global http.proxy <URL>`" in detail
     (dispatch.CHECKOUT.parent.parent / "project.toml").unlink()
     status, detail = line()
     assert status == "WARN" and "keep it at <project>/src/<name>" in detail

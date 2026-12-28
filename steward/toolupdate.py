@@ -72,27 +72,35 @@ def tried(checkout: Path, where: str, fix: str) -> None:
         raise Refusal(*Marked(stays).marked("It said", Written(said)))
 
 
+@contextlib.contextmanager
+def alone(home: Path) -> Iterator[None]:
+    """Where no update of the tool's checkout in the project `home` runs, by the lock each takes: another ends
+    first."""
+    local = safefiles.local_dir(home)
+    cause = "steward cannot take the lock of the tool's update, so it does not update it"
+    with locks.locked(
+        local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: children.cancelled
+    ) as held:
+        if not held:
+            raise children.Cancelled
+        yield
+
+
 def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     """One update, whoever asks for it: the tool's checkout, at its project's `src/<name>`
     (`handoffchecks.tool_checkout`), fast-forwarded to its branch on origin, through steward's own git
     directory for it and asked of GitHub at its slug, never by what its own config names; then its `install`
     runs, its stdout `output`, when the commit it is at is not the one this host last installed for the
     project (`INSTALLED`), so a run again after an install that failed installs again. One at a time on this
-    host, whichever project runs it, by a lock beside the checkout, in its own project's `local/`. Returns
-    what it found, whether this run's code is the old one, as the tool's commit changed since this process
-    looked first or its modules since it loaded them, and whether `install` ran."""
+    host, whichever project runs it, by a lock beside the checkout, in its own project's `local/` (`alone`).
+    Returns what it found, whether this run's code is the old one, as the tool's commit changed since this
+    process looked first or its modules since it loaded them, and whether `install` ran."""
     owngit.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoffchecks.tool_checkout()
     started = owngit.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
-    local = safefiles.local_dir(tool.parent.parent)
-    cause = "steward cannot take the lock of the tool's update, so it does not update it"
-    with locks.locked(
-        local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: children.cancelled
-    ) as alone:
-        if not alone:
-            raise children.Cancelled
+    with alone(home := tool.parent.parent):
         # Its `install` runs init, which at the old path would resume the sync before the root moves
-        if move.paused(home := tool.parent.parent) and move.moved_from(home) is None:
+        if move.paused(home) and move.moved_from(home) is None:
             raise Refused(
                 f"{home} is handed off to move and holds Syncthing paused, so steward is not updated: "
                 "move it, then run `steward init` at its new path, or run that here to abandon the move"

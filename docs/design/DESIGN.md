@@ -153,15 +153,15 @@ worth revisiting only if startup time matters. External tools it calls: `git`, `
 token), Orca's CLI (§2 says which command), `docker` (cleanup checks),
 `claude` or `codex` and optionally `tmux` (the plain dispatch backend), `secret-tool` or `keepassxc-cli` (§6.5), and Syncthing's local REST API (handoff).
 
-**Fresh machine install, one command.** The repo is `kulmin/steward` (private). Steward is itself a steward
+**Fresh machine install, one command.** The repo is `kulmin/steward` (public). Steward is itself a steward
 project, so its checkout sits under its project root like any other code repo (§5), at `<root>/src/steward`
 wherever that root is (`~/Projects/kulmin/steward` on the owner's hosts, #646):
 
 ```sh
-git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward && ~/Projects/kulmin/steward/src/steward/install
+git clone https://github.com/kulmin/steward.git ~/Projects/kulmin/steward/src/steward && ~/Projects/kulmin/steward/src/steward/install
 ```
 
-`install` is idempotent and does seven things:
+`install` is idempotent and does eight things:
 1. Links `~/.local/bin/steward`.
 2. Links the skills into `~/.agents/skills` and `~/.claude/skills`, and removes its own links to a skill
    folder the checkout no longer has, so a renamed skill leaves no stale link (#643).
@@ -211,7 +211,8 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    terminal at the root, when Orca answers, it registers the root as an Orca repo (`repo add`) unless Orca has
    it already (§2).
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock, Orca install.
-7. Places the update's timer (below, Updating), unless one runs this checkout's steward already. A checkout in
+7. Places the update's timer (below, Updating), unless one runs this checkout's steward already or `steward
+   update off` turned it off. A checkout in
    no project root's `src/`, which no update moves, takes away another checkout's instead, as that one's next
    `install` would link `steward` back to it.
 8. Runs `steward doctor --project <root>` on step 5's root, as a report: `install` exits non-zero only when a link
@@ -230,18 +231,25 @@ whichever project's watcher, resume, hosted start or timer makes it.
 - **Without a coordinator (#902)** a user timer runs the same step for the checkout's own project every 5
   minutes, as `steward update`, while this user is logged in: the systemd units `steward-update.service` and
   `.timer`, or the launchd agent `steward-update`, by the code that places the alarm's (`usertimer`). `install`
-  places it, `steward update on` places it anew and `steward update off` removes it. Nothing inside the root
+  places it, `steward update on` places it anew and `steward update off` removes it and leaves
+  `local/update-off`, by which each later `install`, an update's too, places none until `on`; doctor then says
+  so, without a WARN. Nothing inside the root
   can start anything while no steward runs, and an update as steward is used would leave the skills old, which
   agents read without it. Its runs get the `PATH` it was placed with, as a service manager's own may find only
-  a Python too old. One that is there stays as it is through each update, whose `install` may run in the
+  a Python too old, and the `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `CLAUDE_CONFIG_DIR`, so its `install`
+  finds the user's registry and folders; never a proxy, whose URL may hold a password: git's `http.proxy` is
+  where that goes. One that is there stays as it is through each update, whose `install` may run in the
   timer's own run, which launchd would end. It logs nothing: its exit is what the service manager keeps, and
   doctor's `tool` line WARNs when no timer runs this checkout's steward or its last run failed, which `steward
   update` says the cause of. A coordinator's watcher logs what stops it, as before.
 - **Steward's own repository is public,** so its fetch goes over HTTPS with no login, whatever form origin
-  has: no credential helper runs, and no `insteadOf` of the owner's that sends all of GitHub elsewhere holds,
-  only one of the whole URL `https://github.com/kulmin/steward.git`. A clone of it at a project's `src/` that
-  no `[[repos]]` lists is followed too. A project that lists another repository, a fork or a private copy, has
-  it fetched by origin's own transport, with the owner's git settings.
+  has: no credential helper runs, and no `insteadOf`, `http.extraHeader` or `http.proactiveAuth` the owner set
+  for all of GitHub holds, only an `insteadOf` of the whole URL `https://github.com/kulmin/steward.git`.
+  A clone of it at a project's `src/` that no `[[repos]]` lists is followed too. A project that lists another
+  repository, a fork or a private copy, has it fetched by origin's own transport, with the owner's git settings.
+- **A root about to move** (`handoff --here`) that holds the checkout gets no update until it has moved, as the
+  `install`'s init would resume the sync the handoff paused. The handoff takes the update's lock to pause it,
+  so an update under way ends first.
 - **The trial.** Every command of the host runs from that checkout, so a commit is tried from a temporary copy
   before it is merged: told of no project, Orca or home, its launcher must load every module but the viewer
   and print `steward watch`'s help, with the word by which a watcher takes a hand-over. One that fails is left,
@@ -4430,8 +4438,9 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    never to remove it, which would lose the commits an unreadable branch hides. Each, the
    tool repo too, is read through steward's own git directory for it and asked of GitHub at its slug, never
    by what its own config, which a lane may write, names: the tool repo at the slug of the project that
-   lists it, at `<project>/src/<name>` as that project's `[[repos]]` entry `<name>`. A tool checkout
-   anywhere else, or one its project does not list, refuses, named, with that layout as the remedy. A
+   lists it, at `<project>/src/<name>` as that project's `[[repos]]` entry `<name>`, or
+   steward's own, where no project lists it and it is a clone of that one (#902). Any other tool checkout
+   refuses, named, with that layout as the remedy. A
    checkout with no git repository (no `.git`, as an archive copy has), the tool's in or out of that layout
    or a `[[repos]]` one, refuses, named, with the remedy to replace it with a clone (`steward init`, which
    clones it, where nothing is there), so git never reads the repository of a directory above it; the ops

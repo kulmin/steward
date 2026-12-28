@@ -21,10 +21,11 @@ machine, a Mac first, follow `docs/second-machine.md`.
 
 Steward then keeps itself up to date: `install` places a user timer (systemd on Linux, launchd on macOS) that
 fetches the branch this checkout is on every 5 minutes while you are logged in, and runs `install` when it
-moved. It needs no GitHub login and no key. A commit or a change of yours in the checkout stays: steward does
-not update past it, and `steward doctor` warns on its `tool` line, with the step. `steward update` updates it
-now, or says why it cannot, and `steward update off` removes the timer, until `install` runs again. To push
-your changes over SSH, set that once: `git remote set-url --push origin git@github.com:kulmin/steward.git`.
+moved. It needs no GitHub login and no key. A commit or a change of yours in the checkout stays. A commit, or a
+change in a file the update changes too, stops the update, and `steward doctor` warns on its `tool` line, with
+the step. `steward update` updates it now, or says why it cannot. `steward update off` removes the timer, and
+only `steward update on` brings it back; a coordinator that runs here still updates steward. To push your
+changes over SSH, set that once: `git remote set-url --push origin git@github.com:kulmin/steward.git`.
 
 `steward alarm on`, from any directory, places a user timer (systemd on Linux, launchd on macOS) that raises a
 desktop notification when a project whose lease this machine holds has looked uncoordinated for 10 minutes on

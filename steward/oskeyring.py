@@ -123,8 +123,9 @@ class Keychain:
     itself, so hex reads every password back one way. `store` gives `security -i` its command on stdin, never
     in argv; `find-generic-password` without `-w` reads no secret. Its exits: 44 for no item
     (errSecItemNotFound), 36 for a locked keychain that may show no prompt (errSecInteractionNotAllowed) and
-    51 for a prompt refused (errSecAuthFailed). 44 and each call's success are verified on macOS 27.2.1; 36
-    and 51 are read in Apple's documentation, unverified there."""
+    51 for a prompt refused (errSecAuthFailed). 44 and each call's success are verified on macOS 27.2.1, on
+    a keychain file made for the check, never the login one; 36 and 51 are read in Apple's documentation,
+    unverified there."""
 
     def __init__(self, vault: Path, security: str):
         self.security, self.vault = security, str(vault)

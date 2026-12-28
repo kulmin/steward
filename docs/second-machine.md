@@ -356,7 +356,8 @@ Steward's tests cover each step against a fake Syncthing and local git origins. 
 - the share accepted at `~/Projects`, with the `.stignore` steward wrote there before it;
 - Claude Code's memory link for a root under `/Users/<user>`;
 - `steward init` of projects, with their clones, and, from an Orca terminal, its registering each root and
-  clone in Orca and setting the coordinators' shared heading;
+  clone in Orca and setting the coordinators' shared heading, through a link `orca-ide` made by hand, which
+  steward no longer needs (#610);
 - with no `ORCA_CLI_COMMAND`, `steward doctor` finding the app's `orca`, in an Orca terminal and outside one;
 - `keepassxc-cli` found in `KeePassXC.app`;
 - `steward alarm on`, with its notification;

@@ -60,8 +60,9 @@ VM_COUNTS = (b"page size of", b"Pages free:", b"Pages inactive:", b"Pages specul
 # The part of the host's memory that is the floor while a project sets none (`floor`): what running lanes may
 # still grow by is more on a host that holds more of them, so a share of its memory and no size
 FLOOR_PART = 8
-# The MiB a start keeps for a lane until it is RAMP old (`memory`), a margin chosen, not measured (#595,
-# DESIGN §2). A project whose lanes run more (builds, a dev stack) sets a higher floor
+# The MiB a start keeps for a lane until it is RAMP old (`memory`): over twice the highest peak seen in a
+# short sample of lanes, a margin chosen, not measured (#595, DESIGN §2). A project whose lanes run more
+# (builds, a dev stack) sets a higher floor
 LANE_MB = 2048
 RAMP = 30 * 60  # seconds
 # While `steward view` renders a page: every text `text` returns, which that page's version is made of.

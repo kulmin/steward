@@ -201,7 +201,7 @@ def test_a_long_line_of_a_worst_shape_scrubs_in_linear_time_and_bounded_memory(s
     assert len(data) > 2**19
     # 32 times the text takes some 32 times the time when the scan is linear and some 1024 times when it
     # is quadratic, and a scan that copies the text built so far at each match lies between. The bound of
-    # 85 is chosen to sit between the two, with room on each side (#420). A ratio of the
+    # 85 is chosen to sit between the two, with room on each side where it was measured (#420). A ratio of the
     # scan's own times, not a number of seconds. Contention, a slower clock, or a cache that other processes
     # share only lengthen a scan, so each time is the least of up to 3 pairs,
     # passing at the first under the bound. A first scan warms up, so a first call's cost lowers no ratio.

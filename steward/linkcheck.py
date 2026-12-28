@@ -20,9 +20,9 @@ from steward.refusals import Denied, Marked, Written, restorable
 # (`changes.changed`). Never its hooks nor `info/attributes`.
 LINKED = "HEAD refs packed-refs reftable objects logs shallow worktrees info/exclude"
 # The link check's bound on the entries it reads of a lane's git directory (`followed`), before every git of
-# steward's there, a watcher tick's too, so each stays short (DESIGN). A tree's git
-# directory holds its HEAD, index, logs, its own refs and a rebase's or bisect's state, some dozens of
-# entries, and each checked-out submodule's git directory, a clone's some dozens more
+# steward's there, a watcher tick's too, so each stays short: well under 1 s in the worst run measured
+# (DESIGN). A tree's git directory holds its HEAD, index, logs, its own refs and a rebase's or bisect's
+# state, some dozens of entries, and each checked-out submodule's git directory, a clone's some dozens more
 # (`submodules.checked_out`).
 GIT_DIR_ENTRIES = 10_000
 # The link check's bound on depth (`followed`), as a path's length below the git directory: so at most 2,048

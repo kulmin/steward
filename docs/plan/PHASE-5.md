@@ -124,8 +124,8 @@ The later slices build on answers, not assumptions. On Linux, the spike answers:
 - DESIGN: §7 item 4 and its "Verified vs assumed" rows; §1; §2, the agent's environment and the monitor
   protocol.
 
-**Answers (#512, codex-cli 0.167.2, orca-ide 1.4.256, Linux).** The evidence is in DESIGN §7's "Verified vs
-assumed" rows.
+**Answers (#512, codex-cli 0.167.2, orca-ide 1.4.256, Linux).** Most ran on a stand-in API. The evidence is
+in DESIGN §7's "Verified vs assumed" rows.
 - **Pre-launched Codex terminal: PASS.** `worker-start --terminal` reuses it, starts no agent, and types
   the preamble and task in as its next prompt; the `worker_done` its shell tool sends reaches the
   coordinator. Orca names it `agentIdentity: codex`. **The prompt mark: NO hook.** Codex's `SessionStart`
@@ -285,8 +285,8 @@ with the review's steps in the gate's own turn: read the exact head (the PR and 
 `git diff origin/<base>...HEAD`, each hunk's file, callers and tests), find, and show a finding's input by a
 test, a probe in `$TMPDIR` or a mutant; then the skill's steps 3 to 9 as written, step 7's bar for REAL and
 `steward gate record` included, and no nested `codex`. The launch did not change: a Codex gate starts as
-every Codex lane of its backend, on the gate role's set. On both, those steps work (DESIGN §7, Verified vs
-assumed): on plain, in its sandbox, as on Orca, the gate reads the head, runs the tests, kills a mutant, posts
+every Codex lane of its backend, on the gate role's set. On both, those steps work on a stand-in login,
+model and GitHub (DESIGN §7, Verified vs assumed): on plain, in its sandbox, as on Orca, the gate reads the head, runs the tests, kills a mutant, posts
 its review through `gh`, records its verdict and sends its `lane done`. Verified end to end on Orca in C9
 (#526); the plain gate not, nor on macOS.
 
@@ -348,7 +348,8 @@ out no slice.
   | `CI steward#528 passed on 540a7ca` (github) | drained after the merge |
   | `MERGED steward#528 as bb698e7` (github) | acknowledged |
 - **Limits kept.** C8: Seatbelt and the Keychain are unverified on macOS. A Codex root on the plain backend
-  has no wake (DESIGN §2, Known limits).
+  has no wake (DESIGN §2, Known limits). And the root was a scratch one, not the project's own, for which an
+  owner ruling accepted doctor's `sync` FAIL, as it lay outside `~/Projects`.
 
 ## Rulings
 

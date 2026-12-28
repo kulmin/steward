@@ -265,6 +265,29 @@ def codex_launch(root, git_dirs):
     )
 
 
+@pytest.mark.parametrize("lab", ["owner", "past the bound"], indirect=True)
+def test_a_plain_codex_lane_leaves_nothing_in_a_temporary_directory_others_share(lab, monkeypatch):
+    # Codex makes `.git`, `.codex`, `.agents` and `.aws`, empty, in every root its sandbox may write, and
+    # leaves them when it ends before a command it started; in /tmp, that `.git` stopped every scratch
+    # project there (#898). So a lane may write no shared directory, and its temporary files, zsh's
+    # here-documents too, go where it may, at a root of any depth.
+    (shared := lab.tmp / "shared").mkdir()
+    monkeypatch.setenv("TMPDIR", str(shared))
+    lane = lab.started("--kind", "author", "--agent", "codex")
+    lab.wait_unlocked(lane, "lane.exited")
+    call, own = lab.call(1), Path(lanerecord.owned(lab.root, lane)["tmp"][0])
+    named = {":slash_tmp": shared, ":tmpdir": call["env"]["TMPDIR"]}  # as Codex reads them, but for /tmp
+    profile = codex_profile(call["argv"])
+    roots = [Path(named.get(path, path)) for path, access in profile.items() if access == "write"]
+    for root in filter(Path.is_dir, roots):
+        for name in (".git", ".codex", ".agents", ".aws"):
+            (root / name).mkdir(exist_ok=True)
+    assert own in roots and (own / ".git").is_dir() and os.listdir(shared) == []
+    assert [call["env"][name] for name in ("TMPDIR", "TMPPREFIX")] == [str(own), f"{own}/zsh"]
+    assert f"- Scratch: {own}, " in call["stdin"] and "It is `$TMPDIR`" in call["stdin"]
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not own.exists()
+
+
 @pytest.mark.parametrize("linked", [False, True], ids=["folder", "link"])
 def test_a_codex_lane_writes_its_checkout_s_own_skills_but_never_through_a_link(lab, linked):
     # Codex keeps `.agents` read-only unless granted, so a lane could not edit or merge the repo's skills; a

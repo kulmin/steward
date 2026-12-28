@@ -941,9 +941,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   Playwright's and Puppeteer's full Chromium (`Socket path too long`, build 1248: a 62-byte `TMPDIR` works, 63
   aborts); Claude Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
   `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`local/tmux/`, `~/.ssh/agent/`).
-  Where it is longer, the lane has the folder by name alone, a Codex sandbox's grant too, and the agent keeps
-  what it takes from its environment, Claude's own directory for the tree (below), Codex's none. Either way, a
-  plain lane's first spawn records what its agent's temporary roots are (`tmp_env`): `CLAUDE_CODE_TMPDIR`,
+  Where it is longer, the lane has the folder by name alone, and the agent keeps what it takes from its
+  environment, Claude's own directory for the tree (below), an Orca lane's Codex none; but a plain Codex lane
+  has it as `TMPDIR` at any length, as its sandbox writes no other, and only a socket there may find no room.
+  Either way, a plain lane's first spawn records what its agent's temporary roots are (`tmp_env`): `CLAUDE_CODE_TMPDIR`,
   `TMPDIR`, `TMP` and `TEMP`, each set or unset, as its own folder or the spawning environment gives them, and
   adds to the record's `tmp` what they lead to outside that folder; every run of the agent, the start's and
   each relaunch's (`lane send` or `reply`, `watch lanes`, the supervisor's own resume), gets exactly those,
@@ -1370,9 +1371,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted; a gate's default list adds `Skill`, so it can run `/code-review`), and Codex a permission profile
   of its own (`-c default_permissions="steward"`, beta in codex-cli 0.166.0), which grants what its legacy
-  `-s workspace-write` sandbox did, with network access, and can also deny: the directory of steward's own
-  tmux server's socket (`<root>/local/tmux`, below) is denied, so the lane can neither list it nor connect to
-  that server, which would run its commands outside the sandbox (#449). Every lane of the project reaches that
+  `-s workspace-write` sandbox did, but for `/tmp` (below), with network access, and can also deny: the
+  directory of steward's own tmux server's socket (`<root>/local/tmux`, below) is denied, so the lane can
+  neither list it nor connect to that server, which would run its commands outside the sandbox (#449). Every lane of the project reaches that
   one server, whoever starts or relaunches it and whatever `TMUX_TMPDIR` they have, so every launch denies the
   server its lane runs on. Codex's deny holds only for a path that exists when its sandbox starts: a lane
   reaches a server in a directory made after its start (codex-cli 0.166.0). A lane in the
@@ -1410,11 +1411,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
   (codex-cli 0.162.1). Disabling servers by name is not enough: a plugin's MCP server has no
   `[mcp_servers.*]` table, so it stays enabled with every configured server disabled.
-  Codex's writable roots are, as the legacy sandbox's were, `/tmp`, `TMPDIR`, the worktree, the lane's own folder,
+  Codex's writable roots are the worktree, the lane's own folder, which is its `TMPDIR` at any length,
   `<project>/state`, `<project>/local/cache` (its heavy runs' tickets too, §2), the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
   the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
-  so a commit fails (codex-cli 0.162.1). At the top of the worktree Codex also keeps `.agents`,
+  so a commit fails (codex-cli 0.162.1). `/tmp` is none of them (#898): in each writable root Codex makes an empty
+  `.git`, `.codex`, `.agents` and `.aws` while a command runs, and leaves them when it ends first
+  (codex-cli 0.177.4 and 0.180.0), and an empty `/tmp/.git` stops every scratch project below `/tmp`. So a command
+  that names a path in `/tmp` itself fails there; zsh's here-documents, which ignore `TMPDIR`, go to the lane's
+  folder by `TMPPREFIX` (`agenttmp.own_env`). At the top of the worktree Codex also keeps `.agents`,
   `.codex` and `.aws` read-only, so a lane could neither edit the repo's own skills nor merge a base that
   changed them: `.agents` is granted where the checkout holds it as a folder, never as a link, as Codex would
   grant what the link leads to; the other two stay read-only. The repo's `config` and `hooks` stay read-only, so a
@@ -2010,10 +2015,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     directory's store, reflogs, LFS objects or worktrees, judged by each directory of the path git names as
     well as the file (`owngit.settings`, #429). It reads the registry for that only where the config git
     reads holds an include line, matched or not, and then refuses while it cannot read it. It follows an
-    include into a temporary directory every process may write, `/tmp` or macOS's per-user `TMPDIR`, which a
-    Codex lane's sandbox writes too: the owner should keep no included git config there. And its gits that
-    compare or write a tree read the owner's global and system config as every git of theirs does, each
-    include followed, unjudged (#132). For either to matter, the owner's own config must point an include
+    include into a temporary directory every process may write, `/tmp` or macOS's per-user `TMPDIR`: the owner
+    should keep no included git config there. And its gits that compare or write a tree read the
+    owner's global and system config as every git of theirs does, each include followed, unjudged (#132). For either to matter, the owner's own config must point an include
     there, or where a lane writes.
   - An owner's `includeIf "hasconfig:remote.*.url:"` that sets how a tree compares matches, for steward's
     gits, on the URL steward asks origin by alone, never on the repository's remote URLs as the owner's and

@@ -191,8 +191,9 @@ def start(
             )
             # The lane's own folder (`agenttmp.own_tmp`), made anew, first of the directories its retire
             # deletes (`tmp`), and where it is short enough (`tmp_own`) its commands' temporary directory
-            # (`agenttmp.own_env`). An Orca lane's others are its Codex home (`OrcaTree.prepare`) or Claude
-            # Code's own for the tree, a plain lane's what its first spawn finds (`plainspawn.spawn`).
+            # (`agenttmp.own_env`), a plain Codex lane's at any length, as its sandbox writes no other (#898).
+            # An Orca lane's others are its Codex home (`OrcaTree.prepare`) or Claude Code's own for the tree,
+            # a plain lane's what its first spawn finds (`plainspawn.spawn`).
             own_tmp = agenttmp.own_tmp(root, lane)
             mine = safefiles.real(root, own_tmp)
             orcas = checked.backend.name == "orca"
@@ -203,7 +204,9 @@ def start(
                     os.mkdir(mine.name, 0o700, dir_fd=descriptor)
             finally:
                 os.close(descriptor)
-            tmp, fits = [str(mine), *map(str, others)], len(os.fsencode(mine)) <= agenttmp.TMP_MOST
+            sandboxed = checked.backend.name == "plain" and checked.agent == "codex"
+            tmp = [str(mine), *map(str, others)]
+            fits = sandboxed or len(os.fsencode(mine)) <= agenttmp.TMP_MOST
             # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
             server = str(plaintmux.server(root)) if checked.backend.name == "plain" else None
             lanerecord.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=fits, server=server)
@@ -253,7 +256,7 @@ def start(
                 temporary=fits,
                 issue=args.issue,
                 pr=args.pr,
-                sandboxed=checked.backend.name == "plain" and checked.agent == "codex",
+                sandboxed=sandboxed,
                 taken=adopt.told if adopt else "",
             )
             # A redispatched lane's brief is the parked one's after one redispatch preamble, and its

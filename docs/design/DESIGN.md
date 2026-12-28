@@ -770,13 +770,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the agent starts there. Steward runs no `setup`: the preamble tells the lane to run the repo's `setup`
   first, in its own session, with its own environment and under its own sandbox, so a build file a lane wrote
   (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). The
-  preamble quotes it exactly, between fences longer than any run of backticks it holds, and has every lane write it
-  unchanged to a file in its scratch folder and run `sh -c "$(cat '<file>')"` from the worktree: Codex refuses a
-  forced `rm` it reads in a command (below), but not one in a file, and the script finds its own folder as under
-  `steward resume`, which runs it by `sh -c` too. A Claude lane
-  runs it as the owner's user, as any of its commands. A plain backend's Codex lane runs it in Codex's sandbox,
-  which writes the worktree and, of the repo's git directory, only what `git_dirs` names (its objects, refs,
-  reflogs and LFS store, so `git lfs pull` works, and the lane's own git directory), and which the
+  start writes it to `setup.sh` in the lane's scratch folder, and the preamble gives every lane the finished
+  command, `sh -c "$(cat <path>)"`, its path quoted by `shlex.quote`, to run from the worktree, and quotes the
+  setup exactly, between fences longer than any run of backticks it holds: Codex refuses a forced `rm` it reads
+  in a command (below), but not one in a file, and the script finds its own folder as under `steward resume`,
+  which runs it by `sh -c` too. A Claude lane runs it as the owner's user, as any of its commands. A plain
+  backend's Codex lane runs it in Codex's sandbox, which writes the worktree and, of the repo's git directory,
+  only what `git_dirs` names (its objects, refs, reflogs and LFS store, so `git lfs pull` works, and the
+  lane's own git directory), and which the
   preamble names to that lane: there a setup that writes the repo's shared `config` (`git submodule update
   --init`; a setup checks out the submodules it needs without it, below) or under HOME (a package manager's
   store or cache, as pnpm's or npm's) fails, so such a repo points its store at a path in the worktree that it

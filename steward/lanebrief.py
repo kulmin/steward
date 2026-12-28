@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
 
 from steward import dispatch, safefiles
 from steward.config import Config, Repo
 from steward.refusals import Refusal, parts
+
+# The repo's setup in the lane's own folder, which `lanestart.start` writes and `preamble` has the lane run
+SETUP_FILE = "setup.sh"
 
 
 def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
@@ -47,10 +51,11 @@ def preamble(
     taken: str = "",
 ) -> str:
     """The project preamble: who and where the lane is, its own folder, `scratch` (`agenttmp.own_tmp`), and
-    whether that is its commands' temporary directory (`temporary`), the setup it runs first, by file, in a
-    fence longer than any run of backticks it holds, what of its work was `taken` back from GitHub
-    (`dispatch.Adopted`), and, in Codex's sandbox (`sandboxed`), what that setup may write
-    (`plainargv.launch_args`) and how the lane clears the git state its sandbox keeps git from deleting."""
+    whether that is its commands' temporary directory (`temporary`), the command that runs its setup from
+    `SETUP_FILE`, and that setup in a fence longer than any run of backticks it holds, what of its work was
+    `taken` back from GitHub (`dispatch.Adopted`), and, in Codex's sandbox (`sandboxed`), what that setup may
+    write (`plainargv.launch_args`) and how the lane clears the git state its sandbox keeps git from
+    deleting."""
     if target.mode == "detached":
         checkout = f"{target.sha} (detached, on no branch: PR #{pr}'s exact head)"
     elif target.mode == "pr-branch":
@@ -90,9 +95,9 @@ def preamble(
     if repo.setup:
         fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", repo.setup))])
         lines.append(
-            "- Setup: first, write the script between the fences, unchanged, to a file in `Scratch`, and run "
-            "it from the worktree with `sh -c \"$(cat '<file>')\"`; when it fails, report that as `lane done "
-            "--outcome failed`, with its exit code and output"
+            "- Setup: first, in the worktree, run the command in the first fence exactly as written. It runs "
+            "the script in the second, which steward wrote to that file; when it fails, report that as `lane "
+            "done --outcome failed`, with its exit code and output"
         )
         if sandboxed:
             lines.append(
@@ -101,7 +106,8 @@ def preamble(
                 "repository's config nor anything else under HOME: a store or cache it needs goes to a path "
                 "in the worktree the repo ignores"
             )
-        lines += [fence, repo.setup, fence]
+        command = f'sh -c "$(cat {shlex.quote(str(scratch / SETUP_FILE))})"'
+        lines += ["```", command, "```", fence, repo.setup, fence]
     return "\n".join(lines)
 
 

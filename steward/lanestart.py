@@ -207,6 +207,9 @@ def start(
             # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
             server = str(plaintmux.server(root)) if checked.backend.name == "plain" else None
             lanerecord.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=fits, server=server)
+            if checked.repo.setup:
+                setup = own_tmp / lanebrief.SETUP_FILE
+                safefiles.replace(setup, checked.repo.setup, top=safefiles.local_dir(root))
             session = None
             # On its role's servers (DESIGN §7)
             rendered = mcp.arguments(checked.project, checked.servers, checked.agent, worktree)

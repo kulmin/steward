@@ -124,11 +124,12 @@ def tool_root(projects: Path) -> Path | None:
 def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path], bytes, bytes]:
     """The project roots under `projects` (`scan`), and what `projects/.stignore` holds and is to hold, with
     steward's block from them anew (`syncblock.stignore`), as a person's init writes it and doctor checks it.
-    A path of a project's own that the block had stays while it is on this disk at that path, whatever a
-    project.toml says now, so no delisted clone syncs there, nor the `local` of a project that is gone
-    (`_stays`, #669); a root's move takes both from that path, so `handoff --here` refuses before it
-    (`move.stranded`). Refused where `root` is not among them, as no block would exclude what steward makes
-    there; where a project.toml does not load, naming its file and key, as its own commands would refuse it;
+    A path of a project's own that the block had stays while it is on this disk at that path, spelled as the
+    disk spells it now (`syncblock.on_disk`), whatever a project.toml says now, so no delisted clone syncs
+    there, nor the `local` of a project that is gone (`_stays`, #669); a root's move takes both from that
+    path, so `handoff --here` refuses before it (`move.stranded`). Refused where `root` is not among them, as
+    no block would exclude what steward makes there; where a project.toml does not load, naming its file and
+    key, as its own commands would refuse it;
     where a project's `src`, `local` or listed `src/<repo>` is a link (`unlinked`), the tool's project too;
     where `new`'s root holds a project or a checkout, its `src/` too, as each later walk stops at the new
     root, so `.stignore` would lose their lines and what they exclude would sync; and where the block excludes
@@ -149,7 +150,8 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
         )
     file, here = projects / ".stignore", syncrules.under(projects, root)
     kept = ignorefile.held(file)
-    stays = [at for at in syncblock.listed(file, kept) if _stays(projects, here, at)]
+    had = dict.fromkeys(syncblock.on_disk(projects, at) for at in syncblock.listed(file, kept))
+    stays = [at for at in had if at and _stays(projects, here, at)]
     named = here if new else None
     roots, others = scan(projects, named, stays)
     _reached(projects, root, roots)
@@ -205,10 +207,10 @@ def _reached(projects: Path, root: Path, roots: list[Path]) -> None:
 
 
 def _stays(projects: Path, here: Path, at: PurePosixPath) -> bool:
-    """Whether a person's init for the root `here` keeps the line of `at`, which the block had for a project:
-    a path on this disk in a form of a project's own (`syncrules.blocked`), and neither the root nor above it,
-    nor in a project but as that one's own, as either would hide what syncs."""
-    if not os.path.lexists(projects / at) or here.is_relative_to(projects / at):
+    """Whether a person's init for the root `here` keeps the line of `at`, a path on this
+    disk that the block had for a project: one in a form of a project's own (`syncrules.blocked`), and neither
+    the root nor above it, nor in a project but as that one's own, as either would hide what syncs."""
+    if here.is_relative_to(projects / at):
         return False
     owners = {up for up in at.parents if at in syncrules.blocked({up: [at.name]})}
     inside = {up for up in at.parents if filesystem.probe(stat.S_ISREG, projects / up / "project.toml")}

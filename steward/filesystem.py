@@ -1,8 +1,8 @@
 """Steward's looks at the filesystem, none through a link a lane may make: a look that decides only from a
 definite answer (`probe`, `unlooked`, `other`), a name as a filesystem that folds case and normalization
-opens it (`folded`, `listed`), the walk of a directory tree by a stack, however deep (`directories`,
-`walk`), what is mounted in it (`mounted`), what it takes on disk (`disk_use`), and the deletion of
-all of it (`delete`)."""
+opens it (`folded`, `listed`, `spelled`), the walk of a directory tree by a stack, however deep
+(`directories`, `walk`), what is mounted in it (`mounted`), what it takes on disk (`disk_use`), and the
+deletion of all of it (`delete`)."""
 
 from __future__ import annotations
 
@@ -59,6 +59,20 @@ def listed(directory: Path, name: str) -> str | None:
     refusal = Marked(("steward cannot tell which entry of a directory is the file a name opens there",))
     refusal = refusal.marked("The directory", Written(str(directory))).marked("The name", Written(name))
     raise Refusal(*refusal.marked("The system said", *said))
+
+
+def spelled(top: Path, names: tuple[str, ...]) -> Path:
+    """The path of `names` below `top`, each as the listing of the directory above it holds it (`listed`),
+    down to the deepest that exists and can be listed, the rest as given."""
+    for index, name in enumerate(names):
+        try:
+            entry = listed(top, name)
+        except Refused:
+            entry = None
+        if entry is None:
+            return top.joinpath(*names[index:])
+        top /= entry
+    return top
 
 
 def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:

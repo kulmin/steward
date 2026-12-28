@@ -10,7 +10,7 @@ import os
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 
-from steward import ignorefile, samefile, syncrules
+from steward import filesystem, ignorefile, samefile, syncrules
 from steward.refusals import Marked, Refusal, Refused, Written
 
 # The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
@@ -152,7 +152,7 @@ def current(path: Path, kept: bytes, text: bytes) -> bool:
     project's (`listed`) of a path gone from this disk, never a checkout's, which keeps out a new project
     there."""
     has, now = (set(block(path, each) or ()) for each in (kept, text))
-    gone = {ignorefile.literal(at) for at in listed(path, kept) if not os.path.lexists(path.parent / at)}
+    gone = {ignorefile.literal(at) for at in listed(path, kept) if on_disk(path.parent, at) != at}
     return now <= has <= now | gone
 
 
@@ -163,9 +163,18 @@ def dropped(path: Path, kept: bytes, text: bytes) -> Iterator[tuple[str, bool]]:
     now, lines, top = block(path, text), ignorefile.lines_of(text), path.parent
     for line in block(path, kept) or ():
         if line and line not in now and not line.startswith("//"):
-            here = [at for at in ignorefile.paths([line]) if os.path.lexists(top / at)]
+            here = [at for each in ignorefile.paths([line]) if (at := on_disk(top, each))]
             code = [at for at in here if not os.path.lexists(top / at / "project.toml")]
             yield line, any(not ignorefile.proven(lines, at.parts, below=True) for at in code)
+
+
+def on_disk(top: Path, at: PurePosixPath) -> PurePosixPath | None:
+    """The path `at` of a line of the block, under `top`, as the disk spells it now (`filesystem.spelled`);
+    None where nothing is there. A filesystem that folds case opens a folder by its old name too after a
+    rename in case only, so a line that is there by its text alone may name no folder's name (#894)."""
+    if not os.path.lexists(top / at):
+        return None
+    return PurePosixPath(filesystem.spelled(top, at.parts).relative_to(top))
 
 
 def listed(path: Path, text: bytes) -> list[PurePosixPath]:

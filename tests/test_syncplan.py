@@ -73,6 +73,27 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     assert path.read_bytes().endswith(syncblock.END + b"\n" + QUOTED)
 
 
+@pytest.mark.folding
+def test_a_project_renamed_in_case_only_has_its_lines_in_the_new_spelling_alone(
+    isolated_env, made, shared, capsys, folding
+):
+    # A disk that folds case, as a Mac's, still opens the old name, so each old line stayed beside its new one
+    # (#894). A delisted repo's clone, which no new line names, stays out of the sync by its new path.
+    projects = isolated_env / "Projects"
+    root, other = initialised(projects / "app", made), projects / "other"
+    put(other / "src" / "old")
+    put(other / "local")
+    synced_in(other, "old")
+    assert init.init(root, dict(os.environ)) == 0
+    synced_in(other)
+    os.rename(other, projects / "step")  # Linux renames nothing between two names of one directory
+    os.rename(projects / "step", projects / "Other")
+    capsys.readouterr()
+    assert init.init(root, dict(os.environ)) == 0
+    assert sorted(ours(projects)) == sorted([*block_of("app"), *block_of("Other"), "/Other/src/old"])
+    assert "still on this disk" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("at", ["gone/src/x", "gone/src/x/proj"])
 def test_a_person_s_init_keeps_no_line_that_hides_its_root_or_code_a_project_syncs(
     isolated_env, made, shared, at

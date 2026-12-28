@@ -1,9 +1,10 @@
-"""What every `steward lane` action shares: its usage error and the repo it names, its voice (`say`), the
-lane it acts on (`state`) and that lane's backend on the coordinator's side (`owner_backend`), and the one
-form of what a refusal names (`joined`, `shown`)."""
+"""What every `steward lane` action shares: its usage error, what an option may hold (`check_utf8`) and the
+repo it names, its voice (`say`), the lane it acts on (`state`) and that lane's backend on the coordinator's
+side (`owner_backend`), and the one form of what a refusal names (`joined`, `shown`)."""
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import sys
 from collections.abc import Mapping
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from steward import config, dispatch, lanerecord, lanes, log, orcabackend, plain
 from steward.log import recordable
-from steward.refusals import Marked, Refused, Written
+from steward.refusals import Marked, Refused, Written, escaped
 
 
 class UsageError(ValueError):
@@ -37,6 +38,14 @@ def joined(reasons: list[tuple[str, ...]], by: str = "; ") -> Marked:
     split = [Marked(reason).split() for reason in reasons]
     words = [part for own, _ in split if own for part in (by, *own)][1:]
     return Marked((*words, *(part for _, marked in split for part in marked)))
+
+
+def check_utf8(args: argparse.Namespace, *options: str) -> None:
+    """Refuse an option's value that is not UTF-8, which the log and a command sent to a machine are."""
+    for option in options:
+        value = str(getattr(args, option))
+        if escaped(value) != value:
+            raise UsageError(f"--{option} {escaped(value)} is not UTF-8")
 
 
 def repo(project: config.Config, name: str | None) -> config.Repo:

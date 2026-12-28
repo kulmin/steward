@@ -1664,10 +1664,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   opened in its name, and counts a lane told only by root's park message.
 - **The agent's environment** drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
-  inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
-  steward checkout's `bin/` first on `PATH`. A background supervisor starts in its own session, so stopping
-  its process group never reaches the coordinator. An Orca lane's agent has its own terminal's environment,
-  as Orca starts that terminal: a Codex worker on Orca had its own terminal's `ORCA_*` alone
+  inside an agent detects itself, not the coordinator, and `CLAUDE_CODE_EFFORT_LEVEL`, which would win over
+  the lane's own effort (#890); it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this steward checkout's `bin/`
+  first on `PATH`. A background supervisor starts in its own session, so stopping its process group never
+  reaches the coordinator. An Orca lane's agent has its own terminal's environment, as Orca starts that
+  terminal: a Codex worker on Orca had its own terminal's `ORCA_*` alone
   (`ORCA_TERMINAL_HANDLE` its own handle, none of the coordinator's), and Codex's shell tool passed every
   one of them to the commands it ran, `ORCA_AGENT_HOOK_TOKEN` and `ORCA_PANE_KEY` included, adding
   `CODEX_THREAD_ID`, `CODEX_SESSION_ID` and `CODEX_CI` (C1, #512). These are what the lane's own `orca` and

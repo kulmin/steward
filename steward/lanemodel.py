@@ -7,7 +7,7 @@ import argparse
 import re
 import sqlite3
 
-from steward import config, dispatch, laneaction, refusals
+from steward import config, dispatch, laneaction
 
 # Where the coordinator reads which model and effort a task needs, named by its path, as a running session may
 # have loaded the skill of an older steward
@@ -16,9 +16,12 @@ MODEL_CHOICE = dispatch.CHECKOUT / "skills" / "steward-dispatch" / "SKILL.md"
 # its default at any other word, with no more than a warning. Codex refuses one
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # What sets a model or an effort among an agent's own arguments, joined by NUL: an option with its value in
-# the same argument or the next
+# the same argument or the next. Claude Code's settings can by their `env`, `maxEffortLevel` or
+# `availableModels` (2.1.358), given whole or as the sources to load, which `launch_args` leaves out
 SETS = {
-    "claude": re.compile(r"(?:^|\0)--(?:model|effort|fallback-model)(?:[=\0]|$)"),
+    "claude": re.compile(
+        r"(?:^|\0)--(?:model|effort|fallback-model|(?:managed-)?settings|setting-sources)(?:[=\0]|$)"
+    ),
     "codex": re.compile(
         r"(?:^|\0)(?:-m|--model(?:[=\0]|$)|(?:-c|--config)[=\0]?\s*(?:model|model_reasoning_effort)\s*=)"
     ),
@@ -30,9 +33,7 @@ def chosen(project: config.Config, args: argparse.Namespace) -> tuple[str, str, 
     Codex, project.toml's. Refused without either, or with `default`, Claude Code's alias for whatever the
     account runs on, so no lane runs on what nobody chose; and with Fable, whichever of its names says so
     (#890)."""
-    for option, value in (("--model", args.model), ("--effort", args.effort)):
-        if value is not None and refusals.escaped(value) != value:  # lane.started holds it, which is UTF-8
-            raise laneaction.UsageError(f"{option} {refusals.escaped(value)} is not UTF-8")
+    laneaction.check_utf8(args, "model", "effort")
     agent = args.agent or project.agent
     codex = agent == "codex"
     model = args.model or (project.codex_model if codex else "")
@@ -58,13 +59,13 @@ def chosen(project: config.Config, args: argparse.Namespace) -> tuple[str, str, 
 
 
 def check_extra(project: config.Config, agent: str) -> None:
-    """Refuse a plain lane whose extra arguments from project.toml set a model or an effort: they come after
-    the chosen ones and win, while the lists would show the chosen (#890)."""
+    """Refuse a plain lane whose extra arguments from project.toml set a model or an effort, or can (`SETS`):
+    they come after the chosen ones and win, while the lists would show the chosen (#890)."""
     extra = project.codex_args if agent == "codex" else project.claude_args
     if SETS[agent].search("\0".join(extra)):
         raise laneaction.UsageError(
-            f"plain.{agent}_args in project.toml sets a model or an effort, which would win over the lane's "
-            "own: take it out there"
+            f"plain.{agent}_args in project.toml sets a model or an effort, or names settings "
+            "that can, which would win over the lane's own: take it out there"
         )
 
 

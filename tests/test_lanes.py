@@ -45,11 +45,12 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
         steward lane done --outcome succeeded --body "did it"
         """
     )
-    orca = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1", "CLAUDECODE": "1"}
+    own = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1", "CLAUDECODE": "1"}
+    own["CLAUDE_CODE_EFFORT_LEVEL"] = "low"  # which would win over the lane's own (#890)
     spec = (
         "Build\tthe thing,\r\nnaïvely.\r\n"  # a tab, CRLF and letters past ASCII reach the agent as they are
     )
-    lane = lab.started("--kind", "author", "--issue", "4", spec=spec, env=orca)
+    lane = lab.started("--kind", "author", "--issue", "4", spec=spec, env=own)
     assert lane.startswith("lane_")
     assert lab.status(lane) == "starting"
 
@@ -79,7 +80,7 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     assert (lab.tmp / "answer").read_text() == f"{ask_id}\nleft\n"
 
     call = lab.call(1)
-    assert not [name for name in call["env"] if name.startswith("ORCA_") or name == "CLAUDECODE"]
+    assert not [name for name in call["env"] if name.startswith("ORCA_") or name in own]
     assert (call["env"]["STEWARD_LANE"], call["env"]["STEWARD_PROJECT"]) == (lane, str(lab.root))
     started = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
     supervisor = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.supervisor")

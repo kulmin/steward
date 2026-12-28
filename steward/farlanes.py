@@ -104,13 +104,6 @@ def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> int:
     return child.returncode
 
 
-def _unanswered(root: Path, request: str) -> str | None:
-    """The lane this same start was sent for and has no answer yet."""
-    same = (each for each in lanerecord.sent(root) if (record(root, each) or {}).get("request") == request)
-    # Another home may have retired it by hand, and nothing would list its agent
-    return next((each for each in same if lanes.status(root, each) != "retired"), None)
-
-
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """The same command and brief again is the same lane until answered 0 or 5, or the lane is retired."""
     resumed = args.resume is not None or args.agent_stopped
@@ -119,17 +112,13 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     startchecks.check_head(args)
     project = config.load(root)
     name, brief = args.environment, cli.read(args.spec, "--spec")
+    laneaction.check_utf8(args, *OPTIONS)
     given = ((option, getattr(args, option)) for option in OPTIONS)
     words = [f"--{option}={value}" for option, value in given if value is not None]
     scrub.check(b"\n".join([*(word.encode() for word in words), brief]))
     request = hashlib.sha256(json.dumps([name, *words]).encode() + brief).hexdigest()
-    model, effort = args.model, args.effort
-    if not _unanswered(root, request):  # one cut off before an update asked for both goes on as sent (#890)
-        agent, model, effort = lanemodel.chosen(project, args)  # as there, before anything is on record
-        lanemodel.check_extra(project, agent)
     repo = laneaction.repo(project, args.repo)
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue, "machine": name}
-    refs |= {"model": model, "effort": effort}
     held = lease.hold(root, environ)
     if held is None:
         raise lease.Unheld("LEASE: this project has none, so no other machine starts a lane for it")
@@ -142,7 +131,17 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             branch = escaped(gitfetch.pr_branch(root / "src" / repo.name, url, pr))
     lock, cause = lanerecord.state_dir(root) / "sent.lock", "steward cannot take the lock of sent lanes"
     with locks.locked(lock, top=safefiles.local_dir(root), cause=cause):  # so the same at once is one lane
-        lane = _unanswered(root, request)
+        sent = lanerecord.sent(root)
+        same = (each for each in sent if (record(root, each) or {}).get("request") == request)
+        # Another home may have retired it by hand, and nothing would list its agent
+        lane = next((each for each in same if lanes.status(root, each) != "retired"), None)
+        # A new one, or one cut off before its `lane.sent`, so before anything was sent. Any other goes on as
+        # it was sent, maybe before a start needed a model and an effort (#890)
+        new = lane is None or not lanes.history(root, lane)
+        if new:
+            agent, model, effort = lanemodel.chosen(project, args)  # as there, before anything is on record
+            lanemodel.check_extra(project, agent)
+            refs |= {"model": model, "effort": effort}
         if pr is not None:  # one sent again too: another may have taken the PR since
             lanes.untaken(root, repo.name, pr, branch, own=lane)
         # One sent again too, until the log here shows its start: its own verdict must not refuse it
@@ -151,7 +150,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if lane is None:
             lane = lanes.new_id(environ)
             rewrite(root, lane, {"machine": name, "request": request}, lambda *_: {})  # a new one
-        if not lanes.history(root, lane):  # a start cut off between the two too
+        if new:
             lanes.append(root, lane, "lane.sent", refs, environ, by="root")
     with lanelock.locked(root, lane):
         _kept(root, lane)

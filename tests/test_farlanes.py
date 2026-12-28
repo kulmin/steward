@@ -424,6 +424,7 @@ def test_home_sends_no_secret_and_nothing_without_the_lease_and_a_refused_start_
     refused = start(lab, brief=f"Use {key}.\n")
     assert refused.returncode == 1 and "GitHub token" in refused.stderr and key not in refused.stderr
     assert "names no fra, so nothing is sent" in start(lab, "--environment", "fra").stderr
+    assert "--model \\xff is not UTF-8" in start(lab, "--model", "\udcff").stderr
     assert all(start(lab, option, "").returncode for option in ("--environment", "--head", "--resume"))
     assert not (lab.tmp / "ssh").exists() and sent(lab) == []
     set_memory(100)

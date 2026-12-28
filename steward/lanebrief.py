@@ -47,7 +47,7 @@ def preamble(
     taken: str = "",
 ) -> str:
     """The project preamble: who and where the lane is, its own folder, `scratch` (`agenttmp.own_tmp`), and
-    whether that is its commands' temporary directory (`temporary`), the setup it runs first, as written, in a
+    whether that is its commands' temporary directory (`temporary`), the setup it runs first, by file, in a
     fence longer than any run of backticks it holds, what of its work was `taken` back from GitHub
     (`dispatch.Adopted`), and, in Codex's sandbox (`sandboxed`), what that setup may write
     (`plainargv.launch_args`), how the lane clears the git state its sandbox keeps git from deleting, and how
@@ -94,9 +94,9 @@ def preamble(
     if repo.setup:
         fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", repo.setup))])
         lines.append(
-            "- Setup: first, in the worktree, run the script between the fences exactly as written, as "
-            "`sh -c` runs it; when it fails, report that as `lane done --outcome failed`, with its exit code "
-            "and output"
+            "- Setup: first, write the script between the fences, unchanged, to a file in `Scratch`, and run "
+            "it with `sh <file>` from the worktree; when it fails, report that as `lane done --outcome "
+            "failed`, with its exit code and output"
         )
         if sandboxed:
             lines.append(

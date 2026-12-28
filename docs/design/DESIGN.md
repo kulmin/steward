@@ -770,10 +770,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the agent starts there. Steward runs no `setup`: the preamble tells the lane to run the repo's `setup`
   first, in its own session, with its own environment and under its own sandbox, so a build file a lane wrote
   (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). The
-  preamble quotes it exactly, between fences longer than any run of backticks it holds. A Claude lane runs
-  it as the owner's user, as any of its commands. A plain backend's Codex lane runs it in Codex's sandbox,
-  which writes the worktree and, of the repo's git directory, only what `git_dirs` names (its objects,
-  refs, reflogs and LFS store, so `git lfs pull` works, and the lane's own git directory), and which the
+  preamble quotes it exactly, between fences longer than any run of backticks it holds, and has every lane write it
+  unchanged to a file in its scratch folder and run that with `sh` from the worktree, as a plain Codex lane's
+  `never` (below) refuses a forced `rm` in a command or in `sh -c`, but not one in a script file. A Claude lane
+  runs it as the owner's user, as any of its commands. A plain backend's Codex lane runs it in Codex's sandbox,
+  which writes the worktree and, of the repo's git directory, only what `git_dirs` names (its objects, refs,
+  reflogs and LFS store, so `git lfs pull` works, and the lane's own git directory), and which the
   preamble names to that lane: there a setup that writes the repo's shared `config` (`git submodule update
   --init`; a setup checks out the submodules it needs without it, below) or under HOME (a package manager's
   store or cache, as pnpm's or npm's) fails, so such a repo points its store at a path in the worktree that it
@@ -2008,10 +2010,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     in progress and the next commit can take the picked commit's author; a merge leaves `AUTO_MERGE`. These
     pseudo-refs lie in the lane's own git directory, which it writes, so a Codex lane's preamble tells it to
     remove them after each such operation, harmless where git already did, with a `find … -delete`, as Codex
-    refuses `rm -f`, and to avoid the rest (#167). Codex's macOS
-    sandbox (Seatbelt) grants the same writable roots as its Linux one, so the limit and the remedy are the
-    same there. A reftable-format repo has no such limit, because every ref
-    write stays under `reftable`.
+    refuses `rm -f`, and to avoid the rest (#167). Codex's macOS sandbox (Seatbelt) grants the same writable roots
+    as its Linux one, so the limit and the remedy are the same there. A reftable-format repo has no such limit,
+    because every ref write stays under `reftable`.
   - A repository that borrows objects from another (`objects/info/alternates`, as `clone --reference` or
     `--shared` writes it) starts no lane: a lane may write that file, so steward cannot tell the owner's
     from one a lane planted (#216), until a person copies the borrowed objects in and deletes the file, as
@@ -4735,10 +4736,10 @@ How to handle it flexible?"*
      `--no-chrome`, which wins over both.
    - **Codex**: it launches with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
      and with it every `[mcp_servers.*]` table and every plugin that config enables, and passes the role's
-     servers as `-c mcp_servers.<name>.<key>=…` overrides, their tools allowed (§2), plus the
-     model and reasoning effort the skipped config would have set. That flag alone does not keep other servers out: Codex 0.167.2 turns on features
-     by default that bring in servers of their own. Under a ChatGPT login, `apps` opens the ChatGPT apps
-     server (`/backend-api/ps/mcp`) and offers its resource tools, and `plugins` fetches the account's
+     servers as `-c mcp_servers.<name>.<key>=…` overrides, their tools allowed (§2), plus the model and reasoning
+     effort the skipped config would have set. That flag alone does not keep other servers out: Codex 0.167.2 turns
+     on features by default that bring in servers of their own. Under a ChatGPT login, `apps` opens the ChatGPT
+     apps server (`/backend-api/ps/mcp`) and offers its resource tools, and `plugins` fetches the account's
      installed plugins, whose servers come with them; `skill_mcp_dependency_install` offers to install the
      servers a skill names as dependencies into the user config. Each launch and relaunch passes
      `-c features.apps=false`, `-c features.plugins=false` and `-c features.skill_mcp_dependency_install=false`

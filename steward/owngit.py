@@ -270,7 +270,7 @@ def lane_written(roots: Iterable[Path], path: Path) -> bool:
     (`plainargv.launch_args`) below each project root of `roots`, those steward runs lanes of on this host
     (`project.registered`): `state/`, `local/cache`, every lane's tree and own folder
     (`local/t`); or, of any git directory, all `lanetree.git_dirs` grants there (`linkcheck.GIT_WRITTEN`). Not
-    /tmp nor the TMPDIR it writes too, which every process of the host may write, nor a link of the owner's
+    /tmp nor a TMPDIR outside them, which every process of the host may write, nor a link of the owner's
     whose target a lane swaps once git read it (DESIGN, known limits)."""
     tops = [
         top

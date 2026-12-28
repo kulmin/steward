@@ -71,20 +71,15 @@ def test_a_lane_start_and_retire_wait_while_a_restart_runs(lab):
 
 # A Codex lane's sandbox on Linux, as the permission profile of its launch (`plainargv.launch_args`) has Codex
 # grant it, by Landlock, as Codex's own: what follows the lab's calls and the call number runs where it writes
-# only what the profile grants, and /dev/null. /tmp, which holds the lab's root as it holds no real root, is
-# not granted, as for a root outside /tmp (codex-cli 0.177.4, #633).
+# only what the profile grants, and /dev/null (codex-cli 0.177.4, #633).
 SANDBOX = r"""
 import ctypes, json, os, sys, tomllib
 
 calls, number, *command = sys.argv[1:]
 argv = json.load(open(os.path.join(calls, number + ".json")))["argv"]
 (table,) = (arg.split("=", 1)[1] for arg in argv if arg.startswith("permissions.steward.filesystem="))
-named = {":workspace_roots": os.getcwd(), ":tmpdir": os.environ.get("TMPDIR"), ":slash_tmp": None}
-granted = [
-    named.get(path, path)
-    for path, access in tomllib.loads(f"table = {table}")["table"].items()
-    if access == "write" and named.get(path, path)
-]
+profile = tomllib.loads(f"table = {table}")["table"].items()
+granted = [os.getcwd(), *(path for path, access in profile if access == "write")]
 
 
 class Ruleset(ctypes.Structure):

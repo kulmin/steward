@@ -228,7 +228,7 @@ def received(connection: socket.socket, deadline: float, files: int = 0) -> tupl
                 try:
                     chunk, given, flags, _ = socket.recv_fds(connection, 65536, files - len(fds))
                 # macOS's way: it delivers none and fails the receive, never MSG_CTRUNC; with EMFILE at the
-                # open-file limit, seen on 27.2.1 (#614)
+                # open-file limit, as 27.2.1 does (#614)
                 except OSError as error:
                     if error.errno not in (errno.EMSGSIZE, errno.EMFILE):
                         raise

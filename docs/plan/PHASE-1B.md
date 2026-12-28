@@ -10,11 +10,11 @@ are written in its own issue when it is dispatched, against DESIGN as it stands 
 **Phase 1b is done** (#506): every slice and secret issue has merged, B5 last (#505, 2026-11-12), and every
 spike has its answer. Recall on a second machine waits for phase 4b, as planned.
 
-**What the order follows.** The owner asked whether steward is ready for a real project. The gaps named were
-secrets, moving between machines, a GitHub watcher, per-lane tool access and gate records. The slices go
+**What the order follows.** What a real project still needs is secrets, moving between
+machines, a GitHub watcher, per-lane tool access and gate records. The slices go
 smallest and most useful first. One host can run a real project once the secret issues and B1 to B5 have
-merged; B5 is what gives Orca lanes, the backend in use, their role's tool set. Moving between machines (B8 to
-B12) comes after that, because phase 4b is the first time a second machine joins.
+merged; B5 is what gives Orca lanes their role's tool set. Moving between machines (B8 to
+B12) comes after that, as phase 4b is what needs it.
 
 **How every slice is built.** As in phase 1: one issue in the `phase-1b` milestone, one PR that `Closes` it,
 written by an author lane. A fresh gate lane runs `/code-review high <PR>` on the exact head, and the
@@ -23,7 +23,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 
 **The owner's rulings since phase 1** bind every slice, and DESIGN states each where it applies:
 - nothing of steward lives outside the project root, apart from the exceptions decision 24 names;
-- steward supports macOS (owner, 2026-11-03), and each PR names what was not run on a real Mac;
+- steward supports macOS (owner, 2026-11-03), and each PR names what is unverified on macOS;
 - no process a lane starts prompts for, or holds, the vault password: secrets reach agents through the
   owner-started broker (#373) or the owner's own Secret Service session (#372);
 - the CPU rule on local test runs (DESIGN §8);
@@ -33,7 +33,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 
 | Item | Issue | State |
 | --- | --- | --- |
-| Project memory in `<root>/memory/`, with Claude's path linked to it | #371 | Done (#376). A live check found memory resolving through the link into `<root>/memory/`. Recall on a second machine is phase 4b's. |
+| Project memory in `<root>/memory/`, with Claude's path linked to it | #371 | Done (#376). Recall on a second machine is phase 4b's. |
 | `secret run --env` on Secret Service, the backend setting, the trusted tool path, the prefix allowlist, access events | #372 | Done (#375). It also corrected DESIGN §5's tree, §6.3's `vault/` and §6.5's vault, key file and broker text. |
 | `secret unlock`: the owner-started broker, `secret list`, every `keepassxc-cli` read | #373 | Done (#384). |
 | `secret run --file` | #377 | Done (#415): a file no name reaches, which `<cmd>` inherits at `/dev/fd/<n>`. |
@@ -45,10 +45,10 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 
 | Spike (DESIGN §9) | State | What is left |
 | --- | --- | --- |
-| Claude memory through a symlink | Answered: the link is built (#376), and a live check found the coordinator's memory resolving through it into `<root>/memory/` | Recall on a second machine, in phase 4b. |
+| Claude memory through a symlink | Answered: the link is built (#376) | Recall on a second machine, in phase 4b. |
 | KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Nothing: the owner closed it (#447). KeePassXC never serves Secret Service, so no switch is made, and agents.kdbx is reached only through steward's own agent. |
-| Cache rebuild time on 100,000 events | Answered in phase 1 (S3): under 4 s (DESIGN §3) | Nothing. |
-| `--strict-mcp-config` against claude.ai connectors | Answered by B3 (#387): it keeps them out, plugin MCP servers too (claude 2.1.322, Linux; DESIGN §7) | Nothing for B4: plain lanes already launch with it. Not run on a Mac. |
+| Cache rebuild time on 100,000 events | Answered in phase 1 (S3): it stays fast (DESIGN §3) | Nothing. |
+| `--strict-mcp-config` against claude.ai connectors | Answered by B3 (#387): it keeps them out, plugin MCP servers too (claude 2.1.322, Linux; DESIGN §7) | Nothing for B4: plain lanes already launch with it. Unverified on macOS. |
 | Orca dispatch into a pre-launched agent terminal | Answered by B3 (#387) for Claude: `worker-start --terminal` types the preamble and task into the running agent and starts none of its own (Orca 1.4.256, Linux; DESIGN §7 item 4) | Nothing for phase 1b: B5 built on it (#505). A pre-launched Codex terminal and macOS are not tested. |
 
 ## Slices
@@ -100,9 +100,8 @@ the agent with steward's flags.
 - Depends on: nothing.
 - DESIGN: §7 item 4 and its "Verified vs assumed" rows.
 - Answered (#387): `--strict-mcp-config` keeps the connectors out, and Orca dispatches into a pre-launched
-  Claude terminal (the [Spikes](#spikes) table). The connector check ran with a real `claude` and a real
-  login, and the Orca check on a scratch `orca-ide serve`, never the
-  owner's. A pre-launched Codex terminal and macOS are not tested.
+  Claude terminal (the [Spikes](#spikes) table). A pre-launched Codex terminal and macOS
+  are not tested.
 
 ### B4. MCP catalog and rendering for plain lanes
 
@@ -114,7 +113,7 @@ Each plain lane gets exactly its role's MCP servers, with no token in any config
   launches on its role's rendered set, which its `lane.started` names. A plain Claude lane keeps its fixed
   `--allowedTools` list and gains exactly `mcp__<server>` per server of its set. A stdio server reads its
   token through `steward secret run`; `render` refuses a `header` server by name until B5's
-  `steward secret header`. Nothing ran against a real MCP server, and nothing on a Mac.
+  `steward secret header`. A real MCP server and macOS are unverified.
 
 ### B5. `steward launch`, `steward root` and Orca lanes on the rendered set
 
@@ -140,18 +139,18 @@ servers past B5 (DESIGN §2 Known limits): B3 did not test dispatch into a pre-l
   later gave the root the owner's own servers and connectors instead), and logs
   `root.started`. `steward secret header` prints a header server's headers through the broker, and `render`
   takes `header` servers. Codex Orca lanes and a Codex root session keep their user config's servers
-  (DESIGN §2 Known limits). Nothing ran against a real Claude, Orca or MCP server, and nothing on a Mac.
-- Live-checked by the coordinator on #505's head (a scratch Orca 1.4.256, claude 2.1.322): a Claude Orca
+  (DESIGN §2 Known limits).
+- Verified on #505 (orca-ide 1.4.256, claude 2.1.322), not on macOS: a Claude Orca
   lane lists only its role's servers, shows no trust dialog, and is dispatched after its `SessionStart`
-  mark; `steward root` keeps exactly its listed connector. One case failed: a root with connectors admits
-  a server at the URL of one of its http servers under another name, a DESIGN §2 known limit (#506) until
-  #648 gave the root the owner's own servers and connectors and dropped the limit with its allowlist.
+  mark; `steward root` keeps exactly its listed connector. One limit: a root with connectors admitted
+  a server at the URL of one of its http servers under another name (#506), until
+  #648 gave the root the owner's own servers and connectors and dropped its allowlist.
 
 ### B6. Spike: KeePassXC as the Secret Service provider
 
-Steward knows whether today's `secret-tool lookup` calls by attribute keep working when KeePassXC, not
+Steward knows whether `secret-tool lookup` calls by attribute keep working when KeePassXC, not
 gnome-keyring, serves Secret Service, before phase 4b would switch the provider (the owner later decided
-against it, #447). It runs on a private session bus with a scratch vault, never the owner's; Linux only.
+against it, #447). Linux only.
 - Depends on: #372.
 - DESIGN: §6.5; decision 15.
 

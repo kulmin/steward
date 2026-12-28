@@ -206,7 +206,7 @@ def ticks(project, monkeypatch):
 @pytest.mark.parametrize("cut", [False, True], ids=["answered", "answered-then-refused-in-one-tick"])
 def test_a_refusal_that_lasts_is_said_once_though_a_passing_one_was_and_again_once_a_pull_worked(ticks, cut):
     # #772: a restart of Orca's app used up the Run's one NOPULL, and the refusal that then came at every tick
-    # for five hours was silent. A renewal of the watcher's code keeps what was said, not the count.
+    # was silent. A renewal of the watcher's code keeps what was said, not the count.
     assert ticks(inboxwatch.LASTS - 1) == [False]
     assert ticks(1) == [False, True]
     assert ticks(inboxwatch.LASTS + 1) == [False, True]

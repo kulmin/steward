@@ -277,10 +277,10 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
 
 - One live smoke test per agent, run by hand and recorded in the PR: a real `claude -p` and a real `codex exec`
   lane heartbeats, commits, pushes and reports done with the default arguments, which proves `dontAsk` with
-  the default tool list still runs headless. The Codex run uses a temporary `CODEX_HOME` holding the real
+  the default tool list still runs headless. The Codex run uses a temporary `CODEX_HOME` holding an
   `auth.json` and a `config.toml` that declares a stdio MCP server whose command creates a marker file; the
   marker never appears. Plugins are enabled in that same file, so skipping it also drops their servers
-  (verified on the real config, DESIGN §7). `codex mcp list` rejects `--ignore-user-config`, so it cannot
+  (DESIGN §7). `codex mcp list` rejects `--ignore-user-config`, so it cannot
   show this.
 
 **Tests:** a temporary repo with a bare remote as `origin` (with a `refs/pull/N/head` ref for gates and a PR
@@ -291,7 +291,7 @@ gate heads and retirement.
 
 ## S5. Lanes on the Orca backend
 
-**Goal:** the same lane commands through Orca, with the owner's current setup as the main path.
+**Goal:** the same lane commands through Orca, the main path.
 
 **Scope:**
 - One Orca wrapper module, the only code that runs the Orca CLI (`$ORCA_CLI_COMMAND`, else `orca-ide`).

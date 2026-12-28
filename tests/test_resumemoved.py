@@ -1,5 +1,5 @@
 """A root moved to a case-renamed path by the runbook's steps, resume among them, works there and nothing
-leads to the old path; and the owner's two renames, one after the other, leave doctor clean."""
+leads to the old path; and two renames, one after the other, leave doctor clean."""
 
 import json
 import os

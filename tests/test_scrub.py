@@ -153,13 +153,12 @@ def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothin
 
 
 # The worst shapes for time and memory, of 0.5 to 2 MiB. A closing quote's UTF-8 read as Latin-1 holds U+009D,
-# a C1 OSC opener nothing ends, on one line, where an OSC payload read to the line's end from each opener took
-# some minutes, as each doubled ESC with an opener after it did. One opener and a payload nothing ends, of
-# letters or of nbsp, and a key header's long run of words, where a repeated group's backtrack state grew
-# memory to some 140 and 50 bytes for each byte read. Text dense with control sequences, where a view built
-# from a piece for each match took 9 (a colored `git log -p`) to 45 bytes (sequences back to back), and as
-# much in doctor's view of a JSON line with each sequence escaped. And doctor's scan of a JSON array of short
-# lines, where a parse to tell its kind took 17 bytes for each byte read.
+# a C1 OSC opener nothing ends, on one line, where an OSC payload read to the line's end from each opener is
+# quadratic, as is each doubled ESC with an opener after it. One opener and a payload nothing ends, of letters
+# or of nbsp, and a key header's long run of words, where a repeated group's backtrack state would take many
+# times the text in memory. Text dense with control sequences, where a view built from a piece for each match
+# would too, as in doctor's view of a JSON line with each sequence escaped. And doctor's scan of a JSON array
+# of short lines, where a parse to tell its kind would.
 QUOTE = "".join(map(chr, (0xE2, 0x20AC, 0x9D)))
 LOG = f"{ESC}[1mdiff --git a/x.py b/x.py{ESC}[m\n{ESC}[36m@@ -1 +1 @@{ESC}[m def f():\n"
 LOG += f"{ESC}[31m-    return 1{ESC}[m\n{ESC}[32m+{ESC}[m{ESC}[32m    return 2{ESC}[m\n"
@@ -202,9 +201,9 @@ def test_a_long_line_of_a_worst_shape_scrubs_in_linear_time_and_bounded_memory(s
     assert len(data) > 2**19
     # 32 times the text takes some 32 times the time when the scan is linear and some 1024 times when it
     # is quadratic, and a scan that copies the text built so far at each match lies between. The bound of
-    # 85 is chosen to sit between the two, with room on each side on the host where it was measured
-    # (#420). A ratio of the scan's own times, not a number of seconds. Contention, a slower clock, or a
-    # cache that other processes share only lengthen a scan, so each time is the least of up to 3 pairs,
+    # 85 is chosen to sit between the two, with room on each side (#420). A ratio of the
+    # scan's own times, not a number of seconds. Contention, a slower clock, or a cache that other processes
+    # share only lengthen a scan, so each time is the least of up to 3 pairs,
     # passing at the first under the bound. A first scan warms up, so a first call's cost lowers no ratio.
     # Untraced, as the tracing's own cost for each allocation would hide some of that growth
     took(part)

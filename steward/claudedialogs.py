@@ -21,7 +21,7 @@ CLAUDE_STALE = 10.0
 TRUST_WAIT = 20.4
 
 # The dialog Claude 2.1.346 stops at before its Bypass Permissions warning, by the file and what reading it
-# found (`environment.ClaudeFileError`): seen live for a managed file or folder no one can read, settings
+# found (`environment.ClaudeFileError`): verified for a managed file or folder no one can read, settings
 # nested too deep and a config in UTF-16LE, assumed for the rest of each kind (DESIGN, #572).
 DIALOGS = {
     ("managed", "unreadable"): "Settings Error",

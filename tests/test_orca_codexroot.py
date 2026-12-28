@@ -56,7 +56,7 @@ def expect(lab, what, due):
 
 def test_a_watcher_line_reaches_a_codex_root_on_orca_once_by_its_entry_and_its_wake(lab):
     # C5 (#519): Orca wakes an idle Codex root only for a message to its Run (C1), and once the root's agent
-    # quit, its nudge, typed into the terminal's shell, takes that message and discards it (the spike). So a
+    # quit, its nudge, typed into the terminal's shell, takes that message and discards it. So a
     # watcher `steward root` arms logs each line as an inbox entry, then sends the Run a wake naming it, which
     # Orca nudges the root for: a drain delivers the line once, and the pull takes the wake and logs nothing
     # of it, however often it is sent, as a watcher re-armed before it saved its cursor sends it again.

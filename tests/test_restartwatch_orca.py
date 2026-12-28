@@ -158,7 +158,7 @@ def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_w
     monkeypatch.setattr(restartwatch, "READY_WAIT", 3.0)  # for the app that does not start
     monkeypatch.setattr(restartwatch, "RUN_WAIT", 1.0)  # for the user manager that does not answer
     # Orca: a user manager that does not answer, then one with no display, where an app started would find
-    # none (2026-12-15), then an app that does not start; a session: one in no terminal, with no tmux to
+    # none, then an app that does not start; a session: one in no terminal, with no tmux to
     # start one in. Each is tried once, whichever project's watcher looks.
     monkeypatch.chdir(project)
     other = initialised(tmp_path / "other", made)

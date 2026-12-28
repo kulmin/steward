@@ -119,10 +119,10 @@ def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_boun
 
 def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
     # git gives index-pack half the CPUs, up to 20, and each thread holds a delta base and the object it
-    # rebuilds, so a large fetch on a 40-CPU host took 3.6 GiB of heap, past the bound (#230). The owner's
-    # pack.threads=20 stands in for that host, and a stack of a 16th of the bound for each thread for what it
-    # holds: 20 threads exceed the bound, the 3 of steward's fetch fit. Origin's own pack-objects, which runs
-    # here under the bound but at GitHub in use, keeps to one thread.
+    # rebuilds, so a large fetch on a host of many CPUs would pass the heap bound (#230). The owner's
+    # pack.threads=20 stands in for such a host, and a stack of a 16th of the bound for each thread for what
+    # it holds: 20 threads exceed the bound, the 3 of steward's fetch fit. Origin's own pack-objects, which
+    # runs here under the bound but at GitHub in use, keeps to one thread.
     needs("a heap bound")
     for n in range(150):  # past fetch.unpackLimit, so index-pack takes them; alike, so they are deltas
         (lab.seed / f"f{n}").write_text(f"{n}\n" + "line of text\n" * 200)

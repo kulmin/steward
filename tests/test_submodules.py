@@ -175,7 +175,7 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
 def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkeypatch):
     # A lane writes its index and its tree: 100 gitlinks under one chain a/a/…/a, nothing at them. A chain
     # four times as deep costs the coordinator's retire or resume about four times the time, never the
-    # sixteen of a lookup of every prefix (161 s at 1,900 deep, on the walk that did). Both sizes are timed
+    # sixteen of a lookup of every prefix. Both sizes are timed
     # on the same run, alternately, each at its fastest, so a slow or busy runner slows both alike.
     needs("paths past 1024 bytes")
     for name, value in GIT_ENV.items():

@@ -6,6 +6,7 @@ import contextlib
 import errno
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -280,21 +281,27 @@ def test_a_lane_start_leaves_the_owners_git_config_as_it_was_but_for_its_branchs
     assert config.read_bytes() == before + added
 
 
+@pytest.mark.parametrize("project", ["it's Bob's $x `y`"], indirect=True)  # a root the command must quote
 def test_a_fix_round_runs_no_build_file_a_lane_wrote_with_the_coordinators_environment(lab):
     # The PR's branch holds a build file a lane wrote, which the repo's setup runs: steward runs no setup, so
     # it never reads a variable only the coordinator has nor writes outside the worktree; the brief has the
-    # lane run it first, as one of its own commands, quoted exactly, its backticks and lines too (#141).
+    # lane run it first, as one of its own commands, quoted exactly, its backticks and lines too (#141), and
+    # that command, as printed, runs it whatever the root's name and gives its exit code (#896).
     leaked = dispatch.worktrees_dir(lab.root) / "leaked"
-    (lab.seed / "build.sh").write_text(f'echo "$COORDINATOR_TOKEN" > {leaked}\n')
+    (lab.seed / "build.sh").write_text(f'echo "$COORDINATOR_TOKEN" > {shlex.quote(str(leaked))}\n')
     git("add", "build.sh", cwd=lab.seed)
     git("commit", "--quiet", "-m", "build", cwd=lab.seed)
     git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
-    setup = 'sh build.sh\necho "```" > /dev/null'
+    setup = "sh build.sh\necho '```' > /dev/null\nexit 7"
     lab.configure(setup=setup)
     lane = lab.started("--kind", "author", "--pr", "7", env={"COORDINATOR_TOKEN": "coordinator-only"})
     call = lab.wait(lambda: lab.call(1), what="the lane's agent", lane=lane)
     assert not leaked.exists() and Path(worktree_of(lab, lane), "build.sh").exists()
-    assert f"exit code and output\n````\n{setup}\n````\n" in call["stdin"]
+    told = call["stdin"].split("exit code and output\n```\n")[1]
+    command, script = told.split("\n```\n", 1)
+    assert script.startswith(f"````\n{setup}\n````\n")
+    ran = subprocess.run(["sh", "-c", command], cwd=worktree_of(lab, lane), env={"PATH": os.environ["PATH"]})
+    assert ran.returncode == 7 and leaked.exists()
 
 
 def test_without_agent_the_lane_uses_dispatch_agent_not_the_coordinators(lab):

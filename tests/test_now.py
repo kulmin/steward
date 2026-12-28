@@ -12,7 +12,7 @@ from steward import events, lanerecord, lanes
 
 def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_cursor(project, watching):
     toml = project / "project.toml"
-    toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Makassar"', toml.read_text()))
+    toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Singapore"', toml.read_text()))
     at = {"STEWARD_CLOCK": "2026-10-16T12:00:00Z"}
     started = {"kind": "author", "backend": "plain", "branch": "steward/x"}
     for lane in ("live", "asks", "waits", "fails", "kept", "done", "forged"):  # the lanes this host launched
@@ -119,7 +119,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         f"  lane_asks (waiting)  ask {ask_id(project, 'lane_asks')}: Merge now?\n"
         f"  lane_waits (waiting)  ask {ask_id(project, 'lane_waits')}: Ship it?\n"
         "Overdue expectations\n"
-        f"  {overdue}  -  due 2026-10-16 19:00:00: the verdict\n"  # in the owner's zone, UTC+8
+        f"  {overdue}  -  due 2026-10-16 19:00:00: the verdict\n"  # in the project's zone, UTC+8
         "Watchers\n"
         f"  expectations  stopped  last beat 2026-10-16 20:00:00  pid {watcher.process.pid}\n"
         "  github  stopped  last beat -  pid -\n"  # never ran here

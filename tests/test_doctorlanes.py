@@ -142,7 +142,7 @@ def test_doctor_names_what_a_retired_lane_left_outside_the_root_by_the_lane_id_i
 def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_what_it_takes(
     project, tmp_path, monkeypatch
 ):
-    # The owner, #687: one project's local/ held 112 GB of finished lanes' folders. Doctor names each folder
+    # Finished lanes' folders can fill a disk (#687). Doctor names each folder
     # of a lane no longer live, with what it holds on disk (no file's length past its blocks, nothing through
     # a link, an entry it cannot look at as 0) and the step that frees it: a settled or stopped lane's, which
     # its retire removes, a tree Orca moved aside to delete too, when one lane's record alone has it; or any

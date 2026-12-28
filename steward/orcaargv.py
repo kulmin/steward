@@ -81,8 +81,8 @@ def codex_args(
     root: bool = False,
 ) -> list[str]:
     """Interactive Codex's argv in `folder`, a lane's worktree or the root, on a home that holds no user
-    config (`codexhome.codex_home`): the permission mode Orca gives the agents it launches, which the owner's
-    skipped config sets too (C1, #512), the features that bring in servers off (`plainargv.NO_SERVERS_CODEX`),
+    config (`codexhome.codex_home`): the permission mode Orca gives the agents it launches, stated as the
+    user config is skipped (C1, #512), the features that bring in servers off (`plainargv.NO_SERVERS_CODEX`),
     the role's servers (`mcp`), the question tools off, `folder` trusted by the one override that skips
     Codex's trust dialog and writes no trust record, and the model and effort, which the skipped user config
     would have set. A lane's has each server its checkout's tracked

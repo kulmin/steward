@@ -919,8 +919,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `lane.started`, removes what is left once that is cleared; a retire that cannot remove it all stops the lane
   (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
   Once the tree is gone, the same removal deletes the lane's own folder, where the root is now, and its agent's
-  temporary directories, which its launch record names (`tmp`), and nothing else, as nothing of steward's
-  lives outside the root
+  temporary directories, all of which its launch record names (`tmp`), and nothing else, as nothing of
+  steward's lives outside the root
   (#427; 547 retired lanes' held about 610,000 inodes of a shared /tmp); a retire that keeps the lane keeps
   them, and names the folder and what it takes. One that deletes the folder names it with what it took, counted
   for a second at most once the agent is stopped, from 1 MiB on, or whatever it took when a retire that ended

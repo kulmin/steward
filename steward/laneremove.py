@@ -31,8 +31,9 @@ WEIGHED, TRIFLE = 1.0, 1 << 20
 
 def keep(root: Path, lane: str, own: Path) -> dict:
     """The lane's launch record, told that every retire keeps its `own` folder (`lane retire --keep-scratch`);
-    refused, before anything is stopped, where that is gone or never was."""
-    if not filesystem.probe(stat.S_ISDIR, own, follow=False):
+    refused, before anything is stopped, where that is gone or the record names none (`tmp`)."""
+    named = (lanerecord.record(root, lane) or {}).get("tmp")
+    if not named or not filesystem.probe(stat.S_ISDIR, own, follow=False):
         raise Refused(
             f"lane {lane} has no scratch folder here to keep, so nothing was done; to retire it all the "
             "same, leave --keep-scratch out"

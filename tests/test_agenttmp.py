@@ -78,12 +78,13 @@ def test_a_lanes_commands_put_their_temporary_files_in_its_own_folder_which_its_
     assert not os.path.lexists(tmp[live])
 
 
-def test_a_start_refuses_a_link_planted_at_the_lanes_folder_and_leaves_what_it_leads_to(
-    owners_lab, monkeypatch, capsys
+@pytest.mark.parametrize("there", ["a link", "a folder"])
+def test_a_start_refuses_what_is_at_the_lanes_folder_and_leaves_it_and_what_a_link_leads_to(
+    owners_lab, monkeypatch, capsys, there
 ):
     # Another lane sees the new one's id in `local/worktrees/` while its tree is still being made, so it may
     # put a link where the start then makes the lane's folder: followed, the retire would delete what it leads
-    # to as the lane's (#842).
+    # to as the lane's (#842). A folder there is another lane's, whose id ends the same (#892).
     lab, new_id, folders = owners_lab, lanes.new_id, owners_lab.root / "local" / "t"
     folders.mkdir()
     (outside := lab.tmp / "outside").mkdir()
@@ -91,15 +92,16 @@ def test_a_start_refuses_a_link_planted_at_the_lanes_folder_and_leaves_what_it_l
 
     def planted(environ):
         lane = new_id(environ)
-        (folders / lane[-8:]).symlink_to(outside)
+        at = folders / lane[-8:]
+        at.symlink_to(outside) if there == "a link" else outside.rename(at)
         return lane
 
     monkeypatch.setattr(lanes, "new_id", planted)
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "start", "--kind", "author", "--spec", __file__]) == 1
-    (link,), said = folders.iterdir(), capsys.readouterr().err
-    assert f"File exists: '{os.path.realpath(folders)}/{link.name}'" in said, said
-    assert link.is_symlink() and os.listdir(outside) == ["file"]
+    said, (at,) = capsys.readouterr().err, folders.iterdir()
+    assert f"File exists: '{os.path.realpath(folders)}/{at.name}'" in said, said
+    assert at.is_symlink() == (there == "a link") and os.listdir(at) == ["file"]
 
 
 def test_a_start_records_no_path_a_link_led_to_while_it_looked(owners_lab, monkeypatch):

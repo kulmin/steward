@@ -71,12 +71,12 @@ def own_tmp(root: Path, lane: str) -> Path:
 
 
 def retired_tmp(root: Path, lane: str, launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
-    """What a retire deletes beside the lane's tree: its own folder (`own_tmp`), unless one was told to keep
-    it (`keep_scratch`), where it is now, as the root may have moved since the record named it (#892); then
-    its agent's other directories (`agent_tmp`)."""
+    """What a retire deletes beside the lane's tree: its agent's temporary directories (`agent_tmp`), its own
+    folder (`own_tmp`) where it is now, as the root may have moved since the record named it, but not while a
+    retire was told to keep it (`keep_scratch`, #892). One no record names may be another lane's."""
     own = safefiles.real(root, own_tmp(root, lane))
-    others = [tmp for tmp in agent_tmp(launch, environ) if tmp.parts[-2:] != own.parts[-2:]]
-    return others if launch.get("keep_scratch") else [own, *others]
+    named = [own if tmp.parts[-2:] == own.parts[-2:] else tmp for tmp in agent_tmp(launch, environ)]
+    return [tmp for tmp in named if tmp != own or not launch.get("keep_scratch")]
 
 
 def own_env(launch: Mapping, environ: Mapping[str, str]) -> dict[str, str]:

@@ -127,6 +127,7 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
     # before `repositories.make_root`, whose `.git.partial` the block excludes
     _synced(root, environ, unattended)
     move.resume_sync(root, environ)  # only now, as the block names the root's new path
+    move.abandon(root)
     repositories.make_root(root)
     if register(root, environ):
         print(log.inert(f"registered: {root}"))

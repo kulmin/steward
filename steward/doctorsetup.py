@@ -29,7 +29,7 @@ from steward import (
 from steward.config import Config
 from steward.init import ORCA_REMOVE, guard_root, init_step
 from steward.memory import UNMERGED, claude_memory, memory_overrides
-from steward.move import MOVED, claude_dirs, move_record, moved_from, own_gits
+from steward.move import MOVED, claude_dirs, moved_from, own_gits, under_way
 from steward.orca import said
 from steward.project import ProjectError, registered
 from steward.refusals import Marked, Written
@@ -176,11 +176,11 @@ def moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tup
     root = project.root
     init = init_step(root)
     try:
-        old, recorded, folders = moved_from(root), move_record(root), move.paused(root)
+        old, leaving, folders = moved_from(root), under_way(root), move.paused(root)
     except OSError as error:
         return [("FAIL", f"{safefiles.local_dir(root) / MOVED} cannot be read: ", *refusals.parts(error))]
     finish = init
-    if recorded == root:  # not moved yet: an init now resumes them with the block on this path
+    if leaving:  # not moved yet: an init now resumes them with the block on this path
         finish = f"do the `mv` first, then run `steward init` at the new path; only to abandon it, {init}"
     left = [f"Syncthing folders {', '.join(folders)} are paused for the move; {finish}"] if folders else []
     if old is None:

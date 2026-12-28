@@ -50,6 +50,7 @@ from steward import (
     safefiles,
     secretclient,
     shapes,
+    toolupdate,
     watch,
 )
 from steward.project import resolve, working_dir
@@ -122,8 +123,15 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
     handoffchecks.inbox_drained(root)  # again: a watcher may have delivered an entry before it stopped
     secretclient.lock(root, argparse.Namespace(), environ)
     _say("vault: no conflict copy, and no agent holds it unlocked")
-    if staying and (folders := move.pause(root, environ)):  # the last that can refuse: none left paused
-        _say(f"sync: Syncthing folders {', '.join(folders)} stay paused until `steward init` at the new path")
+    if staying:
+        # Never during an update of the tool in this root, whose init would resume the sync; the next one
+        # finds both records, and waits for the move
+        with toolupdate.alone(root):
+            move.moving(root)
+            folders = move.pause(root, environ)  # the last that can refuse: none left paused
+        if folders:
+            held = ", ".join(folders)
+            _say(f"sync: Syncthing folders {held} stay paused until `steward init` at the new path")
     if "run.ended" not in done:
         runs = [launch["run"] for launch in lanerecord.records(root).values() if launch.get("run")]
         data = {"run": runs[-1] if runs else None}
@@ -134,7 +142,6 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
         events.append(root, "handoff", actor="root", data=data, environ=environ, epoch=epoch)
     _fsync(root, here)  # before the release, so no power loss after it loses the event
     if staying:
-        move.moving(root)
         _say(f"log: the handoff is logged at epoch {epoch} and fsynced")
         _say("lease: kept by this host, as the project stays on this machine")
         _say("handed off: move the root, then run `steward init` and `steward resume` at its new path")

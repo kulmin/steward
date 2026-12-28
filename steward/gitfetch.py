@@ -22,6 +22,9 @@ MOVED = (
 )
 
 
+STEWARD = "kulmin/steward"  # steward's own repository, which is public
+
+
 def https_url(slug: str) -> str:
     """GitHub's https URL of the repo `slug`."""
     return f"https://github.com/{slug}.git"

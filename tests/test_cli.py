@@ -183,7 +183,10 @@ ONE_PER_COMMAND = [
 def test_every_command_shows_the_project_path_it_names_inert(tmp_path, argv):
     # A path names no project (init makes it one), so the refusal, or each line init prints, names it: never
     # a forged line or an escape a terminal acts on, and never another path (its trailing space kept).
-    names = {command.name for command in commands.COMMANDS} - {"hosted"}  # its login's command names one
+    names = {command.name for command in commands.COMMANDS} - {
+        "hosted",
+        "update",
+    }  # a login's command names one; the host's
     assert {argv[0] for argv in ONE_PER_COMMAND} == names
     at = argv.index("--") if "--" in argv else len(argv)  # past it, `--project` is the command's own
     result = steward(

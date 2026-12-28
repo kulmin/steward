@@ -771,7 +771,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   first, in its own session, with its own environment and under its own sandbox, so a build file a lane wrote
   (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). The
   preamble quotes it exactly, between fences longer than any run of backticks it holds, and has every lane write it
-  unchanged to a file in its scratch folder and run `sh -c "$(cat <file>)"` from the worktree: Codex refuses a
+  unchanged to a file in its scratch folder and run `sh -c "$(cat '<file>')"` from the worktree: Codex refuses a
   forced `rm` it reads in a command (below), but not one in a file, and the script finds its own folder as under
   `steward resume`, which runs it by `sh -c` too. A Claude lane
   runs it as the owner's user, as any of its commands. A plain backend's Codex lane runs it in Codex's sandbox,

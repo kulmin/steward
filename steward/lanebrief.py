@@ -91,7 +91,7 @@ def preamble(
         fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", repo.setup))])
         lines.append(
             "- Setup: first, write the script between the fences, unchanged, to a file in `Scratch`, and run "
-            'it from the worktree with `sh -c "$(cat <file>)"`; when it fails, report that as `lane done '
+            "it from the worktree with `sh -c \"$(cat '<file>')\"`; when it fails, report that as `lane done "
             "--outcome failed`, with its exit code and output"
         )
         if sandboxed:

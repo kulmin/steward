@@ -1460,8 +1460,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   a link swapped in meanwhile (#277).
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`; a lane
-  with neither is refused) and the sandbox settings to Codex explicitly. The generated set is the lane's
-  role's (§7 item 4, B4): Codex's servers
+  that either is missing for is refused) and the sandbox settings to Codex explicitly. The generated set is
+  the lane's role's (§7 item 4, B4): Codex's servers
   are `-c mcp_servers.<name>.…` overrides, which still load under `--ignore-user-config` (verified
   2026-10-15), and an empty set gives either agent no MCP server at all, the ChatGPT apps server and the
   account's plugins included, which Codex's default features would otherwise add (§7 item 4).
@@ -4915,8 +4915,8 @@ How to handle it flexible?"*
        leads to, and `doctor`'s `lane.tmp` names one a retire left. It still needs `NO_SERVERS_CODEX`, as the login's
        `apps` and `plugins` bring servers of their own. It loses what the user config set (model, effort,
        sandbox and approval mode), so the launch passes the model and effort itself, `--model` and
-       `--effort`, else `plain.codex_model` and `plain.codex_effort` (a lane without either is refused), and
-       Orca's permission flag, `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
+       `--effort`, else `plain.codex_model` and `plain.codex_effort` (a lane that either is missing for is
+       refused), and Orca's permission flag, `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
      - **one owner's home, wherever steward runs.** The owner's Codex home is `$CODEX_HOME`, else
        `~/.codex` (`dispatch.owner_codex_home`), but a Codex steward runs on a home of its own, a lane's or
        the root's, has steward's in `$CODEX_HOME`. So steward hands that Codex the owner's as well, in
@@ -5132,8 +5132,9 @@ by if a specific test is even needed?"
 - Every instruction gets an outcome check with a deadline. "not read and acknowledged, but they actually do what you expect them to do in a reasonable time."
 - The coordinator picks each lane's model family and effort by its task, from the skill's table; a gate always
   runs on the latest Opus at high effort. `lane start` refuses a start without both (a Codex lane may have them
-  from `project.toml`), and Fable for every lane, with no exception (#890). "Fable gets a hard block, remove it
-  everywhere", "never fable"
+  from `project.toml`), and Fable for every lane, with no exception (#890). A Claude lane takes `opus`,
+  `sonnet`, `haiku` or a full id of one, and nothing else. "Fable gets a hard block, remove it everywhere",
+  "never fable"
 - An inbox check is never chained with a push.
 
 **steward-lane**

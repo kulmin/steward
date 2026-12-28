@@ -366,7 +366,6 @@ def checked(
         executable = shutil.which(agent, path=environ.get("PATH"))
         if executable is None:
             raise Refused(f"{agent} is not on PATH")
-        lanemodel.check_extra(project, agent)
     # The lane's MCP servers, its role's (DESIGN §7), refused before anything is made
     servers = mcp.rendered(project, args.kind, agent)
     backend = laneaction.BACKENDS[chosen](root, environ)

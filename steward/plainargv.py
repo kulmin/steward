@@ -62,7 +62,7 @@ def launch_args(
             "",  # no user, project or local settings: a checkout's .claude/ cannot widen the lane
             *claude_flags(servers, mcp, **noask.NO_ASK_CLAUDE),
         ]
-        return [*argv, "--model", model, "--effort", effort, *config.claude_args]
+        return [*argv, "--model", model, "--effort", effort]
     writable = [":slash_tmp", ":tmpdir", config.root / "state", cache.path(config.root).parent, *writes]
     paths = [
         *((directory, "write") for directory in writable),
@@ -71,7 +71,8 @@ def launch_args(
     entries = ['":root"={"."="read"}', '":workspace_roots"={"."="write"}']
     entries += [f'{_toml(path)}="{access}"' for path, access in paths]
     argv = [executable, "exec", "--json", "--ignore-user-config", *NO_SERVERS_CODEX, *mcp, "-m", model]
-    argv += [
+    return [
+        *argv,
         "-c",
         f"model_reasoning_effort={effort}",
         "-c",
@@ -83,7 +84,6 @@ def launch_args(
         "-c",
         noask.NO_ASK_CODEX,
     ]
-    return argv + list(config.codex_args)
 
 
 def _toml(path: object) -> str:

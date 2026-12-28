@@ -139,8 +139,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         # it was sent, maybe before a start needed a model and an effort (#890)
         new = lane is None or not lanes.history(root, lane)
         if new:
-            agent, model, effort = lanemodel.chosen(project, args)  # as there, before anything is on record
-            lanemodel.check_extra(project, agent)
+            _, model, effort = lanemodel.chosen(project, args)  # as there, before anything is on record
             refs |= {"model": model, "effort": effort}
         if pr is not None:  # one sent again too: another may have taken the PR since
             lanes.untaken(root, repo.name, pr, branch, own=lane)

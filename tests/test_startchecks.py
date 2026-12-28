@@ -275,10 +275,11 @@ def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(la
     assert retired.returncode == 0, retired.stderr
     assert not Path(worktree_of(lab, main)).exists()
     toml = lab.root / "project.toml"
-    toml.write_text(toml.read_text().replace("claude_args = []", 'claude_args = ["--x\\u0000"]'))
+    text = toml.read_text()
+    toml.write_text(text.replace('author = ["Bash"', 'author = ["\\u0000", "Bash"'))
     nul = lab.start("--kind", "author")
     assert nul.returncode == 1 and "argv holds a NUL" in nul.stderr and len(nul.stderr.splitlines()) == 1
-    toml.write_text(toml.read_text().replace('claude_args = ["--x\\u0000"]', "claude_args = []"))
+    toml.write_text(text)
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
     assert lab.start("--kind", "author").returncode == 1
     for record in lanerecord.records(lab.root).values():

@@ -56,7 +56,8 @@ the default for its kind is wrong.
 
 **Model choice.** You pick the model family and the effort for every lane, by its task, and pass both as
 `--model` and `--effort`: a start without either is refused, and so is an effort Claude Code does not know.
-Name the family (`opus`, `sonnet`, `haiku`), never a version, so a lane gets the latest model of it.
+Name the family (`opus`, `sonnet`, `haiku`), never a version, so a lane gets the latest model of it. A Claude
+lane takes a family or a full id of one (`claude-opus-<version>`), and nothing else.
 
 | The task | Family | Effort |
 | --- | --- | --- |

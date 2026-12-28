@@ -129,7 +129,7 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
             return
         # Named, it is the head the new lane works on, from root's start, whatever a lane's line before it
         # says: its brief after one preamble, its kind, issue, base and effort, and the model --model names
-        redone = steward("lane", "redispatch", lane, "--head", moved, "--model", "m1", cwd=lab.root)
+        redone = steward("lane", "redispatch", lane, "--head", moved, "--model", "haiku", cwd=lab.root)
         assert redone.returncode == 0, redone.stderr
         call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
         assert git("rev-parse", "HEAD", cwd=call["cwd"]) == moved
@@ -147,14 +147,14 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
             396,
             "release",
         )
-        assert (again["model"], again["effort"]) == ("m1", "high")
+        assert (again["model"], again["effort"]) == ("haiku", "high")
         assert steward("lane", "retire", new, cwd=lab.root).returncode == 0
     finally:
         stop(lab)
 
 
 @pytest.mark.parametrize(
-    ("model", "refused"), [("claude-fable-5", "no lane ever runs on Fable"), (None, "no --model chosen")]
+    ("model", "refused"), [("claude-fable-5", "never on Fable"), (None, "no --model chosen")]
 )
 def test_a_redispatch_refuses_a_parked_lanes_fable_or_missing_model_until_another_is_named(
     lab, model, refused

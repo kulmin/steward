@@ -60,7 +60,7 @@ def launch_args(
     `steward launch` gives it."""
     worktree = worktrees_dir(project.root) / lane
     if agent == "codex":
-        return codex_args(project, worktree, servers, mcp, model, effort)
+        return codex_args(worktree, servers, mcp, model, effort)
     ready = worktree.with_name(READY.format(lane=lane))
     hook = {
         "matcher": "startup",
@@ -72,7 +72,6 @@ def launch_args(
 
 
 def codex_args(
-    project: Config,
     folder: Path,
     servers: tuple[Server, ...],
     mcp: list[str],

@@ -16,7 +16,7 @@ from faketools import ORCA_FAKES
 from helpers import CHECKOUT, start_forks
 from lanefixtures import WAIT, orca_lab, plain_lab
 from rootfixtures import initialised
-from systemfixtures import folds, set_memory, strike_as_handlers_change, write_script
+from systemfixtures import folds, set_memory, write_script
 
 from steward import process
 from steward.orcacoordinator import MULTIPLEXERS
@@ -114,17 +114,6 @@ def isolated_env(tmp_path, monkeypatch):
     # Only now that nothing of the test runs: tmux falls back to the owner's server once TMUX_TMPDIR is gone.
     shutil.rmtree(tmux_tmpdir)
     assert not leaked, f"the test left processes running: {leaked}"
-
-
-@pytest.fixture
-def struck_at_changes(monkeypatch):
-    """`strike_as_handlers_change` for the test's own process, and what Python says of a signal it noted for
-    a handler no longer there."""
-    said = []
-    with monkeypatch.context() as patch:  # undone before `isolated_env` sets the handlers back
-        patch.setattr(sys, "unraisablehook", said.append)
-        strike_as_handlers_change(patch.setattr)
-        yield said
 
 
 def running_with(variable, before):

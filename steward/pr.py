@@ -21,6 +21,7 @@ from steward.expect import duration
 from steward.project import resolve, working_dir
 from steward.refusals import Marked, Refusal, Written, parts
 
+COMMITS = 10_000  # the most commits GitHub's compare API lists of a comparison, and its `total_commits` tells
 FILES = 300  # the most files GitHub's compare API lists of a comparison, with no count of the rest
 # `pr wait`'s outcomes and their exit codes, none of which another steward command exits with: 1 refuses (and
 # is the launcher's under a Python older than 3.11.5, and a traceback's), 2 is a usage error, 3 `lane ask`'s.
@@ -200,12 +201,16 @@ def ready(
     # The PR's own commits: those `head` has and its base's tip lacks, so none that merging the base brought.
     # By SHA, so no push moves them between two pages; the PR's own list stops at 250 commits.
     base_sha = _base(slug, base)
-    compared = github.pages(
-        github.gh("api", "--paginate", f"repos/{slug}/compare/{base_sha}...{head}?per_page=100")
-    )
+    try:
+        read = github.gh("api", "--paginate", f"repos/{slug}/compare/{base_sha}...{head}?per_page=100")
+    except github.Unanswered as error:
+        step = ": run it again, or split the PR if it has thousands of commits"
+        raise github.Unanswered(*error.args, step) from None
+    compared = github.pages(read)
     commits = {commit["sha"]: commit["commit"] for page in compared for commit in page["commits"]}
-    if len(commits) != (total := compared[0]["total_commits"]):
-        blockers.append((f"GitHub lists {len(commits)} of the PR's {total} commits: the rest go unchecked",))
+    if len(commits) != (total := compared[0]["ahead_by"]):
+        listed = f"GitHub lists {len(commits)} of the PR's {total} commits, so the rest go unchecked"
+        blockers.append((f"{listed}: split a PR of more than {COMMITS}, the most it lists",))
     if unverified := [sha for sha, commit in commits.items() if not _verified(commit)]:
         blockers.append(
             Marked(("a commit is not verified",)).marked("The commits", Written(", ".join(unverified)))

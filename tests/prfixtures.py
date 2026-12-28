@@ -28,7 +28,7 @@ from steward import cache, ci, githubwatch, locks, safefiles
 # it. The base's ref and each comparison are answered from the lab's origin repository, $FAKE_ORIGIN, as
 # GitHub answers them: the three-dot diff, renames detected, at most 300 files, on the first page, and on each
 # page its share of the commits only the tip has, verified unless `verification` holds another answer for the
-# SHA, beside their number, or `total` when it is set; a read of the base's ref after
+# SHA, beside their number, or `ahead` when it is set; a read of the base's ref after
 # the first is served `moved` instead, when it is set, as a base that moved meanwhile; a `pr view` after the
 # first serves the fields of `later` instead, when it is set, as a PR edited meanwhile. A repo's name is
 # answered from `renamed`, the current names by former name, in lower case otherwise, as GitHub names it, case
@@ -180,7 +180,7 @@ elif args[0] == "api" and "/compare/" in args[-1]:
         {"sha": sha, "commit": {"verification": served.get("verification", {}).get(sha, {"verified": True})}}
         for sha in origin("rev-list", "--reverse", f"{since}..{tip}").split()
     ]
-    answer = {"merge_base_commit": {"sha": merge_base}, "total_commits": served.get("total", len(commits))}
+    answer = {"merge_base_commit": {"sha": merge_base}, "ahead_by": served.get("ahead", len(commits))}
     for at in range(0, max(len(commits), 1) if "--paginate" in args else 1, int(size)):
         page = {"commits": commits[at : at + int(size)], "files": [] if at else files[:300]}
         print(json.dumps(answer | page))

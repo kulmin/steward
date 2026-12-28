@@ -48,8 +48,9 @@ head GitHub names now:
    textual merge proves nothing about the combined behaviour; so does a side that lists 300 files, the most
    GitHub lists.
 4. **0 unresolved review threads,** counted over every page.
-5. **Signed:** every commit the PR's head has and its base lacks is verified, however many there are, and
-   GitHub's compare API lists as many as it counts.
+5. **Signed:** every commit the PR's head has and its base lacks is verified, up to 10,000, the most
+   GitHub's compare API lists: a PR past that is BLOCKED and must be split, as the rest go unchecked. When
+   GitHub does not list them all within 60 s, the check refuses: run it again, or split the PR.
 6. **Open, not a draft,** and the body links its issue (`Closes #N` or `Refs #N`).
 7. **The body states the net lines added and removed:** a line with the word net and a signed count, or
    with a count added and one removed and the word lines. This check is a heuristic aid, because you read

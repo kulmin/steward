@@ -762,10 +762,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the agent starts there. Steward runs no `setup`: the preamble tells the lane to run the repo's `setup`
   first, in its own session, with its own environment and under its own sandbox, so a build file a lane wrote
   (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). The
-  preamble quotes it exactly, between fences longer than any run of backticks it holds. A Claude lane runs
-  it as the owner's user, as any of its commands. A plain backend's Codex lane runs it in Codex's sandbox,
-  which writes the worktree and, of the repo's git directory, only what `git_dirs` names (its objects,
-  refs, reflogs and LFS store, so `git lfs pull` works, and the lane's own git directory), and which the
+  start writes it to `setup.sh` in the lane's scratch folder, and the preamble gives every lane the finished
+  command, `sh -c "$(cat <path>)"`, its path quoted by `shlex.quote`, to run from the worktree, and quotes the
+  setup exactly, between fences longer than any run of backticks it holds: Codex refuses a forced `rm` it reads
+  in a command (below), but not one in a file, and the script finds its own folder as under `steward resume`,
+  which runs it by `sh -c` too. A Claude lane runs it as the owner's user, as any of its commands. A plain
+  backend's Codex lane runs it in Codex's sandbox, which writes the worktree and, of the repo's git directory,
+  only what `git_dirs` names (its objects, refs, reflogs and LFS store, so `git lfs pull` works, and the
+  lane's own git directory), and which the
   preamble names to that lane: there a setup that writes the repo's shared `config` (`git submodule update
   --init`; a setup checks out the submodules it needs without it, below) or under HOME (a package manager's
   store or cache, as pnpm's or npm's) fails, so such a repo points its store at a path in the worktree that it
@@ -1383,8 +1387,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   The profile is TOML, which names only UTF-8 paths, and Codex reads `*`, `?`, `[`
   and `]` in a profile's path as a glob, with no escape (a write grant on one refuses Codex's start, and a
   deny on one misses the path itself), so a Codex lane's start whose root or git directory holds either is
-  refused, naming the path. Its environment holds no `TMUX` or `TMUX_PANE`
-  either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the network grant still
+  refused, naming the path. Its approval policy is `never`, at its launch and each relaunch, so Codex refuses a
+  command its model asks to run outside the sandbox. Unset, Codex's default decides: codex-cli 0.177.4 refused,
+  but since 0.180.0 a reviewer model may allow it, and it runs outside (#896). `never` also refuses what Codex
+  would ask about inside the sandbox: a forced `rm` (`rm -f`, `rm -rf`) in a command, wherever it points, so
+  the lane contract names `rm -r`; a question an MCP server asks back (read in the source of both versions); and an
+  MCP tool, unless its server marks it read-only, or both not destructive and not open-world, so a plain lane's
+  launch allows the tools of its role's servers, and of no other, with
+  `mcp_servers.<name>.default_tools_approval_mode="approve"`, as a Claude lane has them (below; tried on both,
+  2026-12-28, with a stand-in model; `codex sandbox` skips these checks). A Codex Orca lane and a Codex root,
+  which are refused a forced `rm` too, have no sandbox to leave: `--dangerously-bypass-approvals-and-sandbox` is full access with the policy
+  `never`, over any config file (read in 0.180.0's source), and a plain `codex` at the root gets both from the
+  root's file, where a value the owner set stays (`noask.CODEX_ROOT`, below). A plain lane's environment holds
+  no `TMUX` or `TMUX_PANE` either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the
+  network grant still
   reaches is a known limit (below). Neither inherits the user-global MCP servers: Claude launches with
   a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
   the worktree, never in it, so it cannot change a tracked file or be committed), each of the role's servers
@@ -1404,7 +1420,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `<project>/state`, `<project>/local/cache` (its heavy runs' tickets too, §2), the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
   the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
-  so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
+  so a commit fails (codex-cli 0.162.1, 2026-10-16). At the top of the worktree Codex also keeps `.agents`,
+  `.codex` and `.aws` read-only, so a lane could neither edit the repo's own skills nor merge a base that
+  changed them: `.agents` is granted where the checkout holds it as a folder, never as a link, as Codex would
+  grant what the link leads to; the other two stay read-only. The repo's `config` and `hooks` stay read-only, so a
   Codex lane cannot plant an fsmonitor, a filter or a hook that later runs as the owner in the owner's
   checkout or another lane. The owner's git in a lane's tree (`lane retire`'s checks, after the lane stopped,
   and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names, never the one
@@ -1516,7 +1535,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   2026-11-08); headless `claude -p` offers no AskUserQuestion at all, and gets the deny all the same. That
   interactive Codex, as an Orca lane runs it, offers neither tool under the `-c` was not probed: it takes the
   `-c` that `steward root --agent codex` passes too. Approval prompts are no question to the owner here:
-  `codex exec` never asks, and an Orca lane and a Codex root run in the bypass mode Orca gives its agents.
+  a plain Codex lane's approval policy is `never`, and an Orca lane and a Codex root run in the bypass mode
+  Orca gives its agents.
 - **The agent is chosen, never guessed.** `--agent claude|codex` defaults to `dispatch.agent` in
   `project.toml` (default `claude`), never to the agent the coordinator happens to run in, so a lane started
   from a plain shell is deterministic.
@@ -1979,15 +1999,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     lane would stay unsandboxed anyway. A Codex lane can create and update refs but cannot delete one in a
     files-format repo (#165): a ref deletion takes `packed-refs.lock` in the git directory's root, which is not
     granted, because granting it would also grant `config` and `hooks`, which stay read-only. So any git
-    operation that has to delete a ref fails or leaves it behind: a rebase, cherry-pick or revert, with or
-    without conflicts, leaves `CHERRY_PICK_HEAD` (a rebase also `REBASE_HEAD`, a revert `REVERT_HEAD`), and
-    `git status` reports it still in progress and the next commit can take the picked commit's author; a
-    merge leaves `AUTO_MERGE`; and `branch -D`, `branch -m`, `fetch --prune` and the last `stash pop` or
-    `stash drop` fail or leave their ref. These pseudo-refs lie in the lane's own git directory, which it
-    writes, so a Codex lane's preamble tells it to remove them after each such operation and to avoid the
-    rest (#167). Codex's macOS sandbox (Seatbelt) grants the same writable roots as its Linux one, so the
-    limit and the remedy are the same there. A reftable-format repo has no such limit, because every ref
-    write stays under `reftable`.
+    operation that has to delete a ref fails or leaves it behind: `branch -D`, `branch -m`, `fetch --prune` and
+    the last `stash pop` or `stash drop` fail or leave their ref. Git 2.98.0 deletes a pseudo-ref without that
+    lock (#895), but with an older git a rebase, cherry-pick or revert, with or without conflicts, leaves
+    `CHERRY_PICK_HEAD` (a rebase also `REBASE_HEAD`, a revert `REVERT_HEAD`), and `git status` reports it still
+    in progress and the next commit can take the picked commit's author; a merge leaves `AUTO_MERGE`. These
+    pseudo-refs lie in the lane's own git directory, which it writes, so a Codex lane's preamble tells it to
+    remove them after each such operation, harmless where git already did, with a `find … -delete`, as Codex
+    refuses `rm -f`, and to avoid the rest (#167). Codex's macOS sandbox (Seatbelt) grants the same writable roots
+    as its Linux one, so the limit and the remedy are the same there. A reftable-format repo has no such limit,
+    because every ref write stays under `reftable`.
   - A repository that borrows objects from another (`objects/info/alternates`, as `clone --reference` or
     `--shared` writes it) starts no lane: a lane may write that file, so steward cannot tell the owner's
     from one a lane planted (#216), until a person copies the borrowed objects in and deletes the file, as
@@ -4672,10 +4693,10 @@ gate lane can reach production, and nothing records which lane had what.
      `--no-chrome`, which wins over both.
    - **Codex**: it launches with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
      and with it every `[mcp_servers.*]` table and every plugin that config enables, and passes the role's
-     servers as `-c mcp_servers.<name>.<key>=…` overrides, plus the model and reasoning effort the skipped
-     config would have set. That flag alone does not keep other servers out: Codex 0.167.2 turns on features
-     by default that bring in servers of their own. Under a ChatGPT login, `apps` opens the ChatGPT apps
-     server (`/backend-api/ps/mcp`) and offers its resource tools, and `plugins` fetches the account's
+     servers as `-c mcp_servers.<name>.<key>=…` overrides, their tools allowed (§2), plus the model and reasoning
+     effort the skipped config would have set. That flag alone does not keep other servers out: Codex 0.167.2 turns
+     on features by default that bring in servers of their own. Under a ChatGPT login, `apps` opens the ChatGPT
+     apps server (`/backend-api/ps/mcp`) and offers its resource tools, and `plugins` fetches the account's
      installed plugins, whose servers come with them; `skill_mcp_dependency_install` offers to install the
      servers a skill names as dependencies into the user config. Each launch and relaunch passes
      `-c features.apps=false`, `-c features.plugins=false` and `-c features.skill_mcp_dependency_install=false`

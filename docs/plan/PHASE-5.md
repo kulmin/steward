@@ -211,8 +211,8 @@ slice out (above).
 `auth.json` links the owner's and which a retire deletes with the tree (on the record as the agent's own
 directory, `tmp`), with `NO_SERVERS_CODEX`, the role's `-c mcp_servers`, the question tools off by `-c`, the
 worktree trusted by `-c projects`, the model and effort (`plain.codex_model` and `plain.codex_effort` unless
-given) and `--dangerously-bypass-approvals-and-sandbox`. Steward waits for Orca to name the terminal's agent
-`codex`, then dispatches with `--terminal`. It clears no `ORCA_*` (C1: the terminal's own alone). A tracked
+given; since #900 the start's alone) and `--dangerously-bypass-approvals-and-sandbox`. Steward waits for Orca
+to name the terminal's agent `codex`, then dispatches with `--terminal`. It clears no `ORCA_*` (C1: the terminal's own alone). A tracked
 `.codex/config.toml`'s servers are disabled by name, and a file steward cannot read as TOML, reads only through
 a link, or that names a server no `-c` reaches or one of the role's set refuses the start. `lane.started` names the set and
 `agent_mcp: ["codex_tui"]`. With every Orca lane launched by steward, no lane's tree gets a guard file, and

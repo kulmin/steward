@@ -54,10 +54,17 @@ start before anything is dispatched, so you never check a brief for them by hand
 Every start records a default expectation that the lane reports done by its due time; pass `--due` when
 the default for its kind is wrong.
 
-**Model choice.** You pick the model family and the effort for every lane, by its task, and pass both as
-`--model` and `--effort`: a start without either is refused, and so is an effort Claude Code does not know.
-Name the family (`opus`, `sonnet`, `haiku`), never a version, so a lane gets the latest model of it. A Claude
-lane takes a family or a full id of one (`claude-opus-<version>`), and nothing else.
+**Model choice, for every provider.** Before you choose, look up the provider's own current guidance on its
+models and on effort, and take the family and the effort it recommends for a task like this one. Go by family,
+never by a fixed version: a lane gets the newest model of that family. Where the provider has no name for "the
+newest of a family", take the newest one its guidance lists.
+
+Pass both as `--model` and `--effort`: a start without either is refused for every provider, and nothing in
+`project.toml` stands in for them.
+
+Claude: name the family (`opus`, `sonnet`, `haiku`), so a lane gets the latest model of it. A Claude lane takes
+a family or a full id of one (`claude-opus-<version>`), and nothing else; an effort Claude Code does not know
+is refused. The table is that guidance as it read for Claude:
 
 | The task | Family | Effort |
 | --- | --- | --- |
@@ -82,8 +89,8 @@ lane takes a family or a full id of one (`claude-opus-<version>`), and nothing e
   [Effort](https://platform.claude.com/docs/en/build-with-claude/effort). Read both again when a family gets a
   new model, and file an issue where the table differs.
 
-Codex: choose the model through the `openai-docs` skill, and pass it with `--agent codex --model <model>
---effort <effort>`. Either left out is project.toml's `plain.codex_model` or `plain.codex_effort`.
+Codex: the same rule. OpenAI's current guidance is found through the `openai-docs` skill; pass what it
+recommends for the task with `--agent codex --model <model> --effort <effort>`.
 
 **Production elevation.** A lane gets no production access by default. During an incident, root may grant
 read-only production access for at most one hour, says so and why in the brief, and records it with

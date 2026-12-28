@@ -14,6 +14,10 @@ from steward.refusals import Marked, Refusal, Written
 GH_WAIT = 60  # seconds a gh read may take
 
 
+class Unanswered(Refusal):
+    """gh gave no answer in the seconds it may take."""
+
+
 def gh(*args: str, partial: bool = False, wait: int | None = None) -> str:
     """What `gh <args>` printed, a read or `pr merge`'s one write. It runs in a process group of its own,
     which never outlives the call, and refuses once `wait` seconds pass (`GH_WAIT`) or when gh fails, quoting
@@ -27,7 +31,7 @@ def gh(*args: str, partial: bool = False, wait: int | None = None) -> str:
             try:
                 out, err = child.communicate(timeout=wait)
             except subprocess.TimeoutExpired:
-                raise Refusal(f"gh {named} gave no answer in {wait} s") from None
+                raise Unanswered(f"gh {named} gave no answer in {wait} s") from None
     except OSError as error:
         raise Refusal(f"gh {named} could not run: {error.strerror}") from None
     answered = False

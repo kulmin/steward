@@ -26,7 +26,9 @@ from steward import cache, ci, githubwatch, locks, safefiles
 # read, and a cursor of another form, or a string for the issues, is an error in their place. The checks on a
 # head and the reviews of a PR are paged too, and a check or a review that is a string fails that read with
 # it. The base's ref and each comparison are answered from the lab's origin repository, $FAKE_ORIGIN, as
-# GitHub answers them: the three-dot diff, renames detected, at most 300 files; a read of the base's ref after
+# GitHub answers them: the three-dot diff, renames detected, at most 300 files, on the first page, and on each
+# page its share of the commits only the tip has, verified unless `verification` holds another answer for the
+# SHA, beside their number, or `ahead` when it is set; a read of the base's ref after
 # the first is served `moved` instead, when it is set, as a base that moved meanwhile; a `pr view` after the
 # first serves the fields of `later` instead, when it is set, as a PR edited meanwhile. A repo's name is
 # answered from `renamed`, the current names by former name, in lower case otherwise, as GitHub names it, case
@@ -164,8 +166,8 @@ elif args[0] == "api" and "/git/ref/heads/" in args[1]:
     if served.get("moved") and open(os.environ["FAKE_GH"] + ".calls").read().count("/git/ref/heads/") > 1:
         sha = served["moved"]
     print(json.dumps({"ref": name, "object": {"sha": sha}}))
-elif args[0] == "api" and "/compare/" in args[1]:
-    since, tip = args[1].split("/compare/", 1)[1].split("?")[0].split("...")
+elif args[0] == "api" and "/compare/" in args[-1]:
+    since, tip, size = re.search(r"/compare/(\\w+)\\.\\.\\.(\\w+)\\?per_page=(\\d+)$", args[-1]).groups()
     merge_base = origin("merge-base", since, tip).strip()
     listed = origin("diff", "-z", "--name-status", "-M", merge_base, tip).split("\\0")[:-1]
     files = []
@@ -174,7 +176,14 @@ elif args[0] == "api" and "/compare/" in args[1]:
         names = [listed.pop(0) for _ in range(2 if status[0] in "RC" else 1)]
         renamed = {"previous_filename": names[0]} if len(names) == 2 else {}
         files.append({"filename": names[-1], "status": status, **renamed})
-    print(json.dumps({"merge_base_commit": {"sha": merge_base}, "files": files[:300]}))
+    commits = [
+        {"sha": sha, "commit": {"verification": served.get("verification", {}).get(sha, {"verified": True})}}
+        for sha in origin("rev-list", "--reverse", f"{since}..{tip}").split()
+    ]
+    answer = {"merge_base_commit": {"sha": merge_base}, "ahead_by": served.get("ahead", len(commits))}
+    for at in range(0, max(len(commits), 1) if "--paginate" in args else 1, int(size)):
+        page = {"commits": commits[at : at + int(size)], "files": [] if at else files[:300]}
+        print(json.dumps(answer | page))
 elif args[0] == "api" and args[2:] == ["--jq", ".full_name"]:
     name = args[1].removeprefix("repos/").lower()
     print(served.get("renamed", {}).get(name, name))
@@ -210,10 +219,9 @@ def review(verdict, head, login=LOGIN):
     }
 
 
-def threads(*resolved, commits=1):
+def threads(*resolved):
     connection = {"nodes": [{"isResolved": each} for each in resolved], "pageInfo": {}}
-    pull = {"commits": {"totalCount": commits}, "reviewThreads": connection}
-    return {"data": {"repository": {"pullRequest": pull}}}
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": connection}}}}
 
 
 def served(head):
@@ -236,7 +244,6 @@ def served(head):
         "login": LOGIN,
         "reviews": [[review("CHANGES REQUESTED", head)], [review("CLEAN", head), reply]],
         "pulls": [pull(head, *PASSED)],
-        "commits": [[{"sha": head, "commit": {"verification": {"verified": True}}}]],
         "graphql": [threads(True), threads(True)],
     }
 

@@ -2684,7 +2684,11 @@ and never repeats an unchanged state:
   `pr wait` waits for a fresh snapshot. `pr ready` reads CI from GitHub alone, never the mirror, which is
   in the cache a lane may write, so a forged row could turn a red head READY (#450). Its conflict check, too,
   takes the base's tip, the merge base and the paths each side changed from GitHub (the compare API), never
-  the checkout's refs or objects, where a lane may forge a commit's parents or a commit-graph.
+  the checkout's refs or objects, where a lane may forge a commit's parents or a commit-graph. The same
+  comparison, by SHA and page by page, lists the commits whose signatures it checks, all the head has and the
+  base's tip lacks: a PR's own list stops at 250 (#908). GitHub lists at most 10,000 commits of a comparison,
+  and caps its `total_commits` there too, so the check counts by `ahead_by`, which it does not cap: a PR past
+  10,000 commits is BLOCKED, to be split, and one whose commits GitHub does not list within 60 s is refused.
 - `steward pr wait <N> --head <sha> [--timeout <d>]` (30m by default; `<sha>` all 40 hex digits, else a
   usage error) never calls GitHub: it reads the
   watcher's events and the mirror about once a second, and ends with one line and its own exit code: `0`

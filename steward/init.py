@@ -222,6 +222,7 @@ backend = "{config.DEFAULT_BACKEND}"  # auto (orca in an Orca terminal, else pla
 agent = "{config.DEFAULT_AGENT}"  # claude or codex, for lanes started without --agent
 
 # The plain backend's agents. The *_args are appended to steward's own arguments for every lane.
+# They set no model or effort: each lane's start does.
 [plain]
 claude_args = []
 codex_args = []

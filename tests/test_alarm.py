@@ -34,7 +34,7 @@ def test_linux_places_tests_and_removes_the_systemd_timer_over_one_install_place
     assert host.alarm("status") == (0, f"on: {service}, {timer}\n")
     host.calls()
     assert host.alarm("on") == (0, f"on: {service}, {timer}; it sent a test notification\n")
-    ran = f"/usr/bin/env {sys.executable} {LAUNCHER} alarm test"
+    ran = f'/bin/sh -c exec "$$0" "$$@" {sys.executable} {LAUNCHER} alarm test'
     assert host.calls()[1:4] == [
         "systemctl --user daemon-reload",
         "systemctl --user enable --now steward-alarm.timer",
@@ -42,7 +42,8 @@ def test_linux_places_tests_and_removes_the_systemd_timer_over_one_install_place
     ]
     assert len(host.shown()) == 1
     about = "[Unit]\nDescription=steward alarm: notify when a project's coordinator looks down\n\n"
-    argv = f'"/usr/bin/env" "{sys.executable}" "{LAUNCHER}" "alarm"'
+    shell = r'"/bin/sh" "-c" "exec \x22$$0\x22 \x22$$@\x22"'  # a program whose path holds a `=` runs too
+    argv = f'{shell} "{sys.executable}" "{LAUNCHER}" "alarm"'
     assert service.read_text() == f"{about}[Service]\nType=oneshot\nExecStart={argv}\n"
     assert timer.read_text() == (
         f"{about}[Timer]\nOnStartupSec=300\nOnUnitActiveSec=300\n\n[Install]\nWantedBy=timers.target\n"
@@ -108,7 +109,7 @@ def test_macos_places_tests_and_removes_the_launchd_agent(host, monkeypatch, exi
     code, said = host.alarm("on")
     assert code == exit_code and "Script Editor in System Settings > Notifications" in said
     assert ("its test notification failed" in said) == bool(exit_code)
-    argv = ["/usr/bin/env", sys.executable, str(LAUNCHER), "alarm"]
+    argv = ["/bin/sh", "-c", 'exec "$0" "$@"', sys.executable, str(LAUNCHER), "alarm"]
     agent = {"Label": "steward-alarm", "ProgramArguments": argv, "StartInterval": 300}
     test = {"Label": "steward-alarm-test", "ProgramArguments": [*argv, "test"], "RunAtLoad": True}
     # A kill during the test leaves the timer's own agent whole, and the test's, which never runs again

@@ -18,6 +18,9 @@ from steward import environment
 from steward.project import working_dir
 from steward.refusals import Refusal, Refused
 
+# Runs the words after it, whatever their paths hold, which neither a unit's first word can (systemd refuses a
+# program whose path has a `$` or a quote) nor `env`'s (it takes one with a `=` for a variable)
+RUN = ("/bin/sh", "-c", 'exec "$0" "$@"')
 DOMAIN = f"gui/{os.getuid()}"  # where launchd holds this user's agents
 EVERY = 5 * 60  # seconds between a timer's runs
 ANSWER = 30  # seconds at most for a command
@@ -26,9 +29,7 @@ ANSWER = 30  # seconds at most for a command
 class Timer(NamedTuple):
     name: str  # the systemd units' name, the launchd agent's label
     about: str  # what systemd shows of it
-    argv: tuple[
-        str, ...
-    ]  # `/usr/bin/env` first, as systemd runs no program whose path holds a `$` or a quote
+    argv: tuple[str, ...]  # `RUN` before a program not of the system's
     command: str  # of steward's, whose `on` places it and whose `off` removes it
 
     def placed(self) -> list[Path]:
@@ -37,6 +38,10 @@ class Timer(NamedTuple):
         units = f"{self.name}.service", f"{self.name}.timer"
         held = self.files() if sys.platform == "darwin" else show("FragmentPath", *units).splitlines()
         return [Path(path) for path in held if os.path.exists(path)]
+
+    def left(self) -> bool:
+        """Whether anything of it is here: a file, or a timer that runs with none."""
+        return bool(self.placed()) or self.loaded()
 
     def programs(self, files: list[Path]) -> list[str]:
         """The absolute paths among the arguments of what the timer `placed` found runs; Refused, with the
@@ -50,7 +55,7 @@ class Timer(NamedTuple):
                 argv = plistlib.loads(held)["ProgramArguments"]
             else:
                 line = os.fsdecode(held).partition("\nExecStart=")[2].partition("\n")[0]
-                argv = [word.replace("%%", "%").replace("$$", "$") for word in shlex.split(line)]
+                argv = [_unquoted(word) for word in shlex.split(line)]
         except (OSError, ValueError, LookupError, ExpatError) as error:
             raise Refused(f"what its timer runs cannot be read ({error}): {again}") from error
         programs = [word for word in argv if word.startswith("/")]
@@ -108,7 +113,7 @@ class Timer(NamedTuple):
         folder of the user's own that the user manager says it reads."""
         if sys.platform == "darwin":
             agent = {"Label": self.name, "ProgramArguments": [*self.argv], "StartInterval": EVERY}
-            return {Path.home() / "Library" / "LaunchAgents" / f"{self.name}.plist": plistlib.dumps(agent)}
+            return {Path.home() / "Library" / "LaunchAgents" / f"{self.name}.plist": plist(agent)}
         said = show(
             "UnitPath"
         ).strip()  # its first path is beside that folder, in quotes where it has a space
@@ -149,6 +154,18 @@ def show(name: str, *units: str) -> str:
     return _ask("systemctl", "--user", "show", f"--property={name}", "--value", *units)
 
 
+def plist(agent: dict) -> bytes:
+    """The file launchd reads `agent` from: binary, as an XML one holds no control character."""
+    return plistlib.dumps(agent, fmt=plistlib.FMT_BINARY)
+
+
+def passes(name: str) -> str:
+    """The command by which this shell gives its variable `name` to the timers' runs, until the next login."""
+    if sys.platform == "darwin":
+        return f'launchctl setenv {name} "${name}"'
+    return f"systemctl --user import-environment {name}"
+
+
 def load(path: Path, agent: bytes) -> None:
     """Have launchd hold `agent`, written at `path`, whose stem is its label, in place of the one it holds."""
     unload(path)
@@ -179,9 +196,16 @@ def call(*argv: str, environ: dict[str, str] | None = None, wait: int = ANSWER) 
 
 
 def _quoted(word: str) -> str:
-    """`word` as one argument of a systemd unit's ExecStart, which reads `%` specifiers and `$` variables."""
-    escaped = word.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
-    return f'"{escaped}"'
+    """`word` as one argument of a systemd unit's ExecStart, which reads `%` specifiers, `$` variables and C's
+    escapes, by which a control character, a line break too, stays on the line."""
+    escaped = re.sub(r'[\\"\x00-\x1f\x7f]', lambda found: f"\\x{ord(found[0]):02x}", word)
+    return f'"{escaped.replace("%", "%%").replace("$", "$$")}"'
+
+
+def _unquoted(word: str) -> str:
+    """`_quoted`'s word again, as `shlex` split it."""
+    plain = word.replace("%%", "%").replace("$$", "$")
+    return re.sub(r"\\x([0-9a-f]{2})", lambda found: chr(int(found[1], 16)), plain)
 
 
 def _ask(*argv: str) -> str:

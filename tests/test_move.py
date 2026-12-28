@@ -180,19 +180,23 @@ def test_init_where_the_old_and_new_paths_share_claudes_key_renames_nothing_and_
     assert doctorsetup.moved(config.load(root), {**os.environ, **NO_ORCA}, False)[0][0] == "OK"
 
 
-def test_a_move_that_never_came_is_none_and_init_there_only_resumes_syncthing(tmp_path, shared):
+def test_a_move_that_never_came_is_none_and_init_there_resumes_syncthing_and_forgets_it(tmp_path, shared):
     # `handoff --here`, then no `mv`: the record names the root itself, so nothing moved; init resumes what
-    # the handoff paused, and leaves the root's registration and its own git directories alone.
+    # the handoff paused, and leaves the root's registration and its own git directories alone. The record
+    # goes, also where a folder stays paused, or no update of steward would run here again (#902).
     root = tmp_path / "project"
     assert steward("init", str(root)).returncode == 0
     (root / "local" / move.MOVED).write_text(str(root))
-    (root / "local" / move.PAUSED).write_text("projects")
+    (root / "local" / move.PAUSED).write_text("projects\nkept")
     shared.folders[0]["paused"] = True
+    shared.folders.append({"id": "kept", "path": str(tmp_path), "type": "sendreceive", "paused": True})
+    assert move.under_way(root)
     done = steward("init", str(root))
     assert done.returncode == 0, done.stderr
+    assert "abandoned: the move" in done.stdout and not move.under_way(root)
     assert "unregistered" not in done.stdout and registered(os.environ) == [root]
     assert "resumed: Syncthing folders projects" in done.stdout
-    assert shared.folders[0]["paused"] is False and not (root / "local" / move.PAUSED).exists()
+    assert shared.folders[0]["paused"] is False and move.paused(root) == ["kept"]
 
 
 def test_init_keeps_a_folder_paused_that_would_send_what_the_block_excludes(isolated_env, shared):

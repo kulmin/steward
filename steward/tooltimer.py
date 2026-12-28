@@ -9,7 +9,17 @@ import os
 import sys
 from pathlib import Path
 
-from steward import dispatch, handoffchecks, log, safefiles, syncplan, syncrules, toolupdate, usertimer
+from steward import (
+    dispatch,
+    gitfetch,
+    handoffchecks,
+    log,
+    safefiles,
+    syncplan,
+    syncrules,
+    toolupdate,
+    usertimer,
+)
 from steward.refusals import Refused, Written, parts
 
 OFF = "update-off"  # in the `local/` of the checkout's project: `steward update off` holds until `on`
@@ -17,7 +27,7 @@ OFF = "update-off"  # in the `local/` of the checkout's project: `steward update
 # `install` and git find what they found then, as a service manager's own may hold only a Python too old for
 # steward; and where that process finds the registry, Claude's and Syncthing's folders, which `install` uses
 CARRIED = ("PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR")
-STAYS_OFF = "ok: `steward update off` turned the timer off; `steward update on` turns it on"
+STAYS_OFF = "ok: placed no timer, as `steward update off` turned it off; `steward update on` turns it on"
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -45,39 +55,34 @@ def run(args: argparse.Namespace) -> int:
 def timer() -> usertimer.Timer:
     environ = {"PATH": os.defpath} | os.environ
     carried = (f"{name}={environ[name]}" for name in CARRIED if environ.get(name))
-    argv = ("/usr/bin/env", *carried, _launcher(), "update")
+    argv = ("/usr/bin/env", *carried, *usertimer.RUN, _launcher(), "update")
     return usertimer.Timer(
         "steward-update", "steward update: follow its branch on origin", argv, "steward update"
     )
 
 
 def arm() -> str:
-    """`install`'s line, once it placed the timer, unless the user turned it off, or one runs this checkout's
-    steward already: so the `install` of an update the timer itself runs never places it anew, which on macOS
-    would end that run half way."""
+    """`install`'s line, once it placed the timer, unless the user turned it off (then none stays, another
+    checkout's neither), or one runs this checkout's steward already: so the `install` of an update the timer
+    itself runs never places it anew, which on macOS would end that run half way."""
     try:
         usertimer.refuse_lane()
-        if _is_off():
+        said = STAYS_OFF if _is_off() else _kept()
+        if _is_off():  # asked again, as an `off` may have come since
+            disarm()
             return STAYS_OFF
-        with contextlib.suppress(Refused):
-            if _ours():
-                return "ok: a timer keeps steward up to date"
-        placed = _placed()
-        if _is_off():  # since the look above
-            timer().remove()
-            return STAYS_OFF
-        return placed
+        return said
     except (OSError, Refused) as error:
         said = log.recordable("note: no timer keeps steward up to date here: ", *parts(error))
         return log.inert(said)
 
 
 def disarm() -> None:
-    """`install`'s, from a checkout no update moves: another checkout's timer goes, as the `install` of each
-    of its updates would link `steward` to that one again."""
+    """`install`'s, from a checkout no timer moves: another checkout's goes, as the `install` of each of its
+    updates would link `steward` to that one again."""
     with contextlib.suppress(OSError, Refused):
         usertimer.refuse_lane()
-        if timer().placed():
+        if timer().left():
             timer().remove()
 
 
@@ -85,16 +90,25 @@ def followed() -> tuple[str, ...]:
     """Doctor's `tool` line: whether this checkout follows its branch without a coordinator, by its timer and
     how that timer's last run ended."""
     try:
-        handoffchecks.tool_checkout()
+        _, slug = handoffchecks.tool_checkout()
         if _is_off():
+            with contextlib.suppress(Refused):  # where no service manager answers, nothing is known of one
+                if timer().left():
+                    said = "a timer is still here, though `steward update off` turned it off: run that again"
+                    return "WARN", said
             return "OK", f"no timer updates {dispatch.CHECKOUT}, by choice: `steward update on` turns it on"
         if not _ours():
             raise Refused("no timer updates it: run `steward update on`")
         if timer().failed():
+            agent = (  # steward's own repository needs no key
+                "; where only this shell's ssh agent holds the key of origin, run "
+                f"`{usertimer.passes('SSH_AUTH_SOCK')}` after each login, or give origin an HTTPS URL"
+            )
             raise Refused(
                 "its last update failed: run `steward update`, which says why; where that succeeds, `steward "
                 "update on` has the timer find its programs and folders as this shell does, and a proxy that "
                 "only this shell names goes into git's own setting, `git config --global http.proxy <URL>`"
+                f"{agent if slug != gitfetch.STEWARD else ''}"
             )
     except log.ERRORS as error:
         return "WARN", f"{dispatch.CHECKOUT} may stay at an old version: ", *parts(error)
@@ -130,6 +144,13 @@ def _on() -> str:
     handoffchecks.tool_checkout()  # refuses, with the layout, where no update moves the checkout
     if mark := _mark():
         mark.unlink(missing_ok=True)
+    return _placed()
+
+
+def _kept() -> str:
+    with contextlib.suppress(Refused):  # one that is there and does not run is placed anew
+        if _ours():
+            return "ok: a timer keeps steward up to date"
     return _placed()
 
 

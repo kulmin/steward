@@ -99,11 +99,11 @@ def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     tool, slug = handoffchecks.tool_checkout()
     started = owngit.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
     with alone(home := tool.parent.parent):
-        # Its `install` runs init, which at the old path would resume the sync before the root moves
-        if move.paused(home) and move.moved_from(home) is None:
+        # Its `install` runs init, which at the old path would abandon the move and resume the sync
+        if move.under_way(home):
             raise Refused(
-                f"{home} is handed off to move and holds Syncthing paused, so steward is not updated: "
-                "move it, then run `steward init` at its new path, or run that here to abandon the move"
+                f"{home} is handed off to move, so steward is not updated: move it, then run `steward init` "
+                "at its new path, or run that here to abandon the move"
             )
         branch, head = _pulled(tool, slug)
         record = (top := safefiles.local_dir(root)) / INSTALLED

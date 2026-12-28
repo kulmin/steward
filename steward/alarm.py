@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import plistlib
 import re
 import shutil
 import sys
@@ -19,7 +18,7 @@ TIMER = usertimer.Timer(
     "steward-alarm",
     "steward alarm: notify when a project's coordinator looks down",
     # This Python, as launchd's PATH finds an older one
-    ("/usr/bin/env", sys.executable, str(dispatch.CHECKOUT / "bin" / "steward"), "alarm"),
+    (*usertimer.RUN, sys.executable, str(dispatch.CHECKOUT / "bin" / "steward"), "alarm"),
     "steward alarm",
 )
 WAIT = 100  # seconds at most for the timer's test run, whose launcher may wait 60 before the notifier starts
@@ -161,7 +160,7 @@ def _try() -> None:
     spare, deadline = _spare(), time.monotonic() + WAIT
     try:
         once = {"Label": spare.stem, "ProgramArguments": argv, "RunAtLoad": True}
-        usertimer.load(spare, plistlib.dumps(once))
+        usertimer.load(spare, usertimer.plist(once))
         while time.monotonic() < deadline:
             held = usertimer.call("launchctl", "print", f"{usertimer.DOMAIN}/{spare.stem}")
             if ended := re.search(r"last exit code = (\d+)", held):

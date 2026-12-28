@@ -201,9 +201,9 @@ git clone https://github.com/kulmin/steward.git ~/Projects/kulmin/steward/src/st
    it already (§2).
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock, Orca install.
 7. Places the update's timer (below, Updating), unless one runs this checkout's steward already or `steward
-   update off` turned it off. A checkout in
-   no project root's `src/`, which no update moves, takes away another checkout's instead, as that one's next
-   `install` would link `steward` back to it.
+   update off` turned it off. From such a checkout, or one in no project root's `src/`, which no update
+   moves, it takes away another checkout's instead, as that one's next `install` would link `steward` back to
+   it.
 8. Runs `steward doctor --project <root>` on step 5's root, as a report: `install` exits non-zero only when a link
    is refused (step 1 or 2), never on doctor's verdict, which on a second machine FAILs on `lease` until
    `steward resume`, whose step 1 runs `install`, takes the lease (§6.6, #454).
@@ -222,7 +222,7 @@ whichever project's watcher, resume, hosted start or timer makes it.
   `.timer`, or the launchd agent `steward-update`, by the code that places the alarm's (`usertimer`). `install`
   places it, `steward update on` places it anew and `steward update off` removes it and leaves
   `local/update-off`, by which each later `install`, an update's too, places none until `on`; doctor then says
-  so, without a WARN. Nothing inside the root
+  so, without a WARN unless one is still there, as after an `off` the service manager refused. Nothing inside the root
   can start anything while no steward runs, and an update as steward is used would leave the skills old, which
   agents read without it. Its runs get the `PATH` it was placed with, as a service manager's own may find only
   a Python too old, and the `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `CLAUDE_CONFIG_DIR`, so its `install`
@@ -237,7 +237,8 @@ whichever project's watcher, resume, hosted start or timer makes it.
   A clone of it at a project's `src/` that no `[[repos]]` lists is followed too. A project that lists another
   repository, a fork or a private copy, has it fetched by origin's own transport, with the owner's git settings.
 - **A root about to move** (`handoff --here`) that holds the checkout gets no update until it has moved, as the
-  `install`'s init would resume the sync the handoff paused. The handoff takes the update's lock to pause it,
+  `install`'s init would abandon the move and resume the sync the handoff paused. It is about to move while
+  `local/moved-from` names the path it is at: any init there removes that record. The handoff takes the update's lock to pause it,
   so an update under way ends first.
 - **The trial.** Every command of the host runs from that checkout, so a commit is tried from a temporary copy
   before it is merged: told of no project, Orca or home, its launcher must load every module but the viewer

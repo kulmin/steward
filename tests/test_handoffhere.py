@@ -12,6 +12,8 @@ from handofffixtures import refused, unchanged
 from steward import (
     cli,
     handoff,
+    locks,
+    move,
     refusals,
 )
 from steward.move import _paused, paused, unpause
@@ -36,6 +38,22 @@ def test_a_handoff_here_pauses_each_running_folder_and_init_resumes_only_those(l
     assert unpause(lab.root, os.environ) == (["projects"], {})
     assert syncthing.folders[0]["paused"] is False and theirs["paused"] is True
     assert paused(lab.root) == []
+
+
+def test_a_handoff_here_pauses_once_no_update_of_steward_runs_and_the_next_waits(lab, syncthing, monkeypatch):
+    # An update under way would run init, which resumes the sync; the next one goes by both records, so an
+    # earlier move's never stands for this one's
+    local, pause, found = lab.root / "local", move.pause, []
+    (local / "moved-from").write_text(str(lab.tmp / "gone"))
+
+    def pausing(root, environ, *, check=False):
+        if not check:
+            found.append((locks.held(local / "tool.lock", top=local, cause=""), move.move_record(root)))
+        return pause(root, environ, check=check)
+
+    monkeypatch.setattr(move, "pause", pausing)
+    assert cli.main(["handoff", "--here"]) == 0
+    assert found == [(True, lab.root)]
 
 
 def test_a_handoff_here_refuses_before_any_change_when_it_cannot_pause_syncthing(

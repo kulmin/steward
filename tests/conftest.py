@@ -36,11 +36,13 @@ def isolated_env(tmp_path, monkeypatch):
     # No git a test runs starts a detached `git maintenance run --auto`, which writes into a .git while the
     # test may be removing it. Dropping inherited `GIT_*` below keeps any GIT_CONFIG_* from overriding this.
     # And no test reaches GitHub for steward's own repository, as the `steward watch tool` a root arms would
-    # where the suite runs in the installed checkout: it would pull that and run its install
+    # where the suite runs in the installed checkout: it would pull that and run its install. The whole URL
+    # too, which no shorter one outranks (`toolupdate.ANONYMOUS`)
     (home / ".gitconfig").write_text(
         "[maintenance]\n\tauto = false\n"
         '[url "file:///nowhere/"]\n\tinsteadOf = https://github.com/kulmin/\n'
         "\tinsteadOf = git@github.com:kulmin/steward\n"
+        "\tinsteadOf = https://github.com/kulmin/steward.git\n"
     )
     # The owner's Codex login, which every Codex steward runs links to and needs (`codexhome.link_login`)
     (home / ".codex").mkdir()
@@ -134,12 +136,15 @@ def running_with(variable, before):
 
 @pytest.fixture(autouse=True)
 def fake_bin(tmp_path, monkeypatch):
-    """Fakes first on PATH: a failing `orca-ide`, and a bare `orca` that fails any test that runs it."""
+    """Fakes first on PATH: a failing `orca-ide`, a bare `orca` that fails any test that runs it, and, as each
+    `install` places a timer, no service manager that answers (#902)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "bare-orca-calls"
     write_script(bin_dir / "orca", f'echo "$@" >> "{calls}"\nexit 1')
     write_script(bin_dir / "orca-ide", ORCA_FAKES["fails"])
+    for manager in ("systemctl", "launchctl"):
+        write_script(bin_dir / manager, "echo 'no service manager in a test' >&2\nexit 1")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     yield bin_dir
     assert not calls.exists(), f"bare `orca` ran with: {calls.read_text()}"

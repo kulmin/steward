@@ -9,15 +9,23 @@ Status: phase 1 (the core loop). The accepted design is `docs/design/DESIGN.md`;
 Steward needs Python 3.11.5 or later and nothing else at runtime.
 
 ```sh
-git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward && ~/Projects/kulmin/steward/src/steward/install
+git clone https://github.com/kulmin/steward.git ~/Projects/kulmin/steward/src/steward && ~/Projects/kulmin/steward/src/steward/install
 ```
 
 `install` is idempotent: it links `~/.local/bin/steward` to `bin/steward` in this checkout, links each skill in
 `skills/` into `~/.agents/skills` (which Codex reads) and from `~/.claude/skills` into that, and refuses,
 changing nothing more, when one of those paths exists and is not a symlink. It then runs
 `steward init` on the project root the checkout is in, `<root>/src/<repo>` (here `~/Projects/kulmin/steward`; yours is wherever you clone it), which registers the root and does steward's part of its Syncthing setup (a root with no `project.toml` gets steward's `.stignore` block and waits for the first sync; `steward init --new` starts a new project), and ends with `steward doctor --project` on that root, as a
-report: it exits non-zero only when a link is refused. A checkout in no project root's `src/` (a root has a `project.toml`, or is under `~/Projects`) gets its links and one `note:` line instead of an init and a doctor. While a root that `steward root` started, or a session that ran `steward adopt`, runs, `steward watch tool` keeps this checkout at its branch's tip on origin and runs `install` for it; on a machine where none runs, `git pull` followed by `install` updates it. To move the coordinator to a second
+report: it exits non-zero only when a link is refused. A checkout in no project root's `src/` (a root has a `project.toml`, or is under `~/Projects`) gets its links and one `note:` line instead of an init and a doctor. To move the coordinator to a second
 machine, a Mac included, follow `docs/second-machine.md`.
+
+Steward then keeps itself up to date: `install` places a user timer (systemd on Linux, launchd on macOS) that
+fetches the branch this checkout is on every 5 minutes while you are logged in, and runs `install` when it
+moved. It needs no GitHub login and no key. A commit or a change of yours in the checkout stays. A commit, or a
+change in a file the update changes too, stops the update, and `steward doctor` warns on its `tool` line, with
+the step. `steward update` updates it now, or says why it cannot. `steward update off` removes the timer, and
+only `steward update on` brings it back; a coordinator that runs here still updates steward. To push your
+changes over SSH, set that once: `git remote set-url --push origin git@github.com:kulmin/steward.git`.
 
 `steward alarm on`, from any directory, places a user timer (systemd on Linux, launchd on macOS) that raises a
 desktop notification when a project whose lease this machine holds has looked uncoordinated for 10 minutes on

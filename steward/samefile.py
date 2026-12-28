@@ -62,11 +62,11 @@ def identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     stat, and the names below it, as text: a path compared before it is made or after it is gone is the same
     as another only where the names that do not exist yet, or no longer do, are the same text below one
     directory. So it never equals a path that exists, and an unreadable one compares no looser than its
-    text did. One longer than the system opens (`too_long`) is below no directory: only its own text equals
-    it. A path that resolves now is its file's own, as the kernel follows its links at this call, with
-    no names below: what its real path's stat gives, without the walk of every name `realpath` makes in
-    Python, which every `safefiles.planted` check runs (#416)."""
-    with contextlib.suppress(OSError):
+    text did. One longer than the system opens (`too_long`), or with a NUL, which no path holds, is below no
+    directory: only its own text equals it. A path that resolves now is its file's own, as the kernel
+    follows its links at this call, with no names below: what its real path's stat gives, without the walk
+    of every name `realpath` makes in Python, which every `safefiles.planted` check runs (#416)."""
+    with contextlib.suppress(OSError, ValueError):  # ValueError: a NUL
         stat = os.stat(path)
         return (stat.st_dev, stat.st_ino), ()
     found, parts = _walked(path)
@@ -79,7 +79,7 @@ def _walked(path: Path | str) -> tuple[list[tuple[tuple[int, int], int]], tuple[
     steward can stat, from / down, each with how many of the path's parts lead to it, after a (0, 0) that no
     file has; and those parts. In one walk, which ends where the system takes no longer path, as a short
     path's links may lead to a real one of any length."""
-    if too_long(path):
+    if too_long(path) or "\0" in os.fspath(path):  # `realpath` raises on a NUL
         return [((0, 0), 0)], (os.fspath(path),)
     parts = Path(real(path)).parts
     found, up = [((0, 0), 0)], ""

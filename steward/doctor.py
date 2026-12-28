@@ -31,6 +31,7 @@ from steward import (
     secretclient,
     secretstart,
     syncrules,
+    tooltimer,
 )
 from steward.claudedialogs import bypass_unaccepted
 from steward.codexhome import owner_config
@@ -70,7 +71,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if git:
         check("git.heap", *doctortools.heap())
     with contextlib.suppress(refusals.Refused):  # where no user manager answers, so it cannot be told
-        if sys.platform != "darwin" and (files := alarm.placed()):
+        if sys.platform != "darwin" and (files := alarm.TIMER.placed()):
             why = alarm.fault(files)
             check("alarm", "WARN" if why else "OK", Written(why or "its timer runs and can notify"))
 
@@ -141,6 +142,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("secret.scan", status, *detail)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
+    if role != "lane":  # whether this host's steward stays up to date
+        check("tool", *tooltimer.followed())
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
         check("root.repo", *doctorsetup.root_repo(config.root))
     if config and role != "lane":  # the root's sync and its memory, which only the coordinator writes (§6.4)

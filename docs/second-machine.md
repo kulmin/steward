@@ -171,8 +171,8 @@ stands when init runs, so `~/Projects` is settled first.
    ~/Projects/kulmin/steward/src/steward/install
    ```
 
-   `install` links `steward` and the skills, then runs `steward init` on the root its checkout is in,
-   `~/Projects/kulmin/steward`. The root has no
+   `install` links `steward` and the skills, runs `steward init` on the root its checkout is in,
+   `~/Projects/kulmin/steward`, and places the timer that keeps steward up to date. The root has no
    `project.toml` yet, so init writes steward's block of `~/Projects/.stignore` (`written: steward's block of
    …`), which excludes the tool's clone, the root's `local/` and `.git`, and every other git checkout now in the
    Mac's `~/Projects`, at any depth, whole. Where the Mac has a block already, as from an earlier try, it adds

@@ -30,7 +30,7 @@ from steward import (
     watch,
 )
 from steward.config import ConfigError
-from steward.project import registry_path
+from steward.project import registry_path, stored
 from steward.refusals import Marked, Refusal, Refused, Written
 
 STOPS = frozenset({".git", "node_modules"})  # what the scan of ~/Projects never enters
@@ -149,7 +149,8 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
         )
     file, here = projects / ".stignore", syncrules.under(projects, root)
     kept = ignorefile.held(file)
-    stays = [at for at in syncblock.listed(file, kept) if _stays(projects, here, at)]
+    had = dict.fromkeys(syncblock.respelled(projects, at) for at in syncblock.listed(file, kept))
+    stays = [at for at in had if _stays(projects, here, at)]
     named = here if new else None
     roots, others = scan(projects, named, stays)
     _reached(projects, root, roots)
@@ -262,7 +263,7 @@ def _blocks(
     blocks: dict[PurePosixPath, set[str]] = {}
     # The tool's clone syncs by no folder, its root's project.toml there or not (#471); no root outside it
     if (tool := tool_root(projects)) and samefile.within(tool, projects):
-        blocks[PurePosixPath(*syncrules.under(projects, tool).relative_to(projects).parts)] = {
+        blocks[PurePosixPath(*syncrules.under(projects, stored(tool)).relative_to(projects).parts)] = {
             dispatch.CHECKOUT.name
         }
     for found in roots:

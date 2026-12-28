@@ -283,8 +283,9 @@ not run on a Mac.
 
 ### C6. Codex gates
 
-`steward lane start --kind gate --agent codex` runs the gate skill on Codex, on either backend (on the plain
-backend alone if C1 rules out C2, above): the review in the gate's own turn that C1's answers name, REAL
+`steward lane start --kind gate --agent codex --model M --effort E` runs the gate skill on Codex, on
+either backend (on the plain backend alone if C1 rules out C2, above): the review in
+the gate's own turn that C1's answers name, REAL
 and THEORETICAL apart, one verdict review naming the head, and `steward gate record` when GitHub refuses it
 twice. The gate skill's Codex paragraph carries that review's steps.
 - Depends on: C1; C2 unless C1 rules it out, so a Codex gate on Orca runs on the gate role's set, never its

@@ -13,7 +13,7 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from helpers import CHECKOUT
-from lanefixtures import kept
+from lanefixtures import CHOSEN, kept
 from plainfixtures import STEP, use_tmux
 from systemfixtures import write_script
 
@@ -68,7 +68,7 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
         script = f'[ "$3" = new-session ] && {taking} && exec tmux -S {held} "$@"\nexec tmux "$@"\n'
         monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-taken", script).name)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    start = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
+    start = ["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
     os.kill(server, signal.SIGSTOP)
     try:
         if launch.startswith("start"):
@@ -245,7 +245,7 @@ def test_a_start_stopped_while_its_new_session_waits_leaves_the_launch_unknown(l
     script = f'[ "$3" = new-session ] && touch {asked} && exec sleep 30\nexec tmux "$@"'
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-waits", script).name)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    start = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
+    start = ["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
     starting = subprocess.Popen([CHECKOUT / "bin" / "steward", *start], stderr=subprocess.PIPE, text=True)
     lab.wait(lambda: asked.exists() or starting.poll() is not None, what="the new-session or the start's end")
     assert asked.exists(), starting.stderr.read()  # a start refused before its new-session says why

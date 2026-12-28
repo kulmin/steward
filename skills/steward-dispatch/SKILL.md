@@ -26,13 +26,17 @@ mechanism instead of a property, or an instruction nobody checked.
 ## Launching
 
 ```sh
-steward lane start --kind author --issue <N> --spec brief.md     # new work on a new branch
-steward lane start --kind author --pr <N> --spec brief.md        # a fix round on the PR's branch
-steward lane start --kind author --pr <N> --resume <lane> --spec brief.md  # a stopped round's unpushed commits
-steward lane start --kind author --issue <N> --resume <lane> --spec brief.md  # the same before there is a PR
-steward lane start --kind gate --pr <N> --head <sha> --spec brief.md
-steward lane start --kind investigate --issue <N> --spec brief.md
-steward lane start --kind author --issue <N> --environment <machine> --spec brief.md  # on that machine, over ssh
+# new work on a new branch
+steward lane start --kind author --issue <N> --model <family> --effort <effort> --spec brief.md
+# a fix round on the PR's branch
+steward lane start --kind author --pr <N> --model <family> --effort <effort> --spec brief.md
+# a stopped round's unpushed commits, on its PR, or before there is one
+steward lane start --kind author --pr <N> --resume <lane> --model <family> --effort <effort> --spec brief.md
+steward lane start --kind author --issue <N> --resume <lane> --model <family> --effort <effort> --spec brief.md
+steward lane start --kind gate --pr <N> --head <sha> --model opus --effort high --spec brief.md
+steward lane start --kind investigate --issue <N> --model <family> --effort <effort> --spec brief.md
+# on another machine, over ssh
+steward lane start --kind author --issue <N> --environment <machine> --model <family> --effort <effort> --spec brief.md
 ```
 
 `steward lane start` builds what the lane receives, always in this order: the project preamble (project,
@@ -50,11 +54,36 @@ start before anything is dispatched, so you never check a brief for them by hand
 Every start records a default expectation that the lane reports done by its due time; pass `--due` when
 the default for its kind is wrong.
 
-**Model choice.** Judgement work (authoring, gating, investigating) runs on the latest Opus at high effort:
-pass `--model` and `--effort` to `steward lane start`. Fable is hard-blocked unless the owner names it for
-the task. "Fable gets a hard block, remove it everywhere"
+**Model choice.** You pick the model family and the effort for every lane, by its task, and pass both as
+`--model` and `--effort`: a start without either is refused, and so is an effort Claude Code does not know.
+Name the family (`opus`, `sonnet`, `haiku`), never a version, so a lane gets the latest model of it. A Claude
+lane takes a family or a full id of one (`claude-opus-<version>`), and nothing else.
 
-Codex: choose the model through the `openai-docs` skill, and pass it with `--agent codex --model <model>`.
+| The task | Family | Effort |
+| --- | --- | --- |
+| A gate, of any size, a small delta too | the latest Opus (`opus`) | `high` |
+| Hard to get right or costly to get wrong: architecture, security, data, concurrency, a cause nobody has found | the latest Opus (`opus`) | `high` |
+| Substantial work with a clear brief | the latest Opus (`opus`) | `medium` |
+| Well scoped: a known fix, tests, documents, joining branches | the latest Sonnet (`sonnet`) | `medium` |
+| Routine with an obvious result: lists, renames, lookups | the latest Haiku (`haiku`) | `medium` |
+
+- **Judge by the task's complexity,** not by the kind of lane, but for a gate.
+- **Where two rows fit, the higher one wins: risk decides over size.** A small known fix in code that security,
+  data or concurrency rests on takes `opus` at `high`; a change of words alone in the same files does not.
+- **Change the effort before the family.** When a lane's result falls short, start the next round one step up
+  and say why with `steward note`. `xhigh` is for long work where `high` fell short; `max` needs the owner's
+  word.
+- **Never Fable.** `steward lane start` refuses it. "never fable"
+- **A `--resume` round names both again,** by what is left to do. `steward lane redispatch` keeps the parked
+  lane's, unless you pass others.
+- `steward lane list` and `steward now` show what each lane runs on.
+- The table follows Anthropic's [Choosing the right
+  model](https://platform.claude.com/docs/en/about-claude/models/choosing-a-model) and
+  [Effort](https://platform.claude.com/docs/en/build-with-claude/effort). Read both again when a family gets a
+  new model, and file an issue where the table differs.
+
+Codex: choose the model through the `openai-docs` skill, and pass it with `--agent codex --model <model>
+--effort <effort>`. Either left out is project.toml's `plain.codex_model` or `plain.codex_effort`.
 
 **Production elevation.** A lane gets no production access by default. During an incident, root may grant
 read-only production access for at most one hour, says so and why in the brief, and records it with

@@ -1459,8 +1459,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   registration holding the branch, since the start deletes the one it made, at its real path, never through
   a link swapped in meanwhile (#277).
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
-  `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
-  settings to Codex explicitly. The generated set is the lane's role's (§7 item 4, B4): Codex's servers
+  `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`; a lane
+  that either is missing for is refused) and the sandbox settings to Codex explicitly. The generated set is
+  the lane's role's (§7 item 4, B4): Codex's servers
   are `-c mcp_servers.<name>.…` overrides, which still load under `--ignore-user-config` (verified
   2026-10-15), and an empty set gives either agent no MCP server at all, the ChatGPT apps server and the
   account's plugins included, which Codex's default features would otherwise add (§7 item 4).
@@ -1663,10 +1664,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   opened in its name, and counts a lane told only by root's park message.
 - **The agent's environment** drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
-  inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
-  steward checkout's `bin/` first on `PATH`. A background supervisor starts in its own session, so stopping
-  its process group never reaches the coordinator. An Orca lane's agent has its own terminal's environment,
-  as Orca starts that terminal: a Codex worker on Orca had its own terminal's `ORCA_*` alone
+  inside an agent detects itself, not the coordinator, and `CLAUDE_CODE_EFFORT_LEVEL`, which would win over
+  the lane's own effort (#890); it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this steward checkout's `bin/`
+  first on `PATH`. A background supervisor starts in its own session, so stopping its process group never
+  reaches the coordinator. An Orca lane's agent has its own terminal's environment, as Orca starts that
+  terminal: a Codex worker on Orca had its own terminal's `ORCA_*` alone
   (`ORCA_TERMINAL_HANDLE` its own handle, none of the coordinator's), and Codex's shell tool passed every
   one of them to the commands it ran, `ORCA_AGENT_HOOK_TOKEN` and `ORCA_PANE_KEY` included, adding
   `CODEX_THREAD_ID`, `CODEX_SESSION_ID` and `CODEX_CI` (C1, #512). These are what the lane's own `orca` and
@@ -2108,7 +2110,7 @@ scripts move to the project skill and plugins.
 
 | Today | Becomes |
 | --- | --- |
-| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. Before it makes anything, it refuses past the host's memory limit (below), or past `[lanes] max` slots in use, a slot being that of a live lane this host started or of its unfinished start; both counted under one lock for every project on the host, and counted again under it as the lane's launch record takes its room, so two starts, of two projects too, never both take the last. A start so refused changes nothing: it stops no lane, writes no record and dispatches nothing. A resume takes the room of the lane it stops, and counts again after that stop: whatever refuses the resume once that lane's worktree is detached (the hand-over's own end, a fetch, that second count, as when a start took the freed room before the resume's record, the record's write, the checkout or the launch) is printed, then logged as `lane.refused`, each whatever the other does. It says the lane is stopped, the branch and commit its commits are at, and to run the resume again once the cause is put right, and once the new lane is retired where the refusal leaves any of it; one that cannot be logged says that the new lane's record may hold a slot until its `lane retire`. Where the launch failed but the new lane's agent may run, it may have committed too, so the refusal names that lane and `steward now` instead. What fails once the agent runs (the plain backend's `lane.supervisor`, the old lane's `resumed_by`, the expectation) refuses nothing: the start warns, naming the lane, which stays live. A resume killed there says nothing: `steward now` lists the old lane as stopped for `lane start --resume`, and the killed start, which is retired before the resume runs again, under "Unfinished starts", or as a live lane once its `lane.started` is logged. With no `max` set, no slot is refused and the cache is not read. |
+| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --model M --effort E --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. Before it makes anything, it refuses past the host's memory limit (below), or past `[lanes] max` slots in use, a slot being that of a live lane this host started or of its unfinished start; both counted under one lock for every project on the host, and counted again under it as the lane's launch record takes its room, so two starts, of two projects too, never both take the last. A start so refused changes nothing: it stops no lane, writes no record and dispatches nothing. A resume takes the room of the lane it stops, and counts again after that stop: whatever refuses the resume once that lane's worktree is detached (the hand-over's own end, a fetch, that second count, as when a start took the freed room before the resume's record, the record's write, the checkout or the launch) is printed, then logged as `lane.refused`, each whatever the other does. It says the lane is stopped, the branch and commit its commits are at, and to run the resume again once the cause is put right, and once the new lane is retired where the refusal leaves any of it; one that cannot be logged says that the new lane's record may hold a slot until its `lane retire`. Where the launch failed but the new lane's agent may run, it may have committed too, so the refusal names that lane and `steward now` instead. What fails once the agent runs (the plain backend's `lane.supervisor`, the old lane's `resumed_by`, the expectation) refuses nothing: the start warns, naming the lane, which stays live. A resume killed there says nothing: `steward now` lists the old lane as stopped for `lane start --resume`, and the killed start, which is retired before the resume runs again, under "Unfinished starts", or as a live lane once its `lane.started` is logged. With no `max` set, no slot is refused and the cache is not read. |
 | re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: for a lane the lease's release vouched for, the brief its vouched `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch from its base, a PR's read from origin, at exactly the head its park recorded (an investigate on a PR, on no branch, the one it started at), or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a PR whose head moved, and a lane redispatched already (its vouch used, naming the new lane, as `lane start --resume` records `resumed_by`) |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
@@ -4913,8 +4915,8 @@ How to handle it flexible?"*
        leads to, and `doctor`'s `lane.tmp` names one a retire left. It still needs `NO_SERVERS_CODEX`, as the login's
        `apps` and `plugins` bring servers of their own. It loses what the user config set (model, effort,
        sandbox and approval mode), so the launch passes the model and effort itself, `--model` and
-       `--effort`, else `plain.codex_model` and `plain.codex_effort`, the effort with no model too, and
-       Orca's permission flag, `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
+       `--effort`, else `plain.codex_model` and `plain.codex_effort` (a lane that either is missing for is
+       refused), and Orca's permission flag, `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
      - **one owner's home, wherever steward runs.** The owner's Codex home is `$CODEX_HOME`, else
        `~/.codex` (`dispatch.owner_codex_home`), but a Codex steward runs on a home of its own, a lane's or
        the root's, has steward's in `$CODEX_HOME`. So steward hands that Codex the owner's as well, in
@@ -5128,7 +5130,11 @@ by if a specific test is even needed?"
   gates verify them. "yes adopt this rule now" (the owner, adopting "touch it, move it")
 - Brief the property, not the mechanism. Verify a relayed finding before amplifying it.
 - Every instruction gets an outcome check with a deadline. "not read and acknowledged, but they actually do what you expect them to do in a reasonable time."
-- Judgement work runs on the latest Opus at high effort. Fable is hard-blocked unless the owner names it. "Fable gets a hard block, remove it everywhere"
+- The coordinator picks each lane's model family and effort by its task, from the skill's table; a gate always
+  runs on the latest Opus at high effort. `lane start` refuses a start without both (a Codex lane may have them
+  from `project.toml`), and Fable for every lane, with no exception (#890). A Claude lane takes `opus`,
+  `sonnet`, `haiku` or a full id of one, and nothing else. "Fable gets a hard block, remove it everywhere",
+  "never fable"
 - An inbox check is never chained with a push.
 
 **steward-lane**

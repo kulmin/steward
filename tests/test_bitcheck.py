@@ -15,7 +15,7 @@ import plainfixtures
 import pytest
 from gitfixtures import HIDDEN, NOT_A_LANE_BRANCH, denied
 from helpers import steward
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from plainfixtures import AS_STEP
 
 from steward import (
@@ -114,7 +114,7 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
         at = (gitdir if what.startswith("git directory") else common) / "refs" / AS_STEP
         at.mkdir(parents=True)  # an older git (2.43) makes no tree refs
     bits = at.stat().st_mode
-    resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", paused)
+    resume = ("lane", "start", *CHOSEN, "--spec", "-", "--kind", "author", "--pr", "7", "--resume", paused)
     retry = ("lane", "retire", paused) if command == "retire" else resume
     if not stops:
         at.chmod(mode)
@@ -199,7 +199,7 @@ def test_a_start_whose_git_fails_on_a_store_directory_without_bits_names_it_and_
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     capsys.readouterr()
-    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+    assert cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
     lab.wait_kind(capsys.readouterr().out.strip(), "lane.exited")
     assert walked == []
 
@@ -237,7 +237,7 @@ def test_a_refused_start_that_leaves_its_tree_names_that_before_the_store_direct
     bits = heads.stat().st_mode
     heads.chmod(0)
     try:
-        code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+        code = cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
     finally:
         heads.chmod(bits)
     err = capsys.readouterr().err

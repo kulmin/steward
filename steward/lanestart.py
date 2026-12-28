@@ -212,7 +212,13 @@ def start(
             rendered = mcp.arguments(checked.project, checked.servers, checked.agent, worktree)
             if checked.backend.name == "orca":  # what `steward launch` runs in the lane's terminal
                 argv = orcaargv.launch_args(
-                    checked.project, lane, checked.agent, checked.servers, rendered, args.model, args.effort
+                    checked.project,
+                    lane,
+                    checked.agent,
+                    checked.servers,
+                    rendered,
+                    checked.model,
+                    checked.effort,
                 )
             else:
                 if checked.agent == "claude":
@@ -225,8 +231,8 @@ def start(
                     session=session,
                     servers=checked.servers,
                     mcp=rendered,
-                    model=args.model,
-                    effort=args.effort,
+                    model=checked.model,
+                    effort=checked.effort,
                     writes=[*lanetree.git_dirs(gitdir), mine],
                 )
             preamble = lanebrief.preamble(
@@ -269,8 +275,8 @@ def start(
                 "worktree": str(worktree),
                 "backend": checked.backend.name,
                 "agent": checked.agent,
-                "model": args.model,
-                "effort": args.effort,
+                "model": checked.model,
+                "effort": checked.effort,
                 "session": session,
                 "mcp": [server.name for server in checked.servers],
                 **(
@@ -289,8 +295,8 @@ def start(
             lanerecord.update_record(
                 root,
                 lane,
-                model=args.model,
-                effort=args.effort,
+                model=checked.model,
+                effort=checked.effort,
                 session=session,
                 argv=argv,
                 brief=brief,

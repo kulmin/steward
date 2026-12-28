@@ -27,6 +27,9 @@ SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # Nor tmux's names for the pane its supervisor runs in, which lead to a server that runs any command outside a
 # lane's sandbox (#449). Not markers: the owner's own terminal may be a tmux pane (`secretowner.owned`).
 TMUX_NAMES = ("TMUX", "TMUX_PANE")
+# Nor the effort of the session it was started from, which Claude Code takes over `--effort` (#890). No marker
+# either: the owner's own shell may set it.
+EFFORT_NAMES = ("CLAUDE_CODE_EFFORT_LEVEL",)
 # And no git they run starts git's detached `git maintenance run --auto` (after a commit, fetch or merge),
 # which could still be writing into the lane's .git when `lane retire` deletes it. As a `git -c` would, it
 # goes last in GIT_CONFIG_PARAMETERS, which outranks every config file, GIT_CONFIG_COUNT and an earlier
@@ -149,7 +152,7 @@ def lane_env(environ: Mapping[str, str]) -> dict[str, str]:
     env = {
         name: value
         for name, value in environ.items()
-        if not name.startswith(SCRUBBED_PREFIXES) and name not in SCRUBBED_NAMES + TMUX_NAMES
+        if not name.startswith(SCRUBBED_PREFIXES) and name not in SCRUBBED_NAMES + TMUX_NAMES + EFFORT_NAMES
     }
     if owner := env.pop(OWNER_CODEX_HOME, None):
         env["CODEX_HOME"] = owner

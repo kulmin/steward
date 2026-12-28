@@ -15,7 +15,7 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from helpers import steward
-from lanefixtures import orca_lab, plain_lab
+from lanefixtures import CHOSEN, orca_lab, plain_lab
 from plainfixtures import at_depth, supervise
 
 from steward import agenttmp, cli, doctor, lanerecord, laneremove, lanes, plainrelaunch
@@ -96,7 +96,7 @@ def test_a_start_refuses_a_link_planted_at_the_lanes_folder_and_leaves_what_it_l
 
     monkeypatch.setattr(lanes, "new_id", planted)
     monkeypatch.chdir(lab.root)
-    assert cli.main(["lane", "start", "--kind", "author", "--spec", __file__]) == 1
+    assert cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", __file__]) == 1
     (link,), said = folders.iterdir(), capsys.readouterr().err
     assert f"File exists: '{os.path.realpath(folders)}/{link.name}'" in said, said
     assert link.is_symlink() and os.listdir(outside) == ["file"]
@@ -114,7 +114,7 @@ def test_a_start_records_no_path_a_link_led_to_while_it_looked(owners_lab, monke
 
     monkeypatch.setattr(os.path, "realpath", led)
     monkeypatch.chdir(lab.root)
-    assert cli.main(["lane", "start", "--kind", "author", "--spec", __file__]) == 0
+    assert cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", __file__]) == 0
     ((lane, record),) = lanerecord.records(lab.root).items()
     assert (record["resolved"], record["tmp"][0]) == (f"{local}/worktrees/{lane}", f"{local}/t/{lane[-8:]}")
 

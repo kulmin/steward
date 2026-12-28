@@ -12,7 +12,7 @@ import plainfixtures
 import pytest
 from gitfixtures import FOUND
 from helpers import steward
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from plainfixtures import worktree_of
 from systemfixtures import bounded_call, fed_after, needs
 
@@ -43,7 +43,7 @@ def test_a_fifo_a_lane_names_in_the_repositorys_config_blocks_no_command(lab, mo
     (lab.tmp / "spec.md").write_text("Do the thing.")
     began = time.monotonic()
     with fed_after(fifo, 10):
-        code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+        code = cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
     assert time.monotonic() - began < 10
     (refusal,) = capsys.readouterr().err.splitlines()
     assert code == 1 and "gave no answer in 1 s" in refusal
@@ -68,7 +68,9 @@ def test_a_checkout_cut_off_by_its_bound_leaves_no_registration_holding_its_bran
     spec = lab.tmp / "spec.md"
     spec.write_text("Do the thing.")
     with fed_after(loose, 10):
-        code = cli.main(["lane", "start", "--kind", "author", "--branch", "steward/cut", "--spec", str(spec)])
+        code = cli.main(
+            ["lane", "start", *CHOSEN, "--kind", "author", "--branch", "steward/cut", "--spec", str(spec)]
+        )
     assert code == 1 and "gave no answer in 1 s" in capsys.readouterr().err
     loose.unlink()
     loose.write_bytes(content)

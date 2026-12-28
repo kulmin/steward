@@ -330,8 +330,8 @@ ssh = "far"
 root = "~/Projects/<project>"
 ```
 
-Then `steward lane start --environment far` starts a lane there, a gate too, and `lane send`, `reply` and `retire`
-act there.
+Then `steward lane start --environment far --model <family> --effort <effort>`, with the lane's other options,
+starts a lane there, a gate too, and `lane send`, `reply` and `retire` act there.
 When a connection was cut, run again the command home names: it finishes the first, and never does it twice.
 Once that machine has answered 0, the same `lane start` is a new lane and the same `lane send` a new message.
 Each start sent there also updates steward there, once it is answered and without holding it up; what cannot be

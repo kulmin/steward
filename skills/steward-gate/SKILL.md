@@ -11,14 +11,15 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 ## Dispatching a gate (coordinator)
 
 - A gate is a **fresh lane** for every round (`steward-dispatch` › Before you dispatch 4):
-  `steward lane start --kind gate --pr <N> --head <sha> --spec <file>`.
+  `steward lane start --kind gate --pr <N> --head <sha> --model opus --effort high --spec <file>`.
 - `--head` is the PR head SHA you just read; steward checks the worktree out at exactly that commit and
   refuses a head that is not the PR's.
 - The brief names the issue, the PR, the head, the delta since the last gated head (when there is one) and
   the earlier rounds' findings, so the gate verifies rather than redoes.
 - **Circuit breaker:** once the PR's last 3 gated heads each got CHANGES REQUESTED, `steward lane start
-  --kind gate` refuses until one audit of the whole PR (`steward lane start --kind investigate --pr <N>`),
-  started after them, reports done; then fix what it lists in one round and gate that head.
+  --kind gate` refuses until one audit of the whole PR (`steward lane start --kind investigate --pr <N>
+  --model <family> --effort <effort> --spec <file>`), started after them, reports done;
+  then fix what it lists in one round and gate that head.
 
 ## Running a gate (gate lane)
 

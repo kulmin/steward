@@ -198,8 +198,8 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     list (`Bash Read Edit Write Glob Grep`) lives in `project.toml` per lane kind. `lane start` generates the
     per-role MCP config next to the worktree, never in the checkout; in phase 1 it is empty for every role,
     and §7's renderer fills it in phase 1b without changing the flags (for Codex as `-c mcp_servers.…`
-    overrides). The arguments are defaults that `project.toml` may override. `--agent` defaults to
-    `dispatch.agent` in `project.toml` (default `claude`), never to the agent the coordinator runs in;
+    overrides). `project.toml` sets Claude's allowed tools and a Codex lane's model and effort.
+    `--agent` defaults to `dispatch.agent` in `project.toml` (default `claude`), never to the agent the coordinator runs in;
   - the process: `steward lane supervise <lane>` (internal) runs the agent, in a tmux session
     `steward-<lane>` when tmux exists, else as a background process; either way it tees the agent's stdout to
     `<lane>.log` next to the worktree. Steward records the supervisor's PID with its start time and checks
@@ -222,7 +222,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     relaunch delivered it.
 - Coordinator commands: `steward lane start --kind author|gate|accept|investigate --repo <name>
   [--issue N] [--pr N] [--head <sha>] [--base <ref>] [--branch <name>] [--due <duration>]
-  [--agent claude|codex] [--model M] [--effort E] --spec -` (`--pr` and `--head` are required with `--kind gate`), `lane list|show`, `lane send`, `lane reply`, `lane retire`.
+  [--agent claude|codex] --model M --effort E --spec -` (`--pr` and `--head` are required with `--kind gate`), `lane list|show`, `lane send`, `lane reply`, `lane retire`.
 - Lane commands, run from inside the lane: `steward lane done --outcome succeeded|failed --body …`,
   `lane ask --question … [--options …] [--wait <s>]`, `lane ask --resume <id> [--wait <s>]`,
   `lane heartbeat --phase …`, `lane escalate`, `lane check`. `lane ask` prints the ask id first, flushed,

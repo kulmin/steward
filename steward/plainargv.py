@@ -34,8 +34,8 @@ def launch_args(
     session: str,
     servers: tuple[Server, ...],
     mcp: list[str],
-    model: str | None,
-    effort: str | None,
+    model: str,
+    effort: str,
     writes: list[Path],
 ) -> list[str]:
     """The agent's launch arguments: the narrowest permissions that still run headless (DESIGN §2). A Codex
@@ -62,10 +62,7 @@ def launch_args(
             "",  # no user, project or local settings: a checkout's .claude/ cannot widen the lane
             *claude_flags(servers, mcp, **noask.NO_ASK_CLAUDE),
         ]
-        argv += ["--model", model] if model else []
-        argv += ["--effort", effort] if effort else []
-        return argv + list(config.claude_args)
-    model = model or config.codex_model
+        return [*argv, "--model", model, "--effort", effort]
     writable = [":slash_tmp", ":tmpdir", config.root / "state", cache.path(config.root).parent, *writes]
     paths = [
         *((directory, "write") for directory in writable),
@@ -73,11 +70,11 @@ def launch_args(
     ]
     entries = ['":root"={"."="read"}', '":workspace_roots"={"."="write"}']
     entries += [f'{_toml(path)}="{access}"' for path, access in paths]
-    argv = [executable, "exec", "--json", "--ignore-user-config", *NO_SERVERS_CODEX, *mcp]
-    argv += ["-m", model] if model else []
-    argv += [
+    argv = [executable, "exec", "--json", "--ignore-user-config", *NO_SERVERS_CODEX, *mcp, "-m", model]
+    return [
+        *argv,
         "-c",
-        f"model_reasoning_effort={effort or config.codex_effort}",
+        f"model_reasoning_effort={effort}",
         "-c",
         'default_permissions="steward"',
         "-c",
@@ -87,7 +84,6 @@ def launch_args(
         "-c",
         noask.NO_ASK_CODEX,
     ]
-    return argv + list(config.codex_args)
 
 
 def _toml(path: object) -> str:

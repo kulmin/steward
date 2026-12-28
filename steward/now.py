@@ -1,14 +1,14 @@
 """`steward now`, the current state generated from the cache (DESIGN §3), and `steward pin|unpin`.
 
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
-kind, PR, age and phase; the lane slots in use, the memory limit the lanes of every project on this host share
-(`[lanes]`) with where it comes from, and the other projects' live lanes; lanes whose agent exited before it
-reported done, with why; settled lanes not yet retired, one whose ack left it so with the step; stopped lanes
-with the reason their worktree was kept; lanes `handoff --park` parked, each with the command that starts it
-again; starts this host left unfinished before `lane.started`, with their worktree; the open PRs `steward
-watch github` mirrors, with their head, CI and gate verdict; root's open owner requests, each with why and the
-owner's step; open lane questions, marking the lanes that wait for them; overdue expectations; the watchers,
-whether each runs, with their last beat; and root's pins.
+kind, model and effort, PR, age and phase; the lane slots in use, the memory limit the lanes of every project
+on this host share (`[lanes]`) with where it comes from, and the other projects' live lanes; lanes whose
+agent exited before it reported done, with why; settled lanes not yet retired, one whose ack left it so with
+the step; stopped lanes with the reason their worktree was kept; lanes `handoff --park` parked, each with the
+command that starts it again; starts this host left unfinished before `lane.started`, with their worktree;
+the open PRs `steward watch github` mirrors, with their head, CI and gate verdict; root's open owner
+requests, each with why and the owner's step; open lane questions, marking the lanes that wait for them;
+overdue expectations; the watchers, whether each runs, with their last beat; and root's pins.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from steward import (
     events,
     gitrun,
     lanelive,
+    lanemodel,
     lanerecord,
     lanes,
     leaselog,
@@ -115,7 +116,8 @@ def sections(
     live, exited, settled, stopped, parked, questions = [], [], [], [], [], []
     for row in rows:
         state = states[row["id"]]
-        kind = row["kind"] or "-"  # a synced lane.started may lack it (#483)
+        # A synced lane.started may lack its kind (#483)
+        kind = f"{row['kind'] or '-'}  {lanemodel.shown(row)}"
         if row["status"] in LIVE:
             age = _age(now, row["started_at"])
             phase = state.phase if state and state.phase else "-"

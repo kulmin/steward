@@ -69,8 +69,16 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="when the lane's worker_done is due, as a duration (default: the kind's)",
     )
     start.add_argument("--agent", choices=config.AGENTS, help="default: dispatch.agent in project.toml")
-    start.add_argument("--model", help="the agent's model")
-    start.add_argument("--effort", help="the agent's reasoning effort")
+    start.add_argument(
+        "--model",
+        help="the model family the task needs, by steward-dispatch's Model choice, never "
+        "Fable (required, unless a Codex lane has project.toml's plain.codex_model)",
+    )
+    start.add_argument(
+        "--effort",
+        help="the reasoning effort the task needs, by the same table (required, unless a "
+        "Codex lane has project.toml's plain.codex_effort)",
+    )
     start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
     start.add_argument(
         "--environment",

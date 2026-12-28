@@ -10,7 +10,7 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from helpers import steward
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from plainfixtures import worktree_of
 from systemfixtures import fed_after, write_script
 from wording import GITHUB_TOKEN, WITHHELD
@@ -200,7 +200,7 @@ def test_a_removal_whose_git_gives_no_answer_still_ends_its_lane(lab, monkeypatc
         tmux = write_script(lab.bin / "tmux-plants", f"mkdir {fifo.parent} && mkfifo {fifo}; exit 1")
         monkeypatch.setenv("STEWARD_TMUX", tmux.name)
         (lab.tmp / "spec.md").write_text("Do the thing.")
-        command = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
+        command = ["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
     else:
         lab.set_behaviour("steward lane done --outcome succeeded --body done")
         lane = lab.started("--kind", "author")
@@ -236,7 +236,7 @@ def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkey
     monkeypatch.setattr(plain, "add_worktree", fails)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lab.kinds(lane) == ["lane.refused", "lane.retired"]
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
@@ -249,7 +249,7 @@ def test_a_refused_lane_started_stores_no_blob_that_nothing_names(lab, monkeypat
     monkeypatch.setattr("steward.events.MAX_LINE", 800)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
     assert "lane.started event is" in capsys.readouterr().err
     named = "".join(path.read_text() for path in log_files(lab.root)) + json.dumps(
         lanerecord.records(lab.root)

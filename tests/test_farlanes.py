@@ -4,6 +4,7 @@ reaches home only by `sync`. In place of ssh, a script that does what sshd does 
 
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import subprocess
@@ -11,7 +12,7 @@ import subprocess
 import plainfixtures
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward
-from lanefixtures import git, hold
+from lanefixtures import CHOSEN, git, hold
 from leasefixtures import machine, sync
 from logfixtures import report
 from prfixtures import review
@@ -160,6 +161,18 @@ def test_a_cut_start_sent_again_is_the_same_lane_or_says_that_its_id_is_used_up(
     assert [kinds(far, lane).count(each) for each in ("lane.started", "lane.retired")] == [1, 1]
 
 
+def test_a_start_cut_off_before_an_update_asked_for_a_model_is_the_same_lane_sent_again(lab, far):
+    cut(lab, "after")
+    start(lab)
+    (lane,) = sent(lab)
+    old = json.dumps(["far", "--kind=author"]).encode() + BRIEF.encode()  # as it was typed then (#890)
+    farlanes.rewrite(lab.root, lane, {"request": hashlib.sha256(old).hexdigest()})
+    typed = ("lane", "start", "--kind", "author", "--environment", "far", "--spec", "-")
+    again = steward(*typed, cwd=lab.root, stdin=BRIEF)
+    assert again.stdout == f"{lane}\n" and sent(lab) == [lane], again.stderr
+    assert steward(*typed, cwd=lab.root, stdin=BRIEF).returncode == 2 and sent(lab) == [lane]  # a new one
+
+
 def test_home_alone_checks_the_breaker_of_a_gate_until_it_started_there(lab, far):
     def verdicts(at):
         bad = [review("CHANGES REQUESTED", each * 40) | {"submitted_at": at} for each in "abc"]
@@ -236,7 +249,7 @@ def test_only_a_lane_of_the_same_repo_and_of_an_id_steward_writes_keeps_a_start_
 
 def test_the_same_start_given_twice_at_once_is_one_lane(lab, far, monkeypatch):
     monkeypatch.chdir(lab.root)
-    argv = ["lane", "start", "--kind", "author", "--environment", "far", "--spec", __file__]
+    argv = ["lane", "start", *CHOSEN, "--kind", "author", "--environment", "far", "--spec", __file__]
     new_id, others = lanes.new_id, []
 
     def between(environ):  # the first one found no lane, and has none on record yet
@@ -316,7 +329,8 @@ def test_the_ack_of_a_lanes_done_retires_it_on_its_machine_once_or_says_that_it_
     assert f"steward lane retire {lane}" in acked.stderr and "lane.retired" not in kinds(far, lane)
     assert f"if far is gone for good, `steward lane retire {lane} --by-hand`" in acked.stderr
     # The next drain retires it too (#825), and then nothing connects for it again
-    assert f"{lane}  author  done  " in (now := steward("now", cwd=lab.root).stdout) and inboxack.STEP in now
+    now = steward("now", cwd=lab.root).stdout
+    assert f"{lane}  author  opus, high  done  " in now and inboxack.STEP in now
     assert steward("inbox", "drain", cwd=lab.root).stdout == f"retired {lane}\n"
     assert kinds(far, lane).count("lane.retired") == 1
     before = connections(lab)
@@ -410,6 +424,7 @@ def test_home_sends_no_secret_and_nothing_without_the_lease_and_a_refused_start_
     refused = start(lab, brief=f"Use {key}.\n")
     assert refused.returncode == 1 and "GitHub token" in refused.stderr and key not in refused.stderr
     assert "names no fra, so nothing is sent" in start(lab, "--environment", "fra").stderr
+    assert "--model \\xff is not UTF-8" in start(lab, "--model", "\udcff").stderr
     assert all(start(lab, option, "").returncode for option in ("--environment", "--head", "--resume"))
     assert not (lab.tmp / "ssh").exists() and sent(lab) == []
     set_memory(100)

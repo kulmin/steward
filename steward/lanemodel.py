@@ -4,6 +4,7 @@ refused (`chosen`), and what the lists show of it (`shown`)."""
 from __future__ import annotations
 
 import argparse
+import re
 import sqlite3
 
 from steward import config, dispatch, laneaction, refusals
@@ -11,15 +12,24 @@ from steward import config, dispatch, laneaction, refusals
 # Where the coordinator reads which model and effort a task needs, named by its path, as a running session may
 # have loaded the skill of an older steward
 MODEL_CHOICE = dispatch.CHECKOUT / "skills" / "steward-dispatch" / "SKILL.md"
-# Claude Code's levels: it runs on its default at any other, with no more than a warning. Codex refuses one
+# Claude Code's levels. It takes `ultracode` too, which is `xhigh` with workflows on and no level, and runs on
+# its default at any other word, with no more than a warning. Codex refuses one
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# What sets a model or an effort among an agent's own arguments, joined by NUL: an option with its value in
+# the same argument or the next
+SETS = {
+    "claude": re.compile(r"(?:^|\0)--(?:model|effort|fallback-model)(?:[=\0]|$)"),
+    "codex": re.compile(
+        r"(?:^|\0)(?:-m|--model(?:[=\0]|$)|(?:-c|--config)[=\0]?\s*(?:model|model_reasoning_effort)\s*=)"
+    ),
+}
 
 
 def chosen(project: config.Config, args: argparse.Namespace) -> tuple[str, str, str]:
     """The lane's agent, and the model and effort the coordinator chose for its task: the options', else, for
     Codex, project.toml's. Refused without either, or with `default`, Claude Code's alias for whatever the
-    account runs on, so no lane runs on what nobody chose; and with Fable, whichever of its names says so, in
-    the arguments project.toml adds to the agent's own too, which come after steward's and win (#890)."""
+    account runs on, so no lane runs on what nobody chose; and with Fable, whichever of its names says so
+    (#890)."""
     for option, value in (("--model", args.model), ("--effort", args.effort)):
         if value is not None and refusals.escaped(value) != value:  # lane.started holds it, which is UTF-8
             raise laneaction.UsageError(f"{option} {refusals.escaped(value)} is not UTF-8")
@@ -44,12 +54,18 @@ def chosen(project: config.Config, args: argparse.Namespace) -> tuple[str, str, 
             f"the model is {model!r}, and no lane ever runs on Fable: pass another with --model, chosen "
             f"{table}"
         )
-    name, extra = ("codex_args", project.codex_args) if codex else ("claude_args", project.claude_args)
-    if any("fable" in each.lower() for each in extra):
-        raise laneaction.UsageError(
-            f"plain.{name} in project.toml names Fable, and no lane ever runs on it: take it out there"
-        )
     return agent, model, effort
+
+
+def check_extra(project: config.Config, agent: str) -> None:
+    """Refuse a plain lane whose extra arguments from project.toml set a model or an effort: they come after
+    the chosen ones and win, while the lists would show the chosen (#890)."""
+    extra = project.codex_args if agent == "codex" else project.claude_args
+    if SETS[agent].search("\0".join(extra)):
+        raise laneaction.UsageError(
+            f"plain.{agent}_args in project.toml sets a model or an effort, which would win over the lane's "
+            "own: take it out there"
+        )
 
 
 def shown(row: sqlite3.Row | dict) -> str:

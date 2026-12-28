@@ -104,6 +104,13 @@ def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> int:
     return child.returncode
 
 
+def _unanswered(root: Path, request: str) -> str | None:
+    """The lane this same start was sent for and has no answer yet."""
+    same = (each for each in lanerecord.sent(root) if (record(root, each) or {}).get("request") == request)
+    # Another home may have retired it by hand, and nothing would list its agent
+    return next((each for each in same if lanes.status(root, each) != "retired"), None)
+
+
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """The same command and brief again is the same lane until answered 0 or 5, or the lane is retired."""
     resumed = args.resume is not None or args.agent_stopped
@@ -111,11 +118,15 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise laneaction.UsageError("--environment takes no --resume or --hosted")
     startchecks.check_head(args)
     project = config.load(root)
-    _, model, effort = lanemodel.chosen(project, args)  # as that machine does, before anything is on record
     name, brief = args.environment, cli.read(args.spec, "--spec")
     given = ((option, getattr(args, option)) for option in OPTIONS)
     words = [f"--{option}={value}" for option, value in given if value is not None]
     scrub.check(b"\n".join([*(word.encode() for word in words), brief]))
+    request = hashlib.sha256(json.dumps([name, *words]).encode() + brief).hexdigest()
+    model, effort = args.model, args.effort
+    if not _unanswered(root, request):  # one cut off before an update asked for both goes on as sent (#890)
+        agent, model, effort = lanemodel.chosen(project, args)  # as there, before anything is on record
+        lanemodel.check_extra(project, agent)
     repo = laneaction.repo(project, args.repo)
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue, "machine": name}
     refs |= {"model": model, "effort": effort}
@@ -124,7 +135,6 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise lease.Unheld("LEASE: this project has none, so no other machine starts a lane for it")
     _machine(root, name)  # and the rules read, before anything is on record
     shared = hostedstart.shared(root, args.kind)
-    request = hashlib.sha256(json.dumps([name, *words]).encode() + brief).hexdigest()
     pr, branch = None if args.kind in config.PR_READERS else args.pr, None  # the PR whose branch it works on
     if pr is not None:
         with contextlib.suppress(*log.ERRORS):  # with no clone or access here, the PR's number tells
@@ -132,10 +142,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             branch = escaped(gitfetch.pr_branch(root / "src" / repo.name, url, pr))
     lock, cause = lanerecord.state_dir(root) / "sent.lock", "steward cannot take the lock of sent lanes"
     with locks.locked(lock, top=safefiles.local_dir(root), cause=cause):  # so the same at once is one lane
-        sent = lanerecord.sent(root)
-        same = (each for each in sent if (record(root, each) or {}).get("request") == request)
-        # Another home may have retired it by hand, and nothing would list its agent
-        lane = next((each for each in same if lanes.status(root, each) != "retired"), None)
+        lane = _unanswered(root, request)
         if pr is not None:  # one sent again too: another may have taken the PR since
             lanes.untaken(root, repo.name, pr, branch, own=lane)
         # One sent again too, until the log here shows its start: its own verdict must not refuse it

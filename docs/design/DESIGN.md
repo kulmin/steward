@@ -4914,7 +4914,7 @@ How to handle it flexible?"*
        leads to, and `doctor`'s `lane.tmp` names one a retire left. It still needs `NO_SERVERS_CODEX`, as the login's
        `apps` and `plugins` bring servers of their own. It loses what the user config set (model, effort,
        sandbox and approval mode), so the launch passes the model and effort itself, `--model` and
-       `--effort`, else `plain.codex_model` and `plain.codex_effort`, the effort with no model too, and
+       `--effort`, else `plain.codex_model` and `plain.codex_effort` (a lane without either is refused), and
        Orca's permission flag, `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
      - **one owner's home, wherever steward runs.** The owner's Codex home is `$CODEX_HOME`, else
        `~/.codex` (`dispatch.owner_codex_home`), but a Codex steward runs on a home of its own, a lane's or

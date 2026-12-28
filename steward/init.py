@@ -226,7 +226,7 @@ agent = "{config.DEFAULT_AGENT}"  # claude or codex, for lanes started without -
 claude_args = []
 codex_args = []
 codex_model = ""  # Codex skips ~/.codex/config.toml; empty: each lane's start names its model
-codex_effort = "{config.DEFAULT_CODEX_EFFORT}"
+codex_effort = ""  # empty: each lane's start names its effort; a root runs on {config.DEFAULT_CODEX_EFFORT}
 
 [plain.ask_wait]  # seconds `steward lane ask` waits for a reply before it exits 3
 claude = {config.DEFAULT_ASK_WAIT["claude"]}

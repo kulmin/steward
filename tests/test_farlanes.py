@@ -4,6 +4,7 @@ reaches home only by `sync`. In place of ssh, a script that does what sshd does 
 
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import subprocess
@@ -158,6 +159,18 @@ def test_a_cut_start_sent_again_is_the_same_lane_or_says_that_its_id_is_used_up(
     assert start(lab).returncode == 0 and len(sent(lab)) == 2
     assert retire(lab, lane).returncode == 0 and lab.status(lane) == "retired"
     assert [kinds(far, lane).count(each) for each in ("lane.started", "lane.retired")] == [1, 1]
+
+
+def test_a_start_cut_off_before_an_update_asked_for_a_model_is_the_same_lane_sent_again(lab, far):
+    cut(lab, "after")
+    start(lab)
+    (lane,) = sent(lab)
+    old = json.dumps(["far", "--kind=author"]).encode() + BRIEF.encode()  # as it was typed then (#890)
+    farlanes.rewrite(lab.root, lane, {"request": hashlib.sha256(old).hexdigest()})
+    typed = ("lane", "start", "--kind", "author", "--environment", "far", "--spec", "-")
+    again = steward(*typed, cwd=lab.root, stdin=BRIEF)
+    assert again.stdout == f"{lane}\n" and sent(lab) == [lane], again.stderr
+    assert steward(*typed, cwd=lab.root, stdin=BRIEF).returncode == 2 and sent(lab) == [lane]  # a new one
 
 
 def test_home_alone_checks_the_breaker_of_a_gate_until_it_started_there(lab, far):

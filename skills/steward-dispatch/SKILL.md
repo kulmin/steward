@@ -67,6 +67,8 @@ Name the family (`opus`, `sonnet`, `haiku`), never a version, so a lane gets the
 | Routine with an obvious result: lists, renames, lookups | the latest Haiku (`haiku`) | `medium` |
 
 - **Judge by the task's complexity,** not by the kind of lane, but for a gate.
+- **Where two rows fit, the higher one wins: risk decides over size.** A small known fix in code that security,
+  data or concurrency rests on takes `opus` at `high`; a change of words alone in the same files does not.
 - **Change the effort before the family.** When a lane's result falls short, start the next round one step up
   and say why with `steward note`. `xhigh` is for long work where `high` fell short; `max` needs the owner's
   word.

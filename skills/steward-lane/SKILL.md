@@ -70,7 +70,7 @@ Each rule carries its reason and, where there is one, the owner's words.
 - **Stop what you start, and only that.** Every process, server or container you start, you stop before
   `lane done`. Record each PID when you start it, and kill only that exact PID, after
   `ps -o command= -p <pid>` shows it is still that process (Linux and macOS alike); never by pattern
-  (`pkill -f`) or by parent: every lane runs the same command lines, and a killed parent PID once ended the
+  (`pkill -f`) or by parent: every lane runs the same command lines, and killing a parent PID can end the
   owner's whole desktop session.
 - **Clean up after yourself.** What you make outside your worktree goes into your brief's `Scratch` folder,
   never `~/.cache` or `/tmp`: scripts, copies, test runs, caches; a tool's shared cache in `~/.cache` stays as

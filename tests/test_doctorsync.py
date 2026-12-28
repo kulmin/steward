@@ -165,21 +165,21 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         shared.held = "ignored"
     elif "in another case" in case:  # one directory on a case-insensitive disk, as a Mac's (#471)
         if not case.startswith("another device's"):  # a folder of the owner's, no checkout
-            (projects / "FreightClaims").mkdir()
-            (projects / "FreightClaims" / ".mcp.json").write_text("{}\n")
+            (projects / "My-App").mkdir()
+            (projects / "My-App" / ".mcp.json").write_text("{}\n")
         if case == "a project's name in another case":  # beside it here, as a case-sensitive disk holds them
-            (projects / "freightclaims").mkdir()
-            (projects / "freightclaims" / "project.toml").write_text("")
+            (projects / "my-app").mkdir()
+            (projects / "my-app" / "project.toml").write_text("")
             blocked(root)
         else:  # the folder's index, which holds another device's names too
-            theirs = "freightclaims" if case == "a Mac's name in another case" else "My Project"
+            theirs = "my-app" if case == "a Mac's name in another case" else "My Project"
             shared.browsed = json.dumps([{"name": name} for name in (theirs, "my project")]).encode()
             if case.endswith("deleted here"):  # a Mac renamed it; its deleted record counts here (#530)
                 shared.held = "deleted"
     report = doctor.diagnose(str(root), dict(os.environ), root)
     found = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "sync"]
     memory = next(check for check in report["checks"] if check["name"] == "memory")
-    upper, lower = projects / "FreightClaims", projects / "freightclaims"
+    upper, lower = projects / "My-App", projects / "my-app"
     clash = (
         ", and a case-insensitive disk, as a Mac's, holds the two as one entry, where Syncthing brings "
         "neither beside the other and reports a case conflict; "

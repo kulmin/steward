@@ -44,7 +44,7 @@ FENCED = "consumer_fenced"
 # runs (orca-ide 1.4.310's source: its fingerprint covers the params a CLI sends, and another CLI's differ)
 MISMATCH = "request_mismatch"
 # Its code for a request id whose call Orca's own end cut off (a crash, a kill), at every retry: that id is
-# never answered (orca-ide 1.4.310 to 1.4.317, live, 2026-12-22, #772)
+# never answered (orca-ide 1.4.310 to 1.4.317, #772)
 UNKNOWN = "operation_unknown"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # Its code for a call its app cannot take now, as while it restarts and no app runs (orca-ide 1.4.310's CLI)
@@ -63,8 +63,8 @@ REFUSED = "runtime_error: Failed to force delete worktree at "
 # upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
 PROVEN = "1.4.322"
 # The process that hosts Orca's terminals apart from its app, by its command line: it outlives the app, which
-# its daemon started it below, with each terminal and what runs there (orca-ide 1.4.309 to 1.4.310, live,
-# 2026-12-15, #631)
+# its daemon started it below, with each terminal and what runs there (orca-ide 1.4.309 to
+# 1.4.310, #631)
 TERMINAL_HOST = re.compile(r"(?:^|/)orca-terminal-host(?: |$)")
 # Where Orca.app keeps its CLI on macOS, for a process outside its terminals, which set ORCA_CLI_BIN_DIR to it
 APP_BIN = "/Applications/Orca.app/Contents/Resources/bin"

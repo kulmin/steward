@@ -15,9 +15,9 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
 `install` is idempotent: it links `~/.local/bin/steward` to `bin/steward` in this checkout, links each skill in
 `skills/` into `~/.agents/skills` (which Codex reads) and from `~/.claude/skills` into that, and refuses,
 changing nothing more, when one of those paths exists and is not a symlink. It then runs
-`steward init` on the project root the checkout is in, `<root>/src/<repo>` (here `~/Projects/kulmin/steward`, steward's own root on the owner's hosts; yours is wherever you clone it), which registers the root and does steward's part of its Syncthing setup (a root with no `project.toml` gets steward's `.stignore` block and waits for the first sync; `steward init --new` starts a new project), and ends with `steward doctor --project` on that root, as a
+`steward init` on the project root the checkout is in, `<root>/src/<repo>` (here `~/Projects/kulmin/steward`; yours is wherever you clone it), which registers the root and does steward's part of its Syncthing setup (a root with no `project.toml` gets steward's `.stignore` block and waits for the first sync; `steward init --new` starts a new project), and ends with `steward doctor --project` on that root, as a
 report: it exits non-zero only when a link is refused. A checkout in no project root's `src/` (a root has a `project.toml`, or is under `~/Projects`) gets its links and one `note:` line instead of an init and a doctor. While a root that `steward root` started, or a session that ran `steward adopt`, runs, `steward watch tool` keeps this checkout at its branch's tip on origin and runs `install` for it; on a machine where none runs, `git pull` followed by `install` updates it. To move the coordinator to a second
-machine, a Mac first, follow `docs/second-machine.md`.
+machine, a Mac included, follow `docs/second-machine.md`.
 
 `steward alarm on`, from any directory, places a user timer (systemd on Linux, launchd on macOS) that raises a
 desktop notification when a project whose lease this machine holds has looked uncoordinated for 10 minutes on

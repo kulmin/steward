@@ -15,12 +15,12 @@ it reads or waits. A `check --retry-request <id>` keeps its answer under its cal
 `cancelled` with no message once the first was killed first; one with other arguments is refused
 `request_mismatch`, as is one from another CLI (FAKE_ORCA_CLI names the CLI: Orca's fingerprint covers the
 params a CLI sends, which another's differ in), and, with FAKE_ORCA_DIED, one whose first call is gone is
-refused `operation_unknown`, as orca-ide 1.4.310 to 1.4.317 do for ever once Orca died under that call (live,
-#772); and one whose id is no UUID is refused, as Orca refuses it (the code is the fake's own).
+refused `operation_unknown`, as orca-ide 1.4.310 to 1.4.317 do for ever once Orca died under that call
+(#772); and one whose id is no UUID is refused, as Orca refuses it (the code is the fake's own).
 
 Like the real CLI, it refuses a `worker_done` without `--outcome`.
 A `send --to run:<id>`, the coordinator's to its own Run, stores the message there with its `--payload` as
-sent, as orca-ide 1.4.256 did in C5's spike (#519).
+sent, as orca-ide 1.4.256 does (#519).
 A `send --to dispatch:<id>` to a settled dispatch does what orca-ide 1.4.256's runtime does (its follow-up
 planner, then its `dispatch_inactive` check): a `status`, `dispatch` or `handoff` starts a follow-up worker,
 recorded in the state's `followUps` and answered as a worker-start receipt with no `message`, and any other

@@ -15,7 +15,7 @@ from lanefixtures import COORDINATOR, git, stop
 from resumefixtures import PARKS, coordinating, resume
 from systemfixtures import folds, write_script
 
-from steward import cli, doctor, init
+from steward import agenttmp, cli, doctor, init, lanerecord
 from steward.memory import claude_memory
 
 # The fixtures of resume's tests
@@ -50,6 +50,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
     lab.set_behaviour(PARKS)
     lane = lab.started("--kind", "author", "--issue", "472")
     branch = f"steward/{lane.lower()}"
+    lanerecord.update_record(old, lane, keep_scratch=True)  # as a retire told to keep its folder records it
     try:
         # Handed off to stay here: the lane parked, with no device to sync to, and the lease kept
         syncthing.connected = False
@@ -60,6 +61,8 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         assert cli.main(["handoff", "--here", "--park"]) == 0
         out = capsys.readouterr().out
         assert "lease: kept by this host, as the project stays on this machine\n" in out
+        (parked,) = [line for line in out.splitlines() if line.startswith(f"lanes: parked {lane} at ")]
+        assert f", its folder {agenttmp.own_tmp(old, lane)} kept as asked (" in parked
         assert [row[:2] for row in syncthing.patched] == [("projects", True)]  # before the `mv`
         head = git("rev-parse", branch, cwd=lab.origin)
         os.rename(old, new)
@@ -124,6 +127,11 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         report = doctor.diagnose(None, dict(os.environ), new)
         assert report["ok"], [each for each in report["checks"] if each["status"] == "FAIL"]
         assert moved() == [("OK", f"{new} moved from {old}; nothing here leads there")]
+        # The folder a retire kept is named where it is now, and goes by the step doctor gives (#892)
+        (left,) = [each["detail"] for each in report["checks"] if each["name"] == "lane.tmp"]
+        own = agenttmp.own_tmp(new, lane)
+        assert f"its folder {own} kept as asked" in left and f"retire {lane} --drop-scratch` deletes" in left
+        assert cli.main(["lane", "retire", lane, "--drop-scratch"]) == 0 and not own.exists()
         # The parked lane starts again at the new path
         redone = steward("lane", "redispatch", lane, cwd=new)
         assert redone.returncode == 0, redone.stderr

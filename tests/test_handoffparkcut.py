@@ -12,6 +12,7 @@ from leasefixtures import commit, read
 from systemfixtures import Cut, cut
 
 from steward import (
+    agenttmp,
     cli,
     expect,
     handoff,
@@ -89,6 +90,7 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
     lane = lab.started("--kind", "author")
     branch, worktree = f"steward/{lane.lower()}", Path(lanerecord.record(lab.root, lane)["worktree"])
     lab.wait_kind(lane, "lane.heartbeat")
+    lanerecord.update_record(lab.root, lane, keep_scratch=True)  # as a retire told to, then refused, left it
     monkeypatch.setattr(handoffpark, "PARK_WAIT", WAIT)
     # The lane finishes only once a park waits for it, after it decided whom to tell: so a run again after the
     # tell finds it live
@@ -130,7 +132,7 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
         (report,) = [event["id"] for event in lab.events(lane) if event["kind"] == "report.opened"]
         assert parked == {"head": git("rev-parse", branch, cwd=lab.origin), "report": report}
         assert f"parked: {lane}:{lanerecord.record(lab.root, lane)['started']}" in commit(lab.origin)[1]
-        assert not os.path.lexists(worktree)
+        assert not os.path.lexists(worktree) and agenttmp.own_tmp(lab.root, lane).is_dir()
         query = "SELECT state FROM expectations WHERE lane = ?"
         assert read(lab.root, lambda connection: [row[0] for row in connection.execute(query, (lane,))]) == [
             "closed"

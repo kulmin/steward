@@ -36,9 +36,7 @@ def unrecorded(root: Path, lane: str, launch: Mapping | None) -> bool:
     """Whether a park (`laneretire.retire`) recorded on this host's launch record, `launch`, the tip it
     checked, and the log holds no `lane.parked` of root's for the lane yet: a park cut off before its event,
     which `laneretire._parked` records."""
-    return bool(launch and launch.get("parked")) and not any(
-        row["kind"] == "lane.parked" and row["actor"] == "root" for row in lanes.history(root, lane)
-    )
+    return bool(launch and launch.get("parked")) and not lanes.logged(root, lane, "lane.parked")
 
 
 class Redispatch(NamedTuple):

@@ -89,7 +89,8 @@ def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> int:
     for line in err.decode(errors="replace").splitlines():
         print(log.inert(f"{name}: {line}"), file=sys.stderr)
     for line in out.decode(errors="replace").splitlines():
-        print(log.inert(line))
+        # A retire's line on the lane's folder (`laneremove.folder`): its path and command are that machine's
+        print(log.inert(f"{name}: {line}" if ", its folder " in line else line))
     if child.returncode == CUT:
         again, gone = "the same command", ""
         if words[0] == "retire":  # maybe an ack's (`inboxack`), which names no command to run again

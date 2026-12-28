@@ -120,6 +120,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "a submodule steward cannot check (one git did not check out, or whose URL names no GitHub repo), "
         "until you remove it "
         "yourself; otherwise the worktree is removed, its clean submodules with it, and the lane retired. "
+        "The lane's scratch folder is deleted too, unless this or an earlier retire was told --keep-scratch. "
         "A lane whose "
         "start may have launched an agent that nothing on record here names is refused, and one whose "
         "agent steward could not stop (tmux or Orca failed, or Orca kept its terminal with none on record "
@@ -139,6 +140,22 @@ def configure(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="only record it: for a lane with no launch record here, once you stopped it and removed its "
         "worktree, or one on another machine that is gone for good",
+    )
+    scratch = retire.add_mutually_exclusive_group()
+    scratch.add_argument(
+        "--keep-scratch",
+        action="store_true",
+        default=None,
+        help="leave the lane's scratch folder for whoever goes on with its work, and say where it is; only "
+        "--drop-scratch deletes it then",
+    )
+    scratch.add_argument(
+        "--drop-scratch",
+        action="store_false",
+        dest="keep_scratch",
+        default=None,
+        help="delete the scratch folder --keep-scratch left, once nothing in it is needed, on the machine "
+        "that ran the lane, as any other refuses; a lane not retired yet is retired as without it",
     )
     retire.add_argument(
         "--hosted",

@@ -175,7 +175,8 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
                     "at a project, so with one around it .stignore would lose its lines and what they "
                     f"exclude would sync; {step}"
                 )
-    ours = syncblock.ignores(blocks, others)
+    own = syncrules.blocked(projects, blocks)
+    ours = syncblock.ignores(own, others)
     lines = ours.split("\n")  # the block alone, which has no include
     for found in roots:
         names = found.relative_to(projects).parts
@@ -193,7 +194,7 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
                 )
             )
             raise Refusal(*excludes.marked("The line", Written(lines[decided[0]])))
-    return roots, kept, syncblock.stignore(file, kept, [*syncrules.blocked(blocks), *stays], others, ours)
+    return roots, kept, syncblock.stignore(file, kept, [*own, *stays], others, ours)
 
 
 def _reached(projects: Path, root: Path, roots: list[Path]) -> None:
@@ -212,13 +213,7 @@ def _stays(projects: Path, here: Path, at: PurePosixPath) -> bool:
     the root nor above it, nor in a project but as that one's own, as either would hide what syncs."""
     if here.is_relative_to(projects / at):
         return False
-    # Steward's own names too may be on the disk in another case (`Local`), which a Mac opens as steward's
-    form = filesystem.folded(str(at))
-    owners = {
-        up
-        for up in at.parents
-        if form in {filesystem.folded(str(own)) for own in syncrules.blocked({up: [at.name]})}
-    }
+    owners = {up for up in at.parents if at in syncrules.blocked(projects, {up: [at.name]})}
     inside = {up for up in at.parents if filesystem.probe(stat.S_ISREG, projects / up / "project.toml")}
     return bool(owners) and inside <= owners
 
@@ -245,11 +240,11 @@ def added(projects: Path, root: Path, *, new: bool = False) -> tuple[dict[Path |
         with _left_out(left, root):
             _reached(projects, root, roots)
     blocks, others = _blocks(projects, roots, others, named, faults)
-    text = syncblock.stignore(path, kept, [], others, syncblock.ignores({}, others)) if has is None else kept
+    text = syncblock.stignore(path, kept, [], others, syncblock.ignores([], others)) if has is None else kept
     for at in sorted(blocks):
         with _left_out(faults, projects / at):
             unlinked(projects / at, blocks[at])
-            text = syncblock.stignore(path, text, syncrules.blocked({at: blocks[at]}))
+            text = syncblock.stignore(path, text, syncrules.blocked(projects, {at: blocks[at]}))
     lets_in = syncblock.unproven(
         path, ignorefile.lines_of(text), ignorefile.paths(syncblock.block(path, text))
     )
@@ -283,7 +278,7 @@ def _blocks(
                 ) from None
             blocks.setdefault(PurePosixPath(*found.relative_to(projects).parts), set()).update(names)
     # a clone a project lists has its line there, `steward`'s before it syncs
-    listed = set(syncrules.blocked(blocks))
+    listed = set(syncrules.blocked(projects, blocks))
     paths = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
     return blocks, [path for path in paths if path not in listed]
 

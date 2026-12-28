@@ -18,7 +18,7 @@ from systemfixtures import write_script
 from steward import project, resumesync
 from steward.memory import claude_memory
 from steward.syncblock import BEGIN, END, OTHERS, ignores
-from steward.syncrules import TREE
+from steward.syncrules import TREE, blocked
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
@@ -200,10 +200,10 @@ def test_a_resume_excludes_from_the_sync_what_it_makes_before_it_makes_it(lab, t
     assert seen.read_text().split() == ["4", "4"] and (taker / "src" / "app" / ".git").is_dir()
 
 
-def test_a_projects_block_at_the_top_of_projects_is_anchored_there():
+def test_a_projects_block_at_the_top_of_projects_is_anchored_there(tmp_path):
     # A project.toml in ~/Projects itself, which the scan takes as a project: its lines name `/local`, as
     # Syncthing matches no `/./local`
-    block = ignores({PurePosixPath(): {"app"}}, [])
+    block = ignores(blocked(tmp_path, {PurePosixPath(): {"app"}}), [])
     assert "\n/.git\n/.git.partial\n/src/app\n/src/.app.clone\n/local\n" in block and "/./" not in block
 
 

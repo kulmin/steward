@@ -1,7 +1,7 @@
 """Steward's own sync rules (DESIGN §6.3): `~/Projects`, the Syncthing folder that holds every project
 (`projects`), what of a project's root they keep out of the sync (`excluded`, and `blocked` by its path
-there), what of it the next machine needs (`needed`), and Syncthing's own names, its conflict copies among
-them (`own`, `original`)."""
+there, as the disk spells it, `spelled`), what of it the next machine needs (`needed`), and Syncthing's own
+names, its conflict copies among them (`own`, `original`)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import re
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
 
-from steward import ignorefile, samefile
+from steward import filesystem, ignorefile, samefile
 from steward.refusals import Marked, Written
 
 # §6.3's whole-tree exclusions, which `.stignore` writes first: each name at any depth (`(?d)**/<name>`), and
@@ -104,15 +104,23 @@ def own(name: str) -> bool:
     )
 
 
-def blocked(blocks: Mapping[PurePosixPath, Collection[str]]) -> list[PurePosixPath]:
-    """What each project's block excludes (`blocks`: its path under ~/Projects and the names of its repos),
-    project by project: its root's `.git` and the name it is made in, its listed clones under `src/`, each
-    beside the name it is made in, and its `local`. A repo's name is config.NAME's, so no `/` among them."""
+def blocked(top: Path, blocks: Mapping[PurePosixPath, Collection[str]]) -> list[PurePosixPath]:
+    """What each project's block excludes (`blocks`: its path under `top`, ~/Projects, and the names of its
+    repos), project by project, each as the disk spells it (`spelled`): its root's `.git` and the name it is
+    made in, its listed clones under `src/`, each beside the name it is made in, and its `local`. A repo's
+    name is config.NAME's, so no `/` among them."""
     return [
-        path / name
+        spelled(top, path / name)
         for path, repos in sorted(blocks.items())
         for name in (".git", ROOT_STAGING, *(f"src/{clone}" for clone in _clones(sorted(repos))), "local")
     ]
+
+
+def spelled(top: Path, at: PurePosixPath) -> PurePosixPath:
+    """The path `at` under `top` as the disk spells it (`filesystem.spelled`), as given where nothing is
+    there: the one spelling steward's block has a path in. A disk that folds case opens a folder by another
+    spelling too, so only the disk tells whether two are one folder, never their text (#894)."""
+    return PurePosixPath(filesystem.spelled(top, at.parts).relative_to(top))
 
 
 def _clones(repos: Collection[str]) -> list[str]:

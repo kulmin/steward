@@ -10,7 +10,7 @@ import os
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 
-from steward import filesystem, ignorefile, samefile, syncrules
+from steward import ignorefile, samefile, syncrules
 from steward.refusals import Marked, Refusal, Refused, Written
 
 # The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
@@ -19,14 +19,12 @@ END = b"// steward: its block ends; every line outside the block is the owner's,
 OTHERS = "// 3. each other git checkout under ~/Projects, whole"  # the projects' own lines come before it
 
 
-def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[PurePosixPath]) -> str:
+def ignores(own: Collection[PurePosixPath], others: Collection[PurePosixPath]) -> str:
     """Steward's block of `~/Projects/.stignore`, as §6.3 generates it from `syncrules.excluded`'s rules,
     which init writes between its marker lines (`stignore`): the whole-tree exclusions first,
-    every `.git` among them, then each project's block (`blocks`: its path under ~/Projects and the names of
-    its repos), its root's `.git` and the name it is made in, its listed clones under `src/`, each beside the
-    name it is made in, and its `local`, then each other checkout under ~/Projects whole (`others`). It has no
-    `!` include, so nothing comes back into what an exclusion drops. Each name is written literally, each
-    character Syncthing reads as a pattern's escaped."""
+    every `.git` among them, then the projects' `own` paths (`syncrules.blocked`), then each other checkout
+    under ~/Projects whole (`others`). It has no `!` include, so nothing comes back into what an exclusion
+    drops. Each name is written literally, each character Syncthing reads as a pattern's escaped."""
     lines = [
         "// 1. whole-tree exclusions, all before any `!` line",
         *(f"(?d)**/{name}" for name in syncrules.TREE),
@@ -34,7 +32,7 @@ def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[
         *(f"**/*{suffix}" for suffix in syncrules.SUFFIXES),
         "// 2. each project's block",
     ]
-    lines += map(ignorefile.literal, syncrules.blocked(blocks))
+    lines += map(ignorefile.literal, own)
     lines += [OTHERS, *map(ignorefile.literal, sorted(others))]
     return "\n".join(lines) + "\n"
 
@@ -116,7 +114,8 @@ def keeps(projects: Path, root: Path, repos: Collection[str], text: bytes) -> No
         projects / ".stignore",
         PurePosixPath(*syncrules.under(projects, root).relative_to(projects).parts),
     )
-    for _, refusal in unproven(path, ignorefile.lines_of(text), syncrules.blocked({at: repos}), whole=False):
+    own = syncrules.blocked(projects, {at: repos})
+    for _, refusal in unproven(path, ignorefile.lines_of(text), own, whole=False):
         raise refusal
 
 
@@ -149,11 +148,15 @@ def block(path: Path, text: bytes) -> list[str] | None:
 def current(path: Path, kept: bytes, text: bytes) -> bool:
     """Whether steward's block in `kept`, what the `.stignore` at `path` holds, does what the one in `text`
     does, as a person's init would write it (`syncplan.planned`): it lacks no line of it, and one more is a
-    project's (`listed`) of a path gone from this disk, never a checkout's, which keeps out a new project
-    there."""
+    project's (`listed`) of a path gone from this disk, or one it has as the disk spells it now, never a
+    checkout's, which keeps out a new project there."""
     has, now = (set(block(path, each) or ()) for each in (kept, text))
-    gone = {ignorefile.literal(at) for at in listed(path, kept) if on_disk(path.parent, at) != at}
-    return now <= has <= now | gone
+    harmless = {
+        ignorefile.literal(at)
+        for at in listed(path, kept)
+        if (here := on_disk(path.parent, at)) is None or ignorefile.literal(here) in now
+    }
+    return now <= has <= now | harmless
 
 
 def dropped(path: Path, kept: bytes, text: bytes) -> Iterator[tuple[str, bool]]:
@@ -169,12 +172,9 @@ def dropped(path: Path, kept: bytes, text: bytes) -> Iterator[tuple[str, bool]]:
 
 
 def on_disk(top: Path, at: PurePosixPath) -> PurePosixPath | None:
-    """The path `at` of a line of the block, under `top`, as the disk spells it now (`filesystem.spelled`);
-    None where nothing is there. A filesystem that folds case opens a folder by its old name too after a
-    rename in case only, so a line that is there by its text alone may name no folder's name (#894)."""
-    if not os.path.lexists(top / at):
-        return None
-    return PurePosixPath(filesystem.spelled(top, at.parts).relative_to(top))
+    """The path `at` of a line of the block, under `top`, as the disk spells it now (`syncrules.spelled`);
+    None where nothing is there."""
+    return syncrules.spelled(top, at) if os.path.lexists(top / at) else None
 
 
 def listed(path: Path, text: bytes) -> list[PurePosixPath]:
@@ -194,7 +194,7 @@ def unlisted(root: Path, environ: Mapping[str, str]) -> set[PurePosixPath]:
         return set()
     at, path = PurePosixPath(*syncrules.under(top, root).relative_to(top).parts), top / ".stignore"
     text = ignorefile.held(path)
-    clones = [each for each in listed(path, text) if each.parent == at / "src"]
+    clones = [each for each in listed(path, text) if each.parent == syncrules.spelled(top, at / "src")]
     return {
         each.relative_to(at)
         for each in clones

@@ -6,12 +6,20 @@ import os
 import re
 import shutil
 import threading
+from pathlib import PurePosixPath
 
 import pytest
 from initfixtures import QUOTED, block_of, ours, put, synced_in, unattended
 from rootfixtures import initialised
+from systemfixtures import folds
 
-from steward import init, refusals, safefiles, syncblock, syncplan
+from steward import config, doctorsetup, init, refusals, safefiles, syncblock, syncplan
+
+
+def recased(at, name):
+    """Rename `at` to `name`, its own in another case, by a step between, as Linux renames nothing between two
+    names of one directory."""
+    at.rename(at.with_name("step")).rename(at.with_name(name))
 
 
 def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_this_disk(
@@ -89,17 +97,81 @@ def test_a_project_renamed_in_case_only_has_its_lines_in_the_new_spelling_alone(
     synced_in(projects / "gone")
     assert init.init(root, dict(os.environ)) == 0
     synced_in(other)
-    os.rename(other, projects / "step")  # Linux renames nothing between two names of one directory
-    os.rename(projects / "step", projects / "Other")
+    recased(other, "Other")
     (projects / "gone" / "project.toml").unlink()
-    os.rename(projects / "gone" / "local", projects / "step")
-    os.rename(projects / "step", projects / "gone" / "Local")
+    recased(projects / "gone" / "local", "Local")
     capsys.readouterr()
     kept = ["/Other/src/old", "/gone/Local"]
     for _ in range(2):
         assert init.init(root, dict(os.environ)) == 0
         assert sorted(ours(projects)) == sorted([*block_of("app"), *block_of("Other"), *kept])
     assert "still on this disk" not in capsys.readouterr().out
+
+
+@pytest.mark.folding
+def test_a_live_project_s_folder_in_another_case_has_one_line_that_every_later_look_agrees_with(
+    isolated_env, made, shared, folding
+):
+    # Its lines were made in project.toml's spelling, those the block had in the disk's: two for one clone
+    projects = isolated_env / "Projects"
+    root, other = initialised(projects / "app", made), projects / "other"
+    put(other / "Src" / "Web")
+    put(other / "Local")
+    synced_in(other, "web")
+    lines = ["/.git", "/.git.partial", "/Src/Web", "/Src/.web.clone", "/Local"]
+    for _ in range(2):
+        assert init.init(root, dict(os.environ)) == 0
+        syncplan.keep_out(other, config.load(other), os.environ)  # as `lane start` there does
+        assert ours(projects) == [*block_of("app"), *(f"/other{line}" for line in lines)]
+        assert doctorsetup.sync(root, dict(os.environ)) == []
+    # A handoff asks nothing of the clone, which does not sync
+    assert PurePosixPath("Src", "Web") in syncblock.unlisted(other, os.environ)
+
+
+@pytest.mark.folding
+def test_doctor_fails_on_a_line_in_an_old_spelling_only_where_it_keeps_out_what_is_to_sync(
+    isolated_env, made, shared, capsys, folding
+):
+    projects = isolated_env / "Projects"
+    root, team = initialised(projects / "app", made), projects / "acme" / "team"
+    for project in (projects / "other", team):
+        put(project / "local")
+        synced_in(project)
+    assert init.init(root, dict(os.environ)) == 0
+    # The write no person ran adds the lines in the new spelling and leaves the old ones, which hide no more
+    recased(projects / "other", "Other")
+    unattended(root)
+    assert {"/other/local", "/Other/local"} <= set(ours(projects))
+    assert doctorsetup.sync(root, dict(os.environ)) == []
+    # What was a project is reference code of the one around it now, which a Mac's old line still keeps here
+    (team / "project.toml").unlink()
+    recased(team, "Team")
+    synced_in(team.parent)
+    unattended(root)
+    [(said,)] = doctorsetup.sync(root, dict(os.environ))
+    assert "lacks steward's block as steward writes it now" in said
+    capsys.readouterr()
+    assert init.init(root, dict(os.environ)) == 0
+    assert "/acme/team/local, which is still on this disk and syncs from now on" in capsys.readouterr().out
+    assert doctorsetup.sync(root, dict(os.environ)) == []
+
+
+@pytest.mark.folding  # no `folding` fixture: it holds on any disk, and CI's casefold step runs it too
+def test_a_folder_that_differs_in_case_from_a_project_s_src_is_that_one_only_where_the_disk_folds_case(
+    isolated_env, made, shared, capsys, tmp_path
+):
+    projects = isolated_env / "Projects"
+    root, inner = initialised(projects / "app", made), projects / "foo" / "Src"
+    put(inner / "local")
+    synced_in(inner)
+    assert init.init(root, dict(os.environ)) == 0
+    (inner / "project.toml").unlink()
+    synced_in(projects / "foo")
+    capsys.readouterr()
+    assert init.init(root, dict(os.environ)) == 0
+    one = folds(tmp_path)  # so `foo/Src/local` is a clone of foo's own, no longer listed
+    syncs = "/foo/Src/local, which is still on this disk and syncs from now on" in capsys.readouterr().out
+    assert ("/foo/Src/local" in ours(projects), syncs) == (one, not one)
 
 
 @pytest.mark.parametrize("at", ["gone/src/x", "gone/src/x/proj"])

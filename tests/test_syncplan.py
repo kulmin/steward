@@ -11,7 +11,13 @@ import pytest
 from initfixtures import QUOTED, block_of, ours, put, synced_in, unattended
 from rootfixtures import initialised
 
-from steward import init, refusals, safefiles, syncblock, syncplan
+from steward import dispatch, doctorsetup, init, refusals, safefiles, syncblock, syncplan
+
+
+def recased(at, name):
+    """Rename `at` to `name`, its own in another case, by a step between, as Linux renames nothing between two
+    names of one directory."""
+    at.rename(at.with_name("step")).rename(at.with_name(name))
 
 
 def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_this_disk(
@@ -48,12 +54,14 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     assert "is as steward writes it" not in (said := capsys.readouterr().out)
     assert f"run `steward init {root}`, which adds each other checkout" in said
     assert "/new" not in ours(projects)
+    # A damaged line of a name no disk holds goes as that of any path that is not there
+    path.write_bytes(path.read_bytes().replace(b"\n/app/local\n", b"\n/app/local\n/a\0b/local\n"))
     assert init.init(root, dict(os.environ)) == 0
     kept, late = ["/other/src/web"], block_of("late")
     planned = [*block_of("acme/local"), *block_of("app"), *late, *block_of("other"), *kept, "/beside", "/new"]
     assert ours(projects) == planned
     clones = ["/other/src/api", "/other/src/.api.clone", "/other/src/.web.clone"]
-    dropped = [*clones, "/acme/local", "/beside/in", "/gone"]
+    dropped = ["/a\\x00b/local", *clones, "/acme/local", "/beside/in", "/gone"]
     said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("dropped ")]
     syncs = said.pop()  # the one whose files are still here and no project: it syncs, as reference code
     assert said == [f"dropped from steward's block: {line}" for line in dropped]
@@ -71,6 +79,56 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     others = ["/beside", "/new", "/other"]
     assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, *others]
     assert path.read_bytes().endswith(syncblock.END + b"\n" + QUOTED)
+
+
+@pytest.mark.folding
+def test_a_project_renamed_in_case_only_has_its_lines_in_the_new_spelling_alone(
+    isolated_env, made, shared, monkeypatch, capsys, folding
+):
+    # A disk that folds case, as on macOS, still opens the old name, so each old line stayed beside its new
+    # one (#894). The clone of a repo taken off project.toml since keeps one line, in a `src` renamed too.
+    # Steward runs from the project's other clone, by a launcher that still has the old path.
+    projects = isolated_env / "Projects"
+    root, other = initialised(projects / "app", made), projects / "other"
+    for made_there in ("src/steward", "src/old", "local"):
+        put(other / made_there)
+    monkeypatch.setattr(dispatch, "CHECKOUT", other / "src" / "steward")
+    synced_in(other, "steward", "old")
+    assert init.init(root, dict(os.environ)) == 0
+    recased(other / "src", "Src")
+    recased(other, "Other")
+    unattended(root)  # adds each line in the new spelling
+    synced_in(other, "steward")
+    capsys.readouterr()
+    for _ in range(2):
+        assert init.init(root, dict(os.environ)) == 0
+        assert ours(projects) == [*block_of("Other", "steward"), *block_of("app"), "/Other/src/old"]
+        assert doctorsetup.sync(root, dict(os.environ)) == []
+    assert "still on this disk" not in capsys.readouterr().out
+
+
+@pytest.mark.folding
+def test_doctor_fails_on_a_line_in_an_old_spelling_only_where_it_keeps_out_what_is_to_sync(
+    isolated_env, made, shared, folding
+):
+    projects = isolated_env / "Projects"
+    root, team = initialised(projects / "app", made), projects / "acme" / "team"
+    for project in (projects / "other", team):
+        put(project / "local")
+        synced_in(project)
+    assert init.init(root, dict(os.environ)) == 0
+    # The write no person ran adds the lines in the new spelling and leaves the old ones, which hide no more
+    recased(projects / "other", "Other")
+    unattended(root)
+    assert {"/other/local", "/Other/local"} <= set(ours(projects))
+    assert doctorsetup.sync(root, dict(os.environ)) == []
+    # What was a project is reference code of the one around it now, which on macOS the old line keeps here
+    (team / "project.toml").unlink()
+    recased(team, "Team")
+    synced_in(team.parent)
+    unattended(root)
+    [(said,)] = doctorsetup.sync(root, dict(os.environ))
+    assert "lacks steward's block as steward writes it now" in said
 
 
 @pytest.mark.parametrize("at", ["gone/src/x", "gone/src/x/proj"])

@@ -12,7 +12,7 @@ import subprocess
 import leasefixtures
 import pytest
 from helpers import CHECKOUT, steward
-from lanefixtures import git, hold
+from lanefixtures import CHOSEN, git, hold
 from leasefixtures import OTHER, SINCE, T0, at, crashed, host, logged_leases, machine
 from systemfixtures import write_script
 
@@ -97,7 +97,7 @@ def test_every_change_of_this_host_s_its_log_lacks_is_logged_once_however_many(l
 
 
 HOLDER_ONLY = {
-    "lane start": ("lane", "start", "--kind", "author", "--spec", "-"),
+    "lane start": ("lane", "start", *CHOSEN, "--kind", "author", "--spec", "-"),
     "pr ready": ("pr", "ready", "7"),
     "pr merge": ("pr", "merge", "7", "--record", "-"),
     "watch github": ("watch", "github"),

@@ -93,6 +93,7 @@ def test_a_redispatch_keeps_its_lanes_branch_after_the_project_changes_its_prefi
     environ = dict(os.environ)
     started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
     started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n")}
+    started |= {"model": "opus", "effort": "high"}
     lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
     lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
     lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")

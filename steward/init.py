@@ -221,12 +221,10 @@ timezone = "{local_timezone()}"
 backend = "{config.DEFAULT_BACKEND}"  # auto (orca in an Orca terminal, else plain), orca or plain
 agent = "{config.DEFAULT_AGENT}"  # claude or codex, for lanes started without --agent
 
-# The plain backend's agents. The *_args are appended to steward's own arguments for every lane.
+# The plain backend's agents; codex_model and codex_effort are also for Codex lanes on Orca and a Codex root.
 [plain]
-claude_args = []
-codex_args = []
-codex_model = ""  # Codex lanes skip ~/.codex/config.toml; empty uses Codex's built-in default model
-codex_effort = "{config.DEFAULT_CODEX_EFFORT}"
+codex_model = ""  # Codex skips ~/.codex/config.toml; empty: each lane's start names its model
+codex_effort = ""  # empty: each lane's start names its effort; a root runs on {config.DEFAULT_CODEX_EFFORT}
 
 [plain.ask_wait]  # seconds `steward lane ask` waits for a reply before it exits 3
 claude = {config.DEFAULT_ASK_WAIT["claude"]}

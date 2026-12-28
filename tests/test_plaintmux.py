@@ -15,7 +15,7 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from helpers import steward
-from lanefixtures import HAS_TMUX
+from lanefixtures import CHOSEN, HAS_TMUX
 from plainfixtures import use_tmux
 
 from steward import cli, doctor, lanelock, lanerecord, lanes, lanewatch, plainspawn, plaintmux
@@ -97,7 +97,7 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
         monkeypatch.delenv("STEWARD_TMUX")
         lab.tmux_socket.parent.mkdir(mode=0o700)
         (lab.tmp / "spec.md").write_text("Do the thing.")
-        command = ["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
+        command = ["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]
     else:
         use_tmux(monkeypatch, lab)
         lab.set_behaviour("sleep 600")
@@ -165,7 +165,9 @@ def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_t
         earlier.setattr(
             lanerecord, "update_record", lambda *args, server=None, **changes: record(*args, **changes)
         )
-        assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+        assert (
+            cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+        )
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     started = lanerecord.owned(lab.root, lane)["supervisor"]
     try:

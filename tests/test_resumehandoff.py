@@ -141,7 +141,7 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         # B takes over and lists it with the command that starts it again
         out = resume(capsys).out
         assert f"parked: the lease's release vouches for {lane}\n" in out
-        listed = f"  {lane}  author  {branch} at {head[:12]}: steward lane redispatch {lane}\n"
+        listed = f"  {lane}  author  opus, high  {branch} at {head[:12]}: steward lane redispatch {lane}\n"
         assert f"\nParked, to re-dispatch\n{listed}" in out
         assert memory(lab.taker) == [("OK", f"{linked} leads to {lab.taker / 'memory'}")]
         checks = doctor.diagnose(None, dict(os.environ), lab.taker)["checks"]

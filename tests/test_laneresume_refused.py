@@ -13,7 +13,7 @@ import threading
 import plainfixtures
 import pytest
 from helpers import TIMEOUT
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from logfixtures import T0, forge
 from rootfixtures import limit_lanes
 from startfixtures import ONE_STARTED
@@ -61,7 +61,7 @@ def test_lane_start_refuses_past_the_lane_cap_and_a_resume_takes_the_slot_of_the
 def _resume(lab, lane):
     """`lane start --resume lane`, in this process, as its patches leave it: its exit code."""
     (spec := lab.tmp / "spec.md").write_text("Do the thing.")
-    argv = ["lane", "start", "--kind", "author", "--pr", "7", "--resume", lane, "--spec", str(spec)]
+    argv = ["lane", "start", *CHOSEN, "--kind", "author", "--pr", "7", "--resume", lane, "--spec", str(spec)]
     return cli.main(argv)
 
 

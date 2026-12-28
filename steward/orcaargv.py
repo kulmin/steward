@@ -42,8 +42,8 @@ def launch_args(
     agent: str,
     servers: tuple[Server, ...],
     mcp: list[str],
-    model: str | None,
-    effort: str | None,
+    model: str,
+    effort: str,
 ) -> list[str]:
     """An Orca lane's argv, which `steward launch` runs in the lane's terminal
     (`orcastart.OrcaStart._launch`): the permission mode Orca gives the agents it launches, which a lane
@@ -60,7 +60,7 @@ def launch_args(
     `steward launch` gives it."""
     worktree = worktrees_dir(project.root) / lane
     if agent == "codex":
-        return codex_args(project, worktree, servers, mcp, model, effort)
+        return codex_args(worktree, servers, mcp, model, effort)
     ready = worktree.with_name(READY.format(lane=lane))
     hook = {
         "matcher": "startup",
@@ -68,17 +68,15 @@ def launch_args(
     }
     settings = {**NO_ASK_CLAUDE, "hooks": {"SessionStart": [hook]}}
     argv = ["claude", "--dangerously-skip-permissions", "--setting-sources", "user"]
-    argv += ["--model", model] if model else []
-    return [*argv, *(["--effort", effort] if effort else []), *claude_flags(servers, mcp, **settings)]
+    return [*argv, "--model", model, "--effort", effort, *claude_flags(servers, mcp, **settings)]
 
 
 def codex_args(
-    project: Config,
     folder: Path,
     servers: tuple[Server, ...],
     mcp: list[str],
-    model: str | None,
-    effort: str | None,
+    model: str,
+    effort: str,
     *,
     root: bool = False,
 ) -> list[str]:
@@ -86,8 +84,8 @@ def codex_args(
     config (`codexhome.codex_home`): the permission mode Orca gives the agents it launches, which the owner's
     skipped config sets too (C1, #512), the features that bring in servers off (`plainargv.NO_SERVERS_CODEX`),
     the role's servers (`mcp`), the question tools off, `folder` trusted by the one override that skips
-    Codex's trust dialog and writes no trust record, and the model and effort the skipped user config would
-    have set, project.toml's unless given. A lane's has each server its checkout's tracked
+    Codex's trust dialog and writes no trust record, and the model and effort, which the skipped user config
+    would have set. A lane's has each server its checkout's tracked
     `.codex/config.toml` names disabled (`_disabled_tracked`); the `root`'s has the servers a plain `codex`
     there starts (#649): the owner's user servers, by the profile in its home (`codexhome.owner_servers`), and
     those of its own `.codex/config.toml`, left on, refused only where one is named as a server of the set."""
@@ -97,11 +95,11 @@ def codex_args(
         NO_ASK_CODEX,
         *_disabled_tracked(folder, {server.name for server in servers}, root=root),
         f"projects={{{trusted}}}",
-        f"model_reasoning_effort={effort or project.codex_effort}",
+        f"model_reasoning_effort={effort}",
     ]
     argv = ["codex", "--dangerously-bypass-approvals-and-sandbox", *plainargv.NO_SERVERS_CODEX, *mcp]
     argv += ["-p", codexhome.OWNER] if root else []
-    argv += ["-m", model or project.codex_model] if model or project.codex_model else []
+    argv += ["-m", model] if model else []  # a root's may be Codex's own
     return [*argv, *(argument for setting in settings for argument in ("-c", setting))]
 
 

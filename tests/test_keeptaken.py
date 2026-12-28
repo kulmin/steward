@@ -8,7 +8,7 @@ import keepfixtures
 import pytest
 from helpers import steward
 from keepfixtures import author, ref, told, work
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from systemfixtures import write_script
 
 from steward import blobs, cli, gitrun, lanerecord
@@ -189,7 +189,7 @@ def test_saved_work_outlives_a_start_cut_off_before_it_filled_the_tree(lab, caps
     with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
         patched.setattr(gitrun, "git", cut_off)
         patched.chdir(lab.root)
-        cli.main(["lane", "start", "--kind", "author", *resume, "--spec", str(lab.tmp / "spec.md")])
+        cli.main(["lane", "start", *CHOSEN, "--kind", "author", *resume, "--spec", str(lab.tmp / "spec.md")])
     (second,) = set(lanerecord.records(lab.root)) - {first}
     assert steward("lane", "retire", second, cwd=lab.root).returncode == 0 and ref(lab, first) == saved
     _, tree = author(lab, "true", *resume)

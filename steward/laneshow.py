@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from steward import cache, lanerecord, lanes, log, plaintmux, shapes
+from steward import cache, lanemodel, lanerecord, lanes, log, now, plaintmux, shapes
 from steward.refusals import Refused
 
 
@@ -23,9 +23,9 @@ def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         print(json.dumps(rows, indent=2))
         return 0
     for row in rows:  # a lane.started may lack any of these (#483)
-        where = f"PR #{row['pr']}" if row["pr"] else row["branch"] or "-"
         kind, repo, agent = (row[key] or "-" for key in ("kind", "repo_id", "agent"))
-        line = f"{row['id']}  {kind:<11}  {row['status']:<8}  {repo}  {where}  {agent}"
+        line = f"{row['id']}  {kind:<11}  {row['status']:<8}  {repo}  {now.where(row)}  {agent}"
+        line += f"  {lanemodel.shown(row)}"
         print(log.shown(line))
     return 0
 

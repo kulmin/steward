@@ -116,9 +116,8 @@ class Config(NamedTuple):
     machines: tuple[Machine, ...]
     backend: str
     agent: str
-    claude_args: tuple[str, ...]
-    codex_args: tuple[str, ...]
-    # Codex lanes skip the user config, so steward passes the model (empty: Codex's own default) and effort.
+    # A Codex agent skips the user config, so steward passes its model and effort: a lane's unless its start
+    # names others, which it must where these are empty (`lanemodel.chosen`), and the root's.
     codex_model: str
     codex_effort: str
     ask_wait: dict[str, int]
@@ -388,10 +387,8 @@ def load(root: Path) -> Config:
         machines=tuple(machines),
         backend=dispatch.choice("backend", BACKENDS, DEFAULT_BACKEND),
         agent=dispatch.choice("agent", AGENTS, DEFAULT_AGENT),
-        claude_args=plain.strings("claude_args"),
-        codex_args=plain.strings("codex_args"),
         codex_model=plain.get("codex_model", str, ""),
-        codex_effort=plain.get("codex_effort", str, DEFAULT_CODEX_EFFORT),
+        codex_effort=plain.get("codex_effort", str, ""),
         ask_wait=ask_wait,
         allowed_tools={kind: tools.strings(kind, DEFAULT_ALLOWED_TOOLS[kind]) for kind in LANE_KINDS},
         rules={kind: rules.strings(kind) for kind in LANE_KINDS},

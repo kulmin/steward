@@ -4,7 +4,6 @@ servers and the owner's, a Codex root's home, login and notes, and no question t
 import itertools
 import json
 import os
-import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -94,7 +93,7 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)
     text = text.replace('codex_model = ""', 'codex_model = "gpt-test"', 1)
-    toml.write_text(re.sub(r"codex_effort = \"\w+\"", 'codex_effort = "low"', text, count=1))
+    toml.write_text(text)
     with (project / ".codex" / "config.toml").open("a") as tracked:
         tracked.write(
             '\n[mcp_servers.tracked]\nurl = "https://tracked.example/mcp"\n'
@@ -124,9 +123,11 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     stale = codexhome.codex_home(project, "root") / "owner.config.toml"
     stale.parent.mkdir(parents=True)
     stale.write_text('mcp_servers.stale = {url = "https://stale.example"}\n')
-    for _ in range(2):
+    for effort in ("medium", "low"):  # as init leaves project.toml, with no effort, then with one
         started = steward("root", "--agent", "codex", cwd=checkout)
         assert started.returncode == 0, started.stderr
+        assert f"model_reasoning_effort={effort}\n" in called.read_text()
+        toml.write_text(text.replace('codex_effort = ""', 'codex_effort = "low"'))
     cwd, home, *argv = called.read_text().splitlines()
     assert Path(cwd) == project and home == str(codexhome.codex_home(project, "root"))
     assert sorted(os.listdir(home)) == ["AGENTS.md", "auth.json", "owner.config.toml"]
@@ -136,7 +137,7 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     assert argv[argv.index("-p") + 1] == "owner" and "TOKEN" not in json.dumps(argv)
     assert argv[argv.index("-m") + 1] == "gpt-test"
     given = [value for option, value in itertools.pairwise(argv) if option == "-c"]
-    assert noask.NO_ASK_CODEX in given and "model_reasoning_effort=low" in given
+    assert noask.NO_ASK_CODEX in given
     trusted = tomllib.loads(next(setting for setting in given if setting.startswith("projects=")))
     assert trusted["projects"][str(project)] == {"trust_level": "trusted"}
     overrides = tomllib.loads("\n".join(setting for setting in given if setting.startswith("mcp_servers.")))

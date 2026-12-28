@@ -26,6 +26,8 @@ from steward import (
 # The fixtures of resume's tests
 lab = resumefixtures.lab
 
+CHOSEN = {"model": "opus", "effort": "high"}  # what each parked lane's start recorded
+
 
 # How each case makes the parked lane, as root's start and park left it in the synced log and the lease's
 # release vouched for it, other than one of them: its park a lane's own (`forged`), its start naming no agent
@@ -50,7 +52,7 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
     stored = blobs.ref(brief) if state == "unsynced" else blobs.put(lab.root, brief)
     started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
     agent = "sh" if state == "malformed" else "claude"
-    started |= {"agent": agent, "spec": stored, "effort": "high"}
+    started |= {"agent": agent, "spec": stored, "model": "opus", "effort": "high"}
     started |= {"issue": 396, "base": "release"}  # a lane started from `release`, with no PR
     if state == "release":  # PR #7's branch is `feature`; `release` is at the head the lane was parked at
         git("push", "--quiet", "origin", f"{tip}:refs/heads/release", cwd=lab.seed)
@@ -121,13 +123,13 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
             fields = "\n" + steward("lane", "show", lane, cwd=lab.root).stdout
             assert "\nredispatched_as: " not in fields and "\nreport_id: " not in fields
         if state == "unparked":
-            listed = f"\n  {lane}  author  {branch}: steward lane redispatch {lane}\n"
+            listed = f"\n  {lane}  author  opus, high  {branch}: steward lane redispatch {lane}\n"
             assert listed in steward("now", cwd=lab.root).stdout
         if state not in ("moved", "backdated", "unparked"):
             return
         # Named, it is the head the new lane works on, from root's start, whatever a lane's line before it
         # says: its brief after one preamble, its kind, issue, base and effort, and the model --model names
-        redone = steward("lane", "redispatch", lane, "--head", moved, "--model", "m1", cwd=lab.root)
+        redone = steward("lane", "redispatch", lane, "--head", moved, "--model", "haiku", cwd=lab.root)
         assert redone.returncode == 0, redone.stderr
         call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
         assert git("rev-parse", "HEAD", cwd=call["cwd"]) == moved
@@ -145,8 +147,31 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
             396,
             "release",
         )
-        assert (again["model"], again["effort"]) == ("m1", "high")
+        assert (again["model"], again["effort"]) == ("haiku", "high")
         assert steward("lane", "retire", new, cwd=lab.root).returncode == 0
+    finally:
+        stop(lab)
+
+
+@pytest.mark.parametrize(
+    ("model", "refused"), [("claude-fable-5", "never on Fable"), (None, "no --model chosen")]
+)
+def test_a_redispatch_refuses_a_parked_lanes_fable_or_missing_model_until_another_is_named(
+    lab, model, refused
+):
+    lane, branch, environ = "lane_01PARKED", "steward/parked", dict(os.environ)
+    tip = git("rev-parse", "main", cwd=lab.origin)
+    git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
+    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
+    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n"), **CHOSEN, "model": model}
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    vouched(lab.root, started)
+    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+    lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
+    try:
+        said = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert said.returncode == 2 and refused in said.stderr and lab.call(1) is None
+        assert steward("lane", "redispatch", lane, "--model", "sonnet", cwd=lab.root).returncode == 0
     finally:
         stop(lab)
 
@@ -166,7 +191,7 @@ def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, 
     git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
     environ = dict(os.environ)
     started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
-    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n")}
+    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n"), **CHOSEN}
     lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
     vouched(lab.root, started)
     lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
@@ -217,7 +242,7 @@ def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, 
 def test_an_audit_of_a_pr_redispatches_at_the_head_it_started_at_wherever_its_worktree_was_as_it_parked(lab):
     lane, head = "lane_01PARKED", git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
     started = {"lane": lane, "kind": "investigate", "repo": "app", "backend": "plain", "agent": "claude"}
-    started |= {"pr": 7, "branch": None, "head": head, "spec": blobs.put(lab.root, b"Carry on.\n")}
+    started |= {"pr": 7, "branch": None, "head": head, "spec": blobs.put(lab.root, b"Carry on.\n"), **CHOSEN}
     lanes.append(lab.root, lane, "lane.started", started, dict(os.environ), by="root")
     vouched(lab.root, started)
     parked = {"head": git("rev-parse", "main", cwd=lab.origin), "report": None}
@@ -261,7 +286,7 @@ def test_a_redispatch_cut_off_after_any_of_its_writes_is_finished_by_a_run_again
     git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
     environ = dict(os.environ)
     started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
-    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n")}
+    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n"), **CHOSEN}
     lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
     vouched(lab.root, started)
     lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
@@ -325,7 +350,7 @@ def test_a_parked_gate_is_redispatched_as_a_gate_on_the_head_its_brief_names_alo
     lane, pr = "lane_01GATE", git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
     environ = dict(os.environ)
     started = {"lane": lane, "kind": "gate", "repo": "app", "backend": "plain", "agent": "claude", "pr": 7}
-    started |= {"head": pr, "spec": blobs.put(lab.root, b"Gate it.\n")}
+    started |= {"head": pr, "spec": blobs.put(lab.root, b"Gate it.\n"), **CHOSEN}
     lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
     lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
     lanes.append(lab.root, lane, "lane.parked", {"head": pr}, environ, by="root")
@@ -371,7 +396,7 @@ def test_a_parked_lane_leaves_the_remedy_for_a_moved_repository_open_to_its_own_
     git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
     environ = dict(os.environ)
     started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
-    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n")}
+    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n"), **CHOSEN}
     lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
     lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
     lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")

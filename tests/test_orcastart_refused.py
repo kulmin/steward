@@ -7,7 +7,7 @@ import orcafixtures
 import pytest
 from faketools import FIXTURES, ORCA_FAKES
 from helpers import steward
-from lanefixtures import git
+from lanefixtures import CHOSEN, git
 from orcafixtures import commands, data_of, flag, keeps, orca_calls, worker_running
 from systemfixtures import write_script
 from wording import STEP
@@ -74,7 +74,7 @@ def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkey
     monkeypatch.setattr(orcatree, "add_worktree", fails)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lab.kinds(lane) == ["lane.refused", "lane.retired"]
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
@@ -103,7 +103,7 @@ def test_a_start_that_cannot_record_its_task_fails_it_and_starts_no_worker(lab, 
     monkeypatch.chdir(lab.root)
     spec = lab.tmp / "spec.md"
     spec.write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(spec)]) == 1
+    assert cli.main(["lane", "start", *CHOSEN, "--kind", "investigate", "--spec", str(spec)]) == 1
     ((task, made),) = json.loads((lab.orca / "state.json").read_text())["tasks"].items()
     assert made["status"] == "failed" and "orchestration worker-start" not in commands(lab)
     assert f". The failed task: {task}. The Run: " in capsys.readouterr().err
@@ -139,7 +139,9 @@ def test_a_start_refused_past_its_task_by_an_error_of_steward_s_own_fails_and_na
         monkeypatch.setattr(orcaworkers, function[failing], out_of_files)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert (
+        cli.main(["lane", "start", *CHOSEN, "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    )
     ((task, made),) = json.loads((lab.orca / "state.json").read_text())["tasks"].items()
     err = capsys.readouterr().err
     assert ("No space left" if failing == "record" else "Too many open files") in err
@@ -170,7 +172,9 @@ def test_a_start_that_cannot_record_a_dispatch_orca_reported_names_it(lab, monke
     monkeypatch.setattr(lanerecord, "update_record", full)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert (
+        cli.main(["lane", "start", *CHOSEN, "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    )
     (dispatched,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]
     err = capsys.readouterr().err
     assert "No space left on device" in err and "the worker Orca started may still run" in err
@@ -200,7 +204,7 @@ def test_a_start_whose_retry_started_a_worker_records_it_whatever_failing_the_fi
     monkeypatch.setattr(orcacoordinator, "coordinator", fails)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    argv = ["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]
+    argv = ["lane", "start", *CHOSEN, "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]
     if failure == "interrupt":
         with pytest.raises(KeyboardInterrupt):
             cli.main(argv)
@@ -242,7 +246,9 @@ def test_a_start_that_cannot_bind_or_record_its_run_closes_its_terminal_and_leav
     lab.set_behaviour("exec sleep 60")
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert (
+        cli.main(["lane", "start", *CHOSEN, "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    )
     assert said in capsys.readouterr().err
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"]
@@ -291,7 +297,9 @@ def test_a_start_whose_creating_call_s_answer_steward_cannot_read_says_what_orca
     lab.set_behaviour("exec sleep 60")
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert (
+        cli.main(["lane", "start", *CHOSEN, "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    )
     err = capsys.readouterr().err
     state = json.loads((lab.orca / "state.json").read_text())
     assert f"Orca: {said} is missing or not a str{left}" in err

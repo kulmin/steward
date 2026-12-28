@@ -258,8 +258,8 @@ def codex_launch(root, git_dirs):
         session=None,
         servers=[],
         mcp=[],
-        model=None,
-        effort=None,
+        model="gpt-test",
+        effort="low",
         writes=git_dirs,
     )
 

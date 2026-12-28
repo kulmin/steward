@@ -9,6 +9,7 @@ import types
 import prfixtures
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward
+from lanefixtures import CHOSEN
 from systemfixtures import limited
 from wording import GITHUB_TOKEN, WITHHELD
 
@@ -349,7 +350,7 @@ READS = {
         ("blob", "put", "<value>"),
         "the file blob put names",
     ),
-    "lane start": from_file("lane", "start", "--kind", "author", flag="--spec"),
+    "lane start": from_file("lane", "start", *CHOSEN, "--kind", "author", flag="--spec"),
     "gate record": from_file(
         "gate", "record", "7", "--head", "0" * 40, "--verdict", "clean", flag="--body-file"
     ),

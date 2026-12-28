@@ -9,6 +9,7 @@ import time
 
 import pytest
 from helpers import CHECKOUT, soon, steward
+from lanefixtures import CHOSEN
 from logfixtures import masked
 from orcafixtures import DONE, data_of, fake_orca, orca_send, run_mailbox, taken
 
@@ -64,7 +65,7 @@ def test_the_inbox_watcher_holds_the_run_while_the_first_lanes_worker_starts(orc
     watcher = watching("inbox", lab.root, interval=0.2)
     assert watcher.line() == "START inbox -"
     start = subprocess.Popen(
-        [CHECKOUT / "bin" / "steward", "lane", "start", "--spec", "-", "--kind", "investigate"],
+        [CHECKOUT / "bin" / "steward", "lane", "start", *CHOSEN, "--spec", "-", "--kind", "investigate"],
         cwd=lab.root,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

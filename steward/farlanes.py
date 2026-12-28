@@ -27,6 +27,7 @@ from steward import (
     hostedstart,
     laneaction,
     lanelock,
+    lanemodel,
     lanerecord,
     laneretire,
     lanes,
@@ -109,18 +110,20 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if resumed or args.hosted:
         raise laneaction.UsageError("--environment takes no --resume or --hosted")
     startchecks.check_head(args)
+    project = config.load(root)
     name, brief = args.environment, cli.read(args.spec, "--spec")
+    laneaction.check_utf8(args, *OPTIONS)
     given = ((option, getattr(args, option)) for option in OPTIONS)
     words = [f"--{option}={value}" for option, value in given if value is not None]
     scrub.check(b"\n".join([*(word.encode() for word in words), brief]))
-    repo = laneaction.repo(config.load(root), args.repo)
+    request = hashlib.sha256(json.dumps([name, *words]).encode() + brief).hexdigest()
+    repo = laneaction.repo(project, args.repo)
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue, "machine": name}
     held = lease.hold(root, environ)
     if held is None:
         raise lease.Unheld("LEASE: this project has none, so no other machine starts a lane for it")
     _machine(root, name)  # and the rules read, before anything is on record
     shared = hostedstart.shared(root, args.kind)
-    request = hashlib.sha256(json.dumps([name, *words]).encode() + brief).hexdigest()
     pr, branch = None if args.kind in config.PR_READERS else args.pr, None  # the PR whose branch it works on
     if pr is not None:
         with contextlib.suppress(*log.ERRORS):  # with no clone or access here, the PR's number tells
@@ -132,6 +135,12 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         same = (each for each in sent if (record(root, each) or {}).get("request") == request)
         # Another home may have retired it by hand, and nothing would list its agent
         lane = next((each for each in same if lanes.status(root, each) != "retired"), None)
+        # A new one, or one cut off before its `lane.sent`, so before anything was sent. Any other goes on as
+        # it was sent, maybe before a start needed a model and an effort (#890)
+        new = lane is None or not lanes.history(root, lane)
+        if new:
+            _, model, effort = lanemodel.chosen(project, args)  # as there, before anything is on record
+            refs |= {"model": model, "effort": effort}
         if pr is not None:  # one sent again too: another may have taken the PR since
             lanes.untaken(root, repo.name, pr, branch, own=lane)
         # One sent again too, until the log here shows its start: its own verdict must not refuse it
@@ -140,7 +149,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if lane is None:
             lane = lanes.new_id(environ)
             rewrite(root, lane, {"machine": name, "request": request}, lambda *_: {})  # a new one
-        if not lanes.history(root, lane):  # a start cut off between the two too
+        if new:
             lanes.append(root, lane, "lane.sent", refs, environ, by="root")
     with lanelock.locked(root, lane):
         _kept(root, lane)
@@ -149,10 +158,11 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if code in (0, hostedstart.USED_UP):
             rewrite(root, lane, {"request": None})
         if code:
-            steps = ["run the same command again", f"`steward lane retire {lane}` drops this one"]
+            again, retire = "run the same command again", f"`steward lane retire {lane}`"
+            steps = f"{again}, or, to change the command, run {retire} first, which drops this one"
             if code == hostedstart.USED_UP:  # home's log may show it live, which refuses a new one on its PR
-                steps = [steps[1], f"then {steps[0]}, which makes a new id"]
-            said = f"listed as sent to {name}: once the above is done, {'; '.join(steps)}"
+                steps = f"{retire} drops this one; then {again}, which makes a new id"
+            said = f"listed as sent to {name}: once the above is done, {steps}"
             laneaction.say(args.action, said, lane=lane)
     return code
 

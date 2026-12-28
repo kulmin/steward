@@ -26,7 +26,7 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         ('[rules]\nauthor = ["style"]\ngate = ["Style"]', "rules.gate"),
         ('[rules]\nauthr = ["touch-it-move-it"]', "rules.authr"),
         ('[due]\ngate = "soon"', "due.gate"),
-        ("[plain]\nclaude_args = [1]", "plain.claude_args"),
+        ("[plain.allowed_tools]\ngate = [1]", "plain.allowed_tools.gate"),
         # Relative, it would name a tool in the caller's directory, which a lane chooses
         ('[secrets]\nsecret_tool = "bin/secret-tool"', "secrets.secret_tool"),
         ('[secrets]\nkeepassxc_cli = "bin/keepassxc-cli"', "secrets.keepassxc_cli"),

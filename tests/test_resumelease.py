@@ -76,7 +76,7 @@ def test_a_resume_cut_off_after_any_write_of_its_take_or_vouch_is_finished_by_a_
     out = resume(capsys).out
     assert park.vouched(lab.taker) == {lane: (digest, None)}
     assert f"parked: the lease's release vouches for {lane}\n" in out
-    assert f"\n  {lane}  author  {branch} at {tip[:12]}: steward lane redispatch {lane}\n" in out
+    assert f"\n  {lane}  author  no model, no effort  {branch} at {tip[:12]}: steward lane redispatch" in out
     assert commit(lab.origin)[1][2:4] == [f"host: {TAKER}", "epoch: 2"]
 
 

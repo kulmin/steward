@@ -13,6 +13,7 @@ from pathlib import Path
 import orcafixtures
 import pytest
 from helpers import steward
+from lanefixtures import CHOSEN
 from orcafixtures import answered, commands, data_of, flag, orca_calls, raw, worker_running
 from systemfixtures import write_script
 
@@ -34,7 +35,7 @@ def test_a_plain_retire_closes_the_terminal_a_refused_claude_start_could_not_clo
     monkeypatch.setattr(orcastart, "PROMPT_WAIT", 1.0)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert cli.main(["lane", "start", *CHOSEN, "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
     assert "`steward lane retire` closes" in capsys.readouterr().err
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     record = lanerecord.record(lab.root, lane)
@@ -294,8 +295,9 @@ def test_a_retire_during_the_start_waits_for_the_dispatch_and_stops_it(lab, monk
     # start's lock, so a row whose retire started after worker-start answered skips (#431).
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_DELAY", "3")
+    argv = ["lane", "start", *CHOSEN, "--spec", "-", "--kind", "investigate"]
     start = subprocess.Popen(
-        [dispatch.CHECKOUT / "bin" / "steward", "lane", "start", "--spec", "-", "--kind", "investigate"],
+        [dispatch.CHECKOUT / "bin" / "steward", *argv],
         cwd=lab.root,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

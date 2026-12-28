@@ -105,9 +105,9 @@ linked skill folder there). `~/.claude/skills/<name>` is a symlink into it.
    and never carry this or any other project's example.
 
 **Claude first, Codex parity.** Both agents use the same SKILL.md files. The differences are confined to
-labelled "Codex:" paragraphs: a gate makes its review in its own turn; model choice goes through
-`openai-docs`; a Codex root on Orca arms no watcher itself, as `steward root` arms them (C5, below). The
-parity checklist is phase 5 in §9.
+labelled "Codex:" paragraphs: a gate makes its review in its own turn; OpenAI's model guidance is found
+through `openai-docs`, while the choice of model follows the one rule; a Codex root on Orca arms no watcher
+itself, as `steward root` arms them (C5, below). The parity checklist is phase 5 in §9.
 C1 (#512, codex-cli 0.167.2, Linux) found what these name. `$code-review` is not Codex's: it can only be a skill of the user's own in `$CODEX_HOME/skills`, which only an explicit mention loads (its `allow_implicit_invocation` is
 false), and Codex's built-in review (`/review`, `codex exec review`) takes a base, a commit or the uncommitted
 changes, never a PR number. `$monitors` is a user-installed plugin's skill: with plugins off, as
@@ -1478,9 +1478,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   registration holding the branch, since the start deletes the one it made, at its real path, never through
   a link swapped in meanwhile (#277).
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
-  `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`; a lane
-  that either is missing for is refused) and the sandbox settings to Codex explicitly. The generated set is
-  the lane's role's (§7 item 4, B4): Codex's servers
+  `--effort`, which every lane's start names or is refused, #900) and the sandbox settings to Codex
+  explicitly. The generated set is the lane's role's (§7 item 4, B4): Codex's servers
   are `-c mcp_servers.<name>.…` overrides, which still load under `--ignore-user-config`,
   and an empty set gives either agent no MCP server at all, the ChatGPT apps server and the
   account's plugins included, which Codex's default features would otherwise add (§7 item 4).
@@ -3497,7 +3496,8 @@ the step.
 
 **`steward init`, run by a person, plans the block anew (`syncplan.planned`)** and prints each line that drops.
 It keeps a line of a project's own (one of the forms above) while its path is on this disk, whatever a
-`project.toml` says now, and its
+`project.toml` says now, its project's folder spelled as the disk spells it, but in the `.git` and
+`local` lines of one named `src` (`syncblock.respelled`, #894), and its
 scan enters no such path, so a lane's worktree left in a gone project's `local/` is no project. It keeps none
 that would hide what syncs: the root's own path or one above it, nor one in a project but as that project's own,
 as of a `project.toml` in its reference code, which a write took for a project while the one around it was away. A
@@ -3568,7 +3568,7 @@ nested ones such as those under `my-org/`. Until steward writes the ignore file 
 there.
 `doctor` checks that the ignore file holds the block a person's `init` would write now (`syncblock.current`):
 it FAILs, naming `steward init`, for a line the block lacks, and for any more than that but a project's own line of a
-path gone from this disk, as another may keep needed files here or let local ones out, and a gone checkout's
+path gone from this disk, or of one the block also has in the disk's spelling, as another may keep needed files here or let local ones out, and a gone checkout's
 would keep a project made at its path since from coming here. It checks that the root syncs by the
 predicate below and its folder is shared with another device, warns on a Syncthing conflict copy in
 `memory/` and FAILs on one in the log, each by resume's test of a conflict copy (`syncrules.copied`). A file
@@ -4884,9 +4884,9 @@ gate lane can reach production, and nothing records which lane had what.
        whole (`filesystem.delete`) where `local/` is a link too, the link alone, never the owner's file it
        leads to, and `doctor`'s `lane.tmp` names one a retire left. It still needs `NO_SERVERS_CODEX`, as the login's
        `apps` and `plugins` bring servers of their own. It loses what the user config set (model, effort,
-       sandbox and approval mode), so the launch passes the model and effort itself, `--model` and
-       `--effort`, else `plain.codex_model` and `plain.codex_effort` (a lane that either is missing for is
-       refused), and Orca's permission flag, `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
+       sandbox and approval mode), so the launch passes the model and effort itself, the start's `--model`
+       and `--effort` (one without either is refused, #900), and Orca's permission flag,
+       `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
      - **one owner's home, wherever steward runs.** The owner's Codex home is `$CODEX_HOME`, else
        `~/.codex` (`dispatch.owner_codex_home`), but a Codex steward runs on a home of its own, a lane's or
        the root's, has steward's in `$CODEX_HOME`. So steward hands that Codex the owner's as well, in
@@ -5098,11 +5098,13 @@ by if a specific test is even needed?"
   gates verify them. "yes adopt this rule now" (the owner, adopting `checks-in-services`)
 - Brief the property, not the mechanism. Verify a relayed finding before amplifying it.
 - Every instruction gets an outcome check with a deadline. "not read and acknowledged, but they actually do what you expect them to do in a reasonable time."
-- The coordinator picks each lane's model family and effort by its task, from the skill's table; a gate always
-  runs on the latest Opus at high effort. `lane start` refuses a start without both (a Codex lane may have them
-  from `project.toml`), and Fable for every lane, with no exception (#890). A Claude lane takes `opus`,
-  `sonnet`, `haiku` or a full id of one, and nothing else. "Fable gets a hard block, remove it everywhere",
-  "never fable"
+- For every provider's lanes the coordinator looks up that provider's own current guidance on models and
+  effort, and chooses by family, for the task; the skill's table is that guidance as it read for Claude, and a
+  gate always runs on the latest Opus at high effort. "just write it is a general rule, that it should look up
+  the AI provider guidelines and go by family". `lane start` refuses a start without both, whatever the agent
+  (#900): `plain.codex_model` and `plain.codex_effort` in `project.toml` are a Codex root's alone. It refuses
+  Fable for every lane, with no exception (#890). A Claude lane takes `opus`, `sonnet`, `haiku` or a full id
+  of one, and nothing else. "Fable gets a hard block, remove it everywhere", "never fable"
 - An inbox check is never chained with a push.
 
 **steward-lane**

@@ -81,10 +81,10 @@ def retired_tmp(root: Path, lane: str, launch: Mapping, environ: Mapping[str, st
 
 def own_env(launch: Mapping, environ: Mapping[str, str]) -> dict[str, str]:
     """What puts the temporary files of the lane's agent and its commands in its own folder (`own_tmp`), by
-    its launch record, save where that is too long for a socket's path, or an older steward made none; and
-    what stops a git of theirs outside any repository at the root's `local/`, below the root's own (#842).
-    zsh keeps its here-documents at `TMPPREFIX`, whatever `TMPDIR` says (zsh 5.9, #898), so a lane
-    with its own folder sets it there."""
+    its launch record, save where that is too long for a socket's path and no Codex sandbox needs it, or an
+    older steward made none; and what stops a git of theirs outside any repository at the root's `local/`,
+    below the root's own (#842). zsh keeps its here-documents at `TMPPREFIX`, else in /tmp, whatever `TMPDIR`
+    says (zsh 5.9, #898)."""
     above = [str(Path(launch["worktree"]).parents[1]), environ.get("GIT_CEILING_DIRECTORIES")]
     env = {"GIT_CEILING_DIRECTORIES": os.pathsep.join(filter(None, above))}
     if not launch.get("tmp_own"):

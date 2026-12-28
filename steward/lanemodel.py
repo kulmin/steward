@@ -20,7 +20,7 @@ CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # `availableModels` (2.1.358), given whole or as the sources to load, which `launch_args` leaves out
 SETS = {
     "claude": re.compile(
-        r"(?:^|\0)--(?:model|effort|fallback-model|(?:managed-)?settings|setting-sources)(?:[=\0]|$)"
+        r"(?:^|\0)--(?:model|effort|fallback-model|advisor|(?:managed-)?settings|setting-sources)(?:[=\0]|$)"
     ),
     "codex": re.compile(
         r"(?:^|\0)(?:-m|--model(?:[=\0]|$)|(?:-c|--config)[=\0]?\s*(?:model|model_reasoning_effort)\s*=)"
@@ -60,12 +60,13 @@ def chosen(project: config.Config, args: argparse.Namespace) -> tuple[str, str, 
 
 def check_extra(project: config.Config, agent: str) -> None:
     """Refuse a plain lane whose extra arguments from project.toml set a model or an effort, or can (`SETS`):
-    they come after the chosen ones and win, while the lists would show the chosen (#890)."""
+    they come after the chosen ones and win, or add a second model, while the lists would show the chosen
+    (#890)."""
     extra = project.codex_args if agent == "codex" else project.claude_args
     if SETS[agent].search("\0".join(extra)):
         raise laneaction.UsageError(
             f"plain.{agent}_args in project.toml sets a model or an effort, or names settings "
-            "that can, which would win over the lane's own: take it out there"
+            "that can, which would win over the lane's own or add a model: take it out there"
         )
 
 

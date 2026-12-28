@@ -60,6 +60,8 @@ def test_a_lane_runs_on_no_model_or_effort_nobody_chose_and_never_on_fable(given
         ("claude", ["--model", "haiku"]),
         ("claude", ["--verbose", "--effort=low"]),
         ("claude", ["--fallback-model", "fable"]),
+        ("claude", ["--advisor", "fable"]),
+        ("claude", ["--advisor=fable"]),
         ("claude", ["--settings", '{"maxEffortLevel": "low"}']),
         ("claude", ["--managed-settings", '{"availableModels": ["haiku"]}']),
         ("claude", ["--setting-sources=project"]),

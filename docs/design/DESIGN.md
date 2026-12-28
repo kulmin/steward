@@ -923,7 +923,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   lives outside the root
   (#427; 547 retired lanes' held about 610,000 inodes of a shared /tmp); a retire that keeps the lane keeps
   them, and names the folder and what it takes. One that deletes the folder names it with what it took, counted
-  for a second at most once the agent is stopped, from 1 MiB on, or whatever it took when an earlier retire
+  for a second at most once the agent is stopped, from 1 MiB on, or whatever it took when a retire that ended
   left or kept it (#892). `--keep-scratch` leaves the folder alone, for a lane that goes on with the work: the
   launch record says so before anything is stopped (`keep_scratch`), and one thing alone deletes it then,
   `lane retire` without the option, given once the lane's retire has ended (`park.retire_ended`): on record, in

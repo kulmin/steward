@@ -200,17 +200,17 @@ def retire(
         if keep_scratch:
             launch = laneremove.keep(root, lane, own)
         if launch.get("retired"):
+            said, trifle = f"{lane} is already retired", 0  # what it left or kept is named however small
             # A retire cut off between its record and its event leaves the event to this one
-            if not (logged := lanes.logged(root, lane, "lane.retired")):
+            if not lanes.logged(root, lane, "lane.retired"):
                 retired(root, lane, environ)
+                said, trifle = f"retired {lane}", laneremove.TRIFLE
             _parked(root, lane, environ)  # and a park cut off between the two, to its event
             if let_go:
                 launch = lanerecord.update_record(root, lane, keep_scratch=None)
-            # What an earlier retire left or kept, which `doctor` names (`lane.tmp`), so said however small
-            took = filesystem.disk_use(own, seconds=laneremove.WEIGHED)
-            if left := laneremove.agent_tmp(root, lane, launch, environ):
+            took = filesystem.disk_use(own, seconds=laneremove.WEIGHED, trifle=trifle)
+            if left := laneremove.agent_tmp(root, lane, launch, environ):  # `doctor` names it (`lane.tmp`)
                 raise Refused(f"{lane} is retired, but could not remove {recordable(*left[0])}")
-            said = f"{lane} is already retired" if logged else f"retired {lane}"
             return said + laneremove.folder(own, took)
         launch = laneremove.completed(root, lane, launch)
         kept = _stop(backend, lane, launch, agent_stopped)

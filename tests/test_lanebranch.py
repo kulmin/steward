@@ -252,7 +252,7 @@ def test_a_lane_starts_on_its_branch_whatever_else_has_that_short_name(lab, args
                 *["main", "trunk", "feature", "s8-viewer", "fix-inbox-orca-consumer"],
                 *["kulmin/steward-26-retire-retained", "fix-origin", "origin/main", "origin/x", "heads/main"],
                 *["team/upstream/main", "orig_head", "head", "fetch_head", "origin", "fix-login", "refs"],
-                *["patrick/fix-login", "heads", "headsup", "tags", "tagsfix", "v1", "remotes"],
+                *["my-user/fix-login", "heads", "headsup", "tags", "tagsfix", "v1", "remotes"],
                 *["remotes/origin/feature", "heads/feature", "notes", "notes/commits", "team"],
                 *["team/upstream", "origin-fix", "x/y", "stash", "bisect/bad", "bisect/good-0123abc"],
                 *["rewritten/onto", "prefetch/remotes/origin/main", "original/refs/heads/main"],

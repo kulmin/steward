@@ -10,7 +10,7 @@ import os
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 
-from steward import ignorefile, samefile, syncrules
+from steward import filesystem, ignorefile, samefile, syncrules
 from steward.refusals import Marked, Refusal, Refused, Written
 
 # The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
@@ -149,11 +149,16 @@ def block(path: Path, text: bytes) -> list[str] | None:
 def current(path: Path, kept: bytes, text: bytes) -> bool:
     """Whether steward's block in `kept`, what the `.stignore` at `path` holds, does what the one in `text`
     does, as a person's init would write it (`syncplan.planned`): it lacks no line of it, and one more is a
-    project's (`listed`) of a path gone from this disk, never a checkout's, which keeps out a new project
-    there."""
+    project's (`listed`) of a path gone from this disk, or one it has `respelled`, never a checkout's, which
+    keeps out a new project there."""
     has, now = (set(block(path, each) or ()) for each in (kept, text))
-    gone = {ignorefile.literal(at) for at in listed(path, kept) if not os.path.lexists(path.parent / at)}
-    return now <= has <= now | gone
+    top = path.parent
+    harmless = {
+        ignorefile.literal(at)
+        for at in listed(path, kept)
+        if not os.path.lexists(top / at) or ignorefile.literal(respelled(top, at)) in now
+    }
+    return now <= has <= now | harmless
 
 
 def dropped(path: Path, kept: bytes, text: bytes) -> Iterator[tuple[str, bool]]:
@@ -163,9 +168,19 @@ def dropped(path: Path, kept: bytes, text: bytes) -> Iterator[tuple[str, bool]]:
     now, lines, top = block(path, text), ignorefile.lines_of(text), path.parent
     for line in block(path, kept) or ():
         if line and line not in now and not line.startswith("//"):
-            here = [at for at in ignorefile.paths([line]) if os.path.lexists(top / at)]
+            here = [respelled(top, at) for at in ignorefile.paths([line]) if os.path.lexists(top / at)]
             code = [at for at in here if not os.path.lexists(top / at / "project.toml")]
             yield line, any(not ignorefile.proven(lines, at.parts, below=True) for at in code)
+
+
+def respelled(top: Path, at: PurePosixPath) -> PurePosixPath:
+    """The path `at` under `top`, which a line of the block names, as init writes a project's now: the
+    project's folder as the disk spells it, what is in it as given, as `syncrules.blocked` names it, and so
+    any `src` right above its last name, a project's own folder of that name too. A disk that folds case, as
+    on macOS, still opens a folder by the name it had before a rename in case only, so a line in that name
+    never goes by itself (#894)."""
+    project = at.parent.parent if at.parent.name == "src" else at.parent
+    return PurePosixPath(filesystem.spelled(top, project.parts).relative_to(top), at.relative_to(project))
 
 
 def listed(path: Path, text: bytes) -> list[PurePosixPath]:

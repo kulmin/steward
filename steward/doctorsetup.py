@@ -67,18 +67,19 @@ def root_repo(root: Path) -> tuple[str, ...]:
 def sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     """Why the root syncs to no other machine, each reason as a line's parts; none when it does (DESIGN §6.3):
     `~/Projects/.stignore` must hold steward's block as init writes it now (`syncplan.planned`), but for a
-    line of a path that is gone (`syncblock.current`), the root must sync correctly through ~/Projects
-    (`syncshare.unsynced`, the predicate init and resume decide by too), and then the Syncthing folder that
-    holds it (`handoffsync.folder_of`, which also refuses one paused or sending nothing) must load that
-    `.stignore`, in Syncthing's own words where it cannot, and be shared with another device
-    (`handoffsync.peers_of`). Each fix is named; `steward init` writes the block and makes the folder."""
+    line of a path that is gone, or of one it has in the disk's spelling too (`syncblock.current`), the root
+    must sync correctly through ~/Projects (`syncshare.unsynced`, the predicate init and resume decide by
+    too), and then the Syncthing folder that holds it (`handoffsync.folder_of`, which also refuses one paused
+    or sending nothing) must load that `.stignore`, in Syncthing's own words where it cannot, and be shared
+    with another device (`handoffsync.peers_of`). Each fix is named; `steward init` writes the block and makes
+    the folder."""
     projects, init = syncrules.projects(environ), init_step(root)
     found: list[tuple[str, ...]] = []
     try:
         path = projects / ".stignore"
         roots, kept, text = syncplan.planned(projects, root)
         if syncblock.current(path, kept, text):
-            text = kept  # what the root syncs by, the line of a path that is gone too
+            text = kept  # what the root syncs by, any such line too
         else:
             found.append((f"{path} lacks steward's block as steward writes it now; {init}",))
         folders = syncthing.rest(environ, "/rest/config/folders")

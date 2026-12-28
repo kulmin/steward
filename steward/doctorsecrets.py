@@ -16,8 +16,8 @@ from steward.config import Config
 from steward.refusals import Marked, Written
 
 # What the secret scan found in each file, in `local/`, which a file whose size, mtime and inode are unchanged
-# reuses while the scrub's patterns and the way it is read are too: a rescan of every log and blob takes over
-# a minute once they hold some 2 GB. The keys before `found`, the last, are the exact state of the file that
+# reuses while the scrub's patterns and the way it is read are too: a rescan of every log and blob is slow
+# once they hold much. The keys before `found`, the last, are the exact state of the file that
 # it is the result for
 SCANNED = "secret-scan.json"
 NUMBER = range(-(2**95), 2**95)  # a file's time in ns, or its inode, may pass 64 bits

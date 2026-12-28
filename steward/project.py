@@ -12,8 +12,7 @@ from pathlib import Path
 
 from steward import children, gitrun, safefiles, samefile
 from steward.config import ConfigError, read
-from steward.filesystem import listed
-from steward.refusals import Refused
+from steward.filesystem import spelled
 
 # The git remote forms GitHub hands out: git@github.com:o/r.git, ssh://git@github.com/o/r, https://github.com/o/r
 GITHUB_REMOTE = re.compile(
@@ -171,23 +170,14 @@ def given(value: str, cwd: Path) -> Path:
 
 def stored(path: Path) -> Path:
     """`path`'s real path (`samefile.real`), each directory named as the listing of the one above it holds it
-    (`filesystem.listed`), down to the deepest that exists and can be listed, the rest as given. Steward
+    (`filesystem.spelled`), down to the deepest that exists and can be listed, the rest as given. Steward
     compares paths by identity (`samefile.same`), but git and Orca are handed them as text (a lane's worktree,
     which its launch record keeps, and the plain backend's tmux server with it), as is the registry: so a
     root given in any case or normalization on a filesystem that folds them (macOS's APFS, a casefold ext4 or
     tmpfs) is handed on in one name, run after run. Never getcwd's, which a casefold ext4 takes from the case
     of a lookup, which a later one may change (#228)."""
     at = Path(samefile.real(path))
-    named = Path(at.anchor)
-    for index, part in enumerate(at.parts[1:], 1):
-        try:
-            entry = listed(named, part)
-        except Refused:
-            entry = None
-        if entry is None:
-            return Path(named, *at.parts[index:])
-        named /= entry
-    return named
+    return spelled(Path(at.anchor), at.parts[1:])
 
 
 def _slugs(root: Path) -> set[str]:

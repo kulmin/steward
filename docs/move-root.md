@@ -7,7 +7,7 @@ plain `mv` leaves all of these at the old path. This runbook moves a root and le
 the steps of a move to another machine (`second-machine.md`), with `steward handoff --here` in place of a
 handoff to another device.
 
-The example renames `~/Projects/freightclaims` to `~/Projects/FreightClaims`. A case-only rename is a move on
+The example renames `~/Projects/my-app` to `~/Projects/My-App`. A case-only rename is a move on
 Linux and macOS alike: init knows it by the same directory answering to both names where the filesystem folds
 case. `tests/test_skills.py` parses every `steward` command line in this file against the CLI, and
 `tests/test_resumemoved.py` runs these steps on a temporary root.
@@ -21,7 +21,7 @@ folder it paused.
 In the coordinator's terminal at the root:
 
 ```sh
-cd ~/Projects/freightclaims
+cd ~/Projects/my-app
 steward handoff --here --park
 ```
 
@@ -66,7 +66,7 @@ itself included. Only the shell that runs init is exempt, so run it from a plain
 ## 2. Move the root
 
 ```sh
-mv ~/Projects/freightclaims ~/Projects/FreightClaims
+mv ~/Projects/my-app ~/Projects/My-App
 ```
 
 Run it from a directory outside the root, such as your home. A root under `~/Projects` stays under it: at a
@@ -75,10 +75,10 @@ anything, and you move the root again.
 
 ## 3. At the new path
 
-Open Orca, add `~/Projects/FreightClaims` as a repository, and in an Orca terminal there run:
+Open Orca, add `~/Projects/My-App` as a repository, and in an Orca terminal there run:
 
 ```sh
-cd ~/Projects/FreightClaims
+cd ~/Projects/My-App
 steward init
 steward resume
 ```
@@ -120,7 +120,7 @@ longer starts the vault's agent, and lanes read no secret. If this machine had o
 again at the new path, in a terminal outside any agent, as the command refuses in an agent's:
 
 ```sh
-cd ~/Projects/FreightClaims
+cd ~/Projects/My-App
 steward secret remember
 ```
 

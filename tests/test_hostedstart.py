@@ -147,10 +147,10 @@ def test_a_start_its_home_may_not_make_or_whose_brief_was_cut_starts_nothing(hel
     assert nothing_started(held)
 
 
-@pytest.mark.parametrize("lags", ["project.toml", "rules/touch-it-move-it.md", "a rule not there"])
+@pytest.mark.parametrize("lags", ["project.toml", "rules/checks-in-services.md", "a rule not there"])
 def test_a_root_that_lags_starts_nothing_until_it_has_synced(held, lags):
     command = argv(held.root)
-    path = held.root / ("rules/touch-it-move-it.md" if lags == "a rule not there" else lags)
+    path = held.root / ("rules/checks-in-services.md" if lags == "a rule not there" else lags)
     before = path.read_text()
     path.unlink() if lags == "a rule not there" else path.write_text(f"{before}\n# older\n")
     refused = steward(*command, cwd=held.root, stdin=BRIEF)

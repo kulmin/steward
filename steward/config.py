@@ -116,8 +116,8 @@ class Config(NamedTuple):
     machines: tuple[Machine, ...]
     backend: str
     agent: str
-    # A Codex agent skips the user config, so steward passes its model and effort: a lane's unless its start
-    # names others, which it must where these are empty (`lanemodel.chosen`), and the root's.
+    # A Codex root's alone, as it skips the user config that would set them; a lane's start names its own
+    # (`lanemodel.chosen`)
     codex_model: str
     codex_effort: str
     ask_wait: dict[str, int]

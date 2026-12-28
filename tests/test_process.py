@@ -102,9 +102,9 @@ def test_a_process_never_seems_to_have_started_before_it_did_where_macos_rounds_
     assert started <= process.begun(os.getpid()) <= started + 1
 
 
-# One process's start as macOS's ps writes it in each locale and zone, as measured there (#624).
+# One process's start as macOS's ps writes it in each locale and zone (#624).
 STARTS = {
-    ("", ""): "Tue Dec 15 04:33:39 2026",  # the owner's own, 8 h ahead of UTC
+    ("", ""): "Tue Dec 15 04:33:39 2026",  # no locale set, in a zone 8 h ahead of UTC
     ("C", "UTC0"): "Mon Dec 14 20:33:39 2026",
     ("de_DE.UTF-8", ""): "Di. 15 Dez. 04:33:39 2026",
     ("C", "America/New_York"): "Mon Dec 14 15:33:39 2026",

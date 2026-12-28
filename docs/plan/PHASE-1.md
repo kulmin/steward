@@ -27,7 +27,7 @@ wake for the PRs it owns, never a per-PR polling loop, so there is still one Git
   only when a surviving mutant changes such behaviour and a test at the cheapest layer meets all six.
   Absence guards (a test whose only job is to prove that deleted code, names or features do not exist) fail
   criterion 1 and are never added; ratchets that bound what new code may do, such as the stdlib-only test,
-  the "no bare `orca`" test and the skills' forbidden-term lint, are not absence guards and stay.
+  and the "no bare `orca`" test, are not absence guards and stay.
 - Every change to a command updates its `--help` text and, when behaviour differs from DESIGN.md, the design.
 
 | Slice | Delivers | Depends on | Issue |
@@ -198,7 +198,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
     list (`Bash Read Edit Write Glob Grep`) lives in `project.toml` per lane kind. `lane start` generates the
     per-role MCP config next to the worktree, never in the checkout; in phase 1 it is empty for every role,
     and §7's renderer fills it in phase 1b without changing the flags (for Codex as `-c mcp_servers.…`
-    overrides). `project.toml` sets Claude's allowed tools and a Codex lane's model and effort.
+    overrides). `project.toml` sets Claude's allowed tools; the start names the model and effort.
     `--agent` defaults to `dispatch.agent` in `project.toml` (default `claude`), never to the agent the coordinator runs in;
   - the process: `steward lane supervise <lane>` (internal) runs the agent, in a tmux session
     `steward-<lane>` when tmux exists, else as a background process; either way it tees the agent's stdout to
@@ -277,21 +277,21 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
 
 - One live smoke test per agent, run by hand and recorded in the PR: a real `claude -p` and a real `codex exec`
   lane heartbeats, commits, pushes and reports done with the default arguments, which proves `dontAsk` with
-  the default tool list still runs headless. The Codex run uses a temporary `CODEX_HOME` holding the real
+  the default tool list still runs headless. The Codex run uses a temporary `CODEX_HOME` holding an
   `auth.json` and a `config.toml` that declares a stdio MCP server whose command creates a marker file; the
   marker never appears. Plugins are enabled in that same file, so skipping it also drops their servers
-  (verified on the real config, DESIGN §7). `codex mcp list` rejects `--ignore-user-config`, so it cannot
+  (DESIGN §7). `codex mcp list` rejects `--ignore-user-config`, so it cannot
   show this.
 
 **Tests:** a temporary repo with a bare remote as `origin` (with a `refs/pull/N/head` ref for gates and a PR
-head branch for fix rounds); the fake agent script; a `touch-it-move-it` snippet (the DESIGN §1 example) as
+head branch for fix rounds); the fake agent script; a `checks-in-services` snippet (the DESIGN §1 example) as
 the rule fixture, a project-rule fixture that lives only in the tests and never in a skill; the tmux path
 is skipped only when tmux is missing; refusal cases for snippets, setup,
 gate heads and retirement.
 
 ## S5. Lanes on the Orca backend
 
-**Goal:** the same lane commands through Orca, with the owner's current setup as the main path.
+**Goal:** the same lane commands through Orca, the main path.
 
 **Scope:**
 - One Orca wrapper module, the only code that runs the Orca CLI (`$ORCA_CLI_COMMAND`, else `orca-ide`).
@@ -421,7 +421,7 @@ intervals, kill and re-arm.
   that arrive in phase 1b (`rules`, `pregate`, `secret`, `lease`, `handoff`, `report`) are not named until they
   land, and the phase 1 `steward-lane` skill has lanes report through `lane done --body` and the PR;
   the PR lists each such omission so the 1b slice adds it back.
-- No skill names `orca` or `orca-ide` outside an "Orca:" paragraph, and no skill contains a FreightClaims
+- No skill names `orca` or `orca-ide` outside an "Orca:" paragraph, and no skill contains one project's
   term, so the skills are identical in both modes and across projects.
 - `install` links the skills idempotently into both directories.
 - The PR lists every §8 rule for these skills and where it landed, for the owner to check. The gate checks by
@@ -450,7 +450,7 @@ a temporary `HOME`.
 - A write through the viewer's database connection fails, so it is read-only by construction.
 - All event, brief and snippet text is HTML-escaped; a brief containing `<script>` renders as text.
 - Every page renders on an empty project and on a 1,000-event fixture.
-- An event stored at 00:30 UTC appears as 08:30 for `Asia/Makassar`.
+- An event stored at 00:30 UTC appears as 08:30 for `Asia/Singapore`.
 - `/api/version` changes after a new event is ingested.
 
 **Tests:** the server on an ephemeral port in a thread, requests through `urllib`, the escaping and

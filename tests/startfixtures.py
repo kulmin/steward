@@ -32,7 +32,7 @@ UNCARRIED = {
         "Do the thing.\n",
         "A " + chr(0x202E) + "rule.\n",
         "",
-        "the author rule snippet touch-it-move-it holds U+202E at line 1, column 3",
+        "the author rule snippet checks-in-services holds U+202E at line 1, column 3",
     ),
     "setup": (
         "Do the thing.\n",

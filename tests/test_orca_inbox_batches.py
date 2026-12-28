@@ -322,7 +322,7 @@ def test_a_check_on_record_orca_died_under_is_forgotten_and_all_that_waits_is_lo
     lab, monkeypatch
 ):
     # Orca died under the watcher's wait and refuses its id for ever, so no pull waited again, and each
-    # message drew Orca's nudge and stayed unread for hours (#772). The next pull forgets that id and takes
+    # message drew Orca's nudge and stayed unread (#772). The next pull forgets that id and takes
     # anew: all that waits is logged once, oldest first, also more than Orca's history of the Run shows.
     lab.set_behaviour("exec sleep 60")
     lab.started("--kind", "author")

@@ -16,7 +16,7 @@ from prfixtures import FAKE_GH, LOGIN, OLD, check, github_runs, pull, review
 from systemfixtures import write_script
 from wording import GITHUB_TOKEN, WITHHELD
 
-from steward import cache, events, githubwatch
+from steward import cache, events, github, githubwatch
 
 # The fixtures of the PR tests
 unlimited = prfixtures.unlimited
@@ -44,15 +44,16 @@ class Watched:
     def __init__(self, root, served):
         self.root, self.served, self.calls = root, served, served.with_name(f"{served.name}.calls")
 
-    def serve(self, pulls, issues=None, unread=None):
-        """GitHub's answer: `pulls`, kulmin/app's PRs or a failure, `issues`, by each repo's slug, and
-        `unread`, the failure of a read of check suites, when it fails."""
-        answer = {"login": LOGIN, "pulls": pulls, "issues": issues or {}, "unread": unread}
+    def serve(self, pulls, issues=None, unread=None, unlisted=None):
+        """GitHub's answer: `pulls`, kulmin/app's PRs or a failure, `issues`, by each repo's slug, and the
+        failures of a read of check suites (`unread`) and of PRs by number (`unlisted`), when they fail."""
+        answer = {"login": LOGIN, "pulls": pulls, "issues": issues or {}}
+        answer |= {"unread": unread, "unlisted": unlisted}
         self.served.write_text(json.dumps(answer))
 
-    def tick(self, pulls, issues=None, unread=None):
+    def tick(self, pulls, issues=None, unread=None, unlisted=None):
         """One tick of the watcher in this process, GitHub answering `pulls` and the rest (`serve`)."""
-        self.serve(pulls, issues, unread)
+        self.serve(pulls, issues, unread, unlisted)
         githubwatch._tick(self.root, dict(os.environ), 10.0)
 
     def polls(self):
@@ -368,7 +369,7 @@ def test_a_pr_github_cannot_resolve_is_closed_and_said_once_while_the_others_upd
     watched.tick([pull(SECOND, check("test")), paged])
     said = "steward watch github: skipped r0.p9. GitHub said: Could not resolve to a PullRequest with the "
     skipped = "steward watch github: skipped app#8: gh api graphql --paginate failed. Gh said: HTTP 502: Bad"
-    assert capsys.readouterr().err == f"{said}number of 9.\n{skipped} Gateway\n"
+    assert capsys.readouterr().err == f"{skipped} Gateway\n{said}number of 9.\n"
     watched.tick([pull(SECOND, check("test"))])
     assert capsys.readouterr().err == ""
     with contextlib.closing(cache.refresh(watched.root)) as connection:
@@ -376,3 +377,54 @@ def test_a_pr_github_cannot_resolve_is_closed_and_said_once_while_the_others_upd
         mirrored = connection.execute("SELECT number, head FROM prs").fetchall()
     assert (history[("app", 7)]["head"], history[("app", 9)]["ended"]) == (SECOND, "closed")
     assert [tuple(row) for row in mirrored] == [(7, SECOND)]
+
+
+def test_a_poll_asks_by_number_only_for_the_known_prs_no_list_holds(watched, monkeypatch):
+    requests, gh = [], github.gh
+
+    def counted(*args, **kwargs):
+        requests.append([int(number) for number in re.findall(r"pullRequest\(number: (\d+)\)", args[-1])])
+        return gh(*args, **kwargs)
+
+    def poll(pulls):
+        requests.clear()
+        watched.tick(pulls)
+        return requests
+
+    monkeypatch.setattr(github, "gh", counted)
+    many = [pull(FIRST, number=number) for number in range(1, 102)]  # one more than the list holds
+    assert poll(many[:100]) == [[]]
+    assert poll(many[:100]) == [[]]  # each of them known, and asked for once, in the list
+    assert poll(many[1:]) == [[], [1]]  # PR #1 closed unseen, and PR #101 moved up into the list
+    closed = pull(FIRST, state="MERGED", number=2)
+    moved = pull(SECOND, number=101)
+    # PR #2 merged, and PRs opened before PR #101 pushed that one past the list's first page
+    opened = [pull(FIRST, number=number) for number in (102, 103)]
+    assert poll([closed, *many[2:100], *opened, moved]) == [[], [2, 101]]
+    with contextlib.closing(cache.refresh(watched.root)) as connection:
+        history = githubwatch._history(connection)
+    assert [history[("app", number)]["ended"] for number in (1, 2)] == ["closed", "merged"]
+    assert history[("app", 101)]["head"] == SECOND
+
+
+UNLISTED = {
+    "refused": ("HTTP 502: Bad Gateway", "skipped each PR no list holds: ", 0),
+    "rate-limited": ("GraphQL: API rate limit exceeded", "GitHub limits the rate, so it waits 20 s: ", 1),
+}
+
+
+@pytest.mark.parametrize("case", UNLISTED)
+def test_a_failed_read_by_number_costs_no_listed_pr_and_the_next_poll_makes_it_up(watched, capsys, case):
+    failure, said, limited = UNLISTED[case]
+    watched.tick([pull(FIRST), pull(FIRST, number=8)])
+    after = [pull(SECOND), pull(FIRST, state="MERGED", number=8)]
+    watched.tick(after, unlisted=failure)
+    line = f"steward watch github: {said}gh api graphql -f failed. Gh said: {failure}\n"
+    assert (capsys.readouterr().err, githubwatch._LIMITED["times"]) == (line, limited)
+    githubwatch._LIMITED["until"] = 0.0  # the wait passed
+    with contextlib.closing(cache.refresh(watched.root)) as connection:
+        history = githubwatch._history(connection)
+    assert (history[("app", 7)]["head"], history[("app", 8)]["ended"]) == (SECOND, None)
+    watched.tick(after)
+    with contextlib.closing(cache.refresh(watched.root)) as connection:
+        assert githubwatch._history(connection)[("app", 8)]["ended"] == "merged"

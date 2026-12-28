@@ -7,18 +7,16 @@ that the same skills and commands run a project end to end on Codex. The design 
 for each slice its goal, what it depends on and the DESIGN sections it implements. A slice's scope and
 acceptance are written in its own issue when it is dispatched, against DESIGN as it stands then.
 
-**Why phase 5 comes next.** DESIGN §9 numbers phases 2 to 4 (import, shadow and switch of the FreightClaims
-run) and 4b (a second machine) before phase 5. Phases 2 to 4 concern only the FreightClaims run, which this
-repository never touches (the owner's rule), and 4b waits on the owner's Mac, so phase 5 runs first (#510).
-What those phases are does not change.
+**Why phase 5 comes next.** Phases 2 to 4 and 4b of DESIGN §9 are not needed for it, so it runs first
+(#510). What those phases are does not change.
 
 **What the order follows.** Most of what Codex lacks rests on behaviour nobody has run: whether Orca
 dispatches into a terminal where steward pre-launched Codex, whether interactive Codex can start without its
 user config's servers, which `ORCA_*` a Codex worker sees, and whether `$code-review` and `$monitors` exist as
 the skills say. One spike (C1) answers all of these on Linux first, and each later slice builds on its answer
 or, where the answer is no, states the limit in DESIGN instead. Lanes and the root come before gates and
-watchers, since a Codex gate on Orca must not run on its user config's servers. The macOS probe (C8) waits for
-the owner's Mac, as phase 4b does, and the exit does not need it.
+watchers, since a Codex gate on Orca must not run on its user config's servers. The macOS probe (C8) needs
+a Mac, and the exit does not need it.
 
 **How every slice is built.** As in phase 1b: one issue in the `phase-5` milestone, one PR that `Closes` it,
 written by an author lane. A fresh gate lane runs `/code-review high <PR>` on the exact head, and the
@@ -28,7 +26,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 **The owner's rulings bind every slice**, as they did phase 1b's, and DESIGN states each where it applies:
 nothing of steward lives outside the project root, apart from decision 24's exceptions; steward supports macOS,
 and each PR names what was not run on a real Mac; no process a lane starts prompts for, or holds, the vault
-password; the CPU rule on local test runs (DESIGN §8); no slice touches FreightClaims; GitHub writes are paced.
+password; the CPU rule on local test runs (DESIGN §8); GitHub writes are paced.
 And for this phase, in the owner's Codex home (`~/.codex`, or `$CODEX_HOME`): **steward writes nothing to
 the owner's Codex config** (`config.toml`, plugins, marketplaces), and links skills only into
 `~/.agents/skills`, outside that home, under decision 24's skill-link exception; **Codex itself keeps its
@@ -37,8 +35,8 @@ run the owner starts, the lanes and gates steward launches there included. So ev
 builds works with nothing registered there. C1 reads that home (the skills it holds, the servers its config
 starts) to say what a lane launched without it would miss. C1 launches Codex only with
 a private `CODEX_HOME` and a scratch Orca (`orca-ide serve` with its own HOME and data), as B3 did, never
-the owner's Orca, and records how that home got a login without signing the owner's out. C9 runs on the
-owner's existing Codex login on this host: steward writes nothing to the owner's Codex config, and Codex
+the owner's Orca, and records how that home got a login without signing the owner's out. C9 runs on an
+existing Codex login: steward writes nothing to the owner's Codex config, and Codex
 itself keeps its own runtime files in its home ([Rulings](#rulings)).
 
 ## The Codex gaps today
@@ -55,9 +53,9 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | A Codex Orca lane's question-tool deny is a guard file in its tree, so a repo that tracks `.codex/config.toml` runs it without the deny, unless the file denies them itself | `steward/orcabackend.py:246`; `steward/dispatch.py:65`; DESIGN §2 Known limits | C2 (closed, #514) |
 | An Orca-launched Codex lane takes `--effort` only with `--model` | `steward/lanecmd.py:391`, `:396` | C2 (closed, #514) |
 | A Codex root keeps its user config's servers, model and effort: interactive `codex` takes no `--ignore-user-config` (since #505) | `steward/launch.py:122`; DESIGN §2 Known limits; §7 item 4, the root session; the "Interactive `codex` takes `--ignore-user-config`" row | C1, C3 (closed, #516) |
-| Watchers under `$monitors`, re-armed at most every 30 minutes, through the `codex-monitors` plugin or the native no-waiter loop: never run against `steward watch`. A Codex root steward starts runs with `-c features.plugins=false`, which stopped Codex fetching its installed plugins in §7's verified row (under `codex exec`) | `skills/steward-coordinator/SKILL.md:34`; `steward/launch.py:123`; DESIGN §1; §2, monitor protocol; decision 10 | C1, C5 (closed, #519) |
+| Watchers under `$monitors`, re-armed at most every 30 minutes, through a monitor plugin or the native no-waiter loop: never run against `steward watch`. A Codex root steward starts runs with `-c features.plugins=false`, which stopped Codex fetching its installed plugins in §7's verified row (under `codex exec`) | `skills/steward-coordinator/SKILL.md:34`; `steward/launch.py:123`; DESIGN §1; §2, monitor protocol; decision 10 | C1, C5 (closed, #519) |
 | Workers clear the `ORCA_*` identity variables they inherit (the 2026-10-14 test). A plain lane's agent drops them; an Orca lane's environment is Orca's, as `worker-start` passes none, and what a Codex worker there inherits is untested | `steward/dispatch.py:42`, `:380`; DESIGN §2, the role rule and the agent's environment; §9's phase 5 row | C1, C2 (closed, #514) |
-| `$code-review` gates: the gate skill names `$code-review` for Codex, and the one `code-review` skill on the coordinator's host (described as for "PR review gates") is the owner's own, in their `$CODEX_HOME/skills`, outside what `install` links; none is under `~/.agents/skills` (listed 2026-11-14, codex-cli 0.167.2). A lane launched on a private `CODEX_HOME`, or without its user config, may not see it | `skills/steward-gate/SKILL.md:111`; DESIGN §1, the `steward-gate` row | C1, C6 (closed, #521) |
+| `$code-review` gates: the gate skill names `$code-review` for Codex, and the one `code-review` skill found was a user's own, in `$CODEX_HOME/skills`, outside what `install` links; none is under `~/.agents/skills` (listed 2026-11-14, codex-cli 0.167.2). A lane launched on a private `CODEX_HOME`, or without its user config, may not see it | `skills/steward-gate/SKILL.md:111`; DESIGN §1, the `steward-gate` row | C1, C6 (closed, #521) |
 | On macOS, Codex's Seatbelt profile with network on allows every outbound Unix socket, so the tmux deny may not stop a connect (read in Codex's source); neither that nor the Keychain was run on a Mac | DESIGN §2 Known limits (#455) | C8 |
 | `steward memory export`, which renders the project's facts for Codex, does not exist, so nothing gives a Codex root the notes in `<root>/memory/` | DESIGN §1, item 3; §6.4; decision 5 | C7 (closed, #524) |
 
@@ -66,7 +64,7 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | Spike | Questions | State |
 | --- | --- | --- |
 | [C1](#c1-spike-codex-under-orca-and-at-the-root) | Pre-launched Codex terminal; interactive Codex without the user config's servers; a tracked `.codex/config.toml`'s servers; the trust prompt in a login-only home; `ORCA_*` in a Codex worker; `~/.agents/skills`; `$code-review`; `$monitors` | Answered (#512); rules out no slice |
-| [C8](#c8-spike-codexs-macos-sandbox) | Seatbelt and Unix sockets; the Keychain from a Codex lane | Waits for the owner's Mac |
+| [C8](#c8-spike-codexs-macos-sandbox) | Seatbelt and Unix sockets; the Keychain from a Codex lane | Needs a Mac |
 
 ## Slices
 
@@ -79,7 +77,7 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | [C5](#c5-codex-watchers) | The coordinator's watchers on Codex | C1 | #519 |
 | [C6](#c6-codex-gates) | A Codex gate lane that posts its verdict | C1; C2 unless C1 rules it out | #521 |
 | [C7](#c7-steward-memory-export) | `steward memory export` | — | #524 |
-| [C8](#c8-spike-codexs-macos-sandbox) | The answer to the macOS sandbox questions | the owner's Mac | — |
+| [C8](#c8-spike-codexs-macos-sandbox) | The answer to the macOS sandbox questions | a Mac | — |
 | [C9](#c9-the-acceptance-run) | Dispatch → gate → merge → receipt with a Codex root | C2 to C7, each merged or ruled out | #526 |
 
 C1 and C7 can start at once; C2 to C5 once C1 has merged. **A slice C1 rules out is settled, not
@@ -94,7 +92,7 @@ without the user config's servers, and C3 on the same answer. Then:
   record states that limit; its watchers run on C5's route, which works under that launch's flags.
 
 Phase 5 is done when C1, C9 and every slice from C2 to C7 that C1 does not rule out have merged, with CI
-green on `main`. C8 is answered when the owner's Mac is available, in phase 5 or with phase 4b.
+green on `main`. C8 is answered once it runs on a Mac.
 
 ### C1. Spike: Codex under Orca and at the root
 
@@ -118,7 +116,7 @@ The later slices build on answers, not assumptions. On Linux, launching Codex on
 - whether codex-cli reads the skills from `~/.agents/skills`, links included, as `install` makes them;
 - what `$code-review` is in codex-cli (a skill, the built-in `/review`, or neither) and whether it reviews a
   PR by number; whether a lane under C2's or C3's launch (a private home, or the user config skipped)
-  still sees the owner's `code-review` skill; and which C6 then builds on: a review skill steward ships, the
+  still sees a user's `code-review` skill; and which C6 then builds on: a review skill steward ships, the
   owner's linked read-only, or the built-in review;
 - whether `steward watch inbox` runs in a Codex root launched with exactly the root's own flags: today's
   `steward root --agent codex` (`steward/launch.py:123`, with `plainargv.NO_SERVERS_CODEX`, so
@@ -142,8 +140,7 @@ in DESIGN §7's "Verified vs assumed" rows and the lane's report.
   PARTIAL on the login.** `-c mcp_servers={}` empties nothing (NO); disabling each server by name works; a
   `CODEX_HOME` whose `auth.json` links the owner's has no user config, needs `NO_SERVERS_CODEX` still, and
   rotates a (fake) login through the link in the one file. It does not stay the link alone: Codex writes its
-  interface's keys into a `config.toml` there at the first launch. The owner's real login was not run: it had
-  already expired (owner request: `codex login`). **The trust prompt there: shows**, and Orca refuses to
+  interface's keys into a `config.toml` there at the first launch. A real login was not run. **The trust prompt there: shows**, and Orca refuses to
   type into it; `-c 'projects={"<folder>"={trust_level="trusted"}}'` skips it and writes no trust record.
   So C2 and C3 are not ruled out.
 - **A tracked `.codex/config.toml`'s servers: PARTIAL.** They start in every launch that skips the trust
@@ -164,7 +161,7 @@ in DESIGN §7's "Verified vs assumed" rows and the lane's report.
   when a turn polls. **The native no-waiter loop: PASS on Orca**: with no waiter, Orca typed its nudge into
   the idle Codex coordinator, which took it as a turn. **A plain-backend root: NO**, nothing wakes it
   (DESIGN §2 Known limits).
-  **`$monitors`: NO**, the owner's plugin, gone with plugins off, and without the daemon a `-c` launch
+  **`$monitors`: NO**, a plugin's skill, gone with plugins off, and without the daemon a `-c` launch
   lacks; the 30-minute re-arm has nothing to apply to. Fallback: C5 takes the native no-waiter loop.
 
 What the later slices take from this:
@@ -216,7 +213,7 @@ given) and `--dangerously-bypass-approvals-and-sandbox`. Steward waits for Orca 
 `.codex/config.toml`'s servers are disabled by name, and a file steward cannot read as TOML, reads only through
 a link, or that names a server no `-c` reaches or one of the role's set refuses the start. `lane.started` names the set and
 `agent_mcp: ["codex_tui"]`. With every Orca lane launched by steward, no lane's tree gets a guard file, and
-`worker-start` always takes `--terminal`. Run on the owner's real Codex login in C9 (#526), on a scratch
+`worker-start` always takes `--terminal`. Run on a real Codex login in C9 (#526), on a scratch
 Orca; not run on a Mac (DESIGN §2 Known limits).
 
 ### C3. A Codex root on the coordinator's set
@@ -241,7 +238,7 @@ owner's Codex home in `STEWARD_OWNER_CODEX_HOME`, so the commands it runs find t
 a login that would chain through a home of steward's or dangle refuses the start.
 On Orca it runs no inbox waiter, as the
 coordinator skill's Orca paragraph says, and Orca's nudge wakes it; on plain it says, as it starts, that
-nothing will wake it and how to run it on Orca. Run on a scratch Orca on the owner's real Codex login in
+nothing will wake it and how to run it on Orca. Run on a scratch Orca on a real Codex login in
 C9 (#526); the plain root not, nor on a Mac.
 
 ### C4. Codex in `install`
@@ -264,7 +261,7 @@ A Codex coordinator arms `steward watch inbox`, `lanes`, `expectations` and `git
 checks <group>` for each `[[checks]]` group, and re-arms each at most every 30 minutes, losing no line, by
 a route that needs no write to the owner's Codex home and works under the root's own flags, plugins off
 (C1): the native no-waiter loop, or `$monitors` only if C1 found it runs there with nothing registered. The
-`codex-monitors` plugin route is out, as steward registers no plugin and its root runs with plugins off. The
+monitor plugin route is out, as steward registers no plugin and its root runs with plugins off. The
 coordinator skill's Codex paragraph and DESIGN §1 name the exact steps, and decision 10 records the route.
 - Depends on: C1.
 - DESIGN: §2, the monitor protocol; §1, `steward-monitors` and the coordinator skill; decision 10.
@@ -277,8 +274,7 @@ sends the root's Run a `status` message naming it, which Orca nudges the idle ro
 line once, and the pull takes the wake and logs nothing of it. The entry carries the line because the spike
 found Orca's nudge, typed into the terminal's shell once the root's agent quit, takes the message and
 discards it. The watchers end with their root and the next start arms them again, their cursors kept, so
-none is re-armed every 30 minutes. A plain-backend root still has no wake. Run on the owner's real Codex
-login in C9 (#526), on a scratch Orca, with no checks watcher, as the project declares no `[[checks]]`;
+none is re-armed every 30 minutes. A plain-backend root still has no wake. Run on a real Codex login in C9 (#526), on a scratch Orca, with no checks watcher, as the project declares no `[[checks]]`;
 not run on a Mac.
 
 ### C6. Codex gates
@@ -300,7 +296,7 @@ test, a probe in `$TMPDIR` or a mutant; then the skill's steps 3 to 9 as written
 every Codex lane of its backend, on the gate role's set. The first check ran it on both (DESIGN §7, Verified
 vs assumed): a scripted fake model drove a Codex gate that steward started on a scratch PR, and on plain, in
 its sandbox, as on Orca, it read the head, ran the tests, killed a mutant, posted its review through the real
-`gh`, recorded its verdict and sent its `lane done`. Run on a scratch Orca on the owner's real Codex login
+`gh`, recorded its verdict and sent its `lane done`. Run on a scratch Orca on a real Codex login
 and a real GitHub PR in C9 (#526); the plain gate not, nor on a Mac.
 
 ### C7. `steward memory export`
@@ -312,19 +308,19 @@ form Codex loads, which the coordinator skill's Codex paragraph names.
 
 ### C8. Spike: Codex's macOS sandbox
 
-On the owner's Mac, with a scratch project: whether a Codex lane's Seatbelt profile, with network on and no
+On macOS, with a scratch project: whether a Codex lane's Seatbelt profile, with network on and no
 proxy, connects to steward's tmux server despite its deny, and whether it reaches the login Keychain's vault
 password. The answer replaces DESIGN's "read, not run on a Mac", and a deny of `network-outbound` on the tmux
 directory, as Codex guards its own daemon's socket directory, is its candidate remedy.
-- Depends on: the owner's Mac.
+- Depends on: a Mac.
 - DESIGN: §2 Known limits (#455); §6.5.
 
 ### C9. The acceptance run
 
 The phase's exit: a Codex root on steward's own repository dispatches a Codex lane for one small real issue,
 a Codex gate passes its PR, the coordinator merges it with its merge record, and the watchers on C5's
-route (the checks watchers included) carry each step. It runs on the owner's existing Codex login on this
-host, where steward writes nothing to the owner's Codex config and Codex itself keeps its own runtime files
+route (the checks watchers included) carry each step. It runs on an existing Codex
+login, where steward writes nothing to the owner's Codex config and Codex itself keeps its own runtime files
 in its home, as in any run the owner starts; its receipt is the one the [rulings](#rulings) define. The
 coordinator runs it as B5's live check was run, and a PR records the run in DESIGN §9 and here, naming each
 slice C1 ruled out and the limit the run kept for it.
@@ -336,7 +332,7 @@ slice C1 ruled out and the limit the run kept for it.
 prompts typed into that root as the owner's. C1 ruled out no slice, so the run used C2's Orca lanes and C3's
 root on Orca. The rig: a scratch `orca-ide serve` in its own unit and HOME, and a scratch root made by
 `steward init` whose one repo is `kulmin/steward`, with this project's `project.toml` (only `dispatch.agent = "codex"` changed)
-and its `rules/`, the DRY and KISS rule included. Its terminals ran on the owner's login. The root had this
+and its `rules/`, the DRY and KISS rule included. Its terminals ran on a real login. The root had this
 host's id, so it held the project lease by reading it from origin and never wrote it (`refs/steward/lease`
 stayed at its commit).
 - **Start.** `steward root --agent codex` in the root's Orca terminal logged `root.started` at 22:25:37
@@ -377,8 +373,7 @@ stayed at its commit).
 - **The owner's files.** The owner's `~/.codex/config.toml`, `hooks.json` and `plugins/`,
   `~/.claude/settings.json` and `~/.claude.json`'s `mcpServers` hashed the same before and after the run.
   The Codex login's `auth.json` kept its 22:14 mtime through the run. `~/.config/orca`, read by stat,
-  changed only in what the owner's own Orca writes as it runs (caches, its terminals' history, its plugins'
-  data, its stats, and one existing device's last seen); none of it names the scratch run's directories or
+  changed only in what Orca itself writes as it runs; none of it names the scratch run's directories or
   its Orca runtime.
 - **Limits kept.** C8: not run on a Mac (Seatbelt, the Keychain). The plain-backend wake: the run's root was
   on Orca, while a Codex root on the plain backend still has no wake (DESIGN §2, Known limits). And the root
@@ -391,8 +386,8 @@ The coordinator's rulings, which C9 runs on; none waits on the owner.
   for Claude under decision 24's skill-link exception. It never writes the owner's `~/.codex/config.toml`,
   so it registers no Codex plugin marketplace or plugin there: C4 installs the skills by link alone, and C5's
   watchers take a route that needs no config write. DESIGN states this beside decision 24's exceptions.
-- **C9's project and login.** C9 runs on steward's own repository, with one small real issue, on the owner's
-  existing Codex login on this host: steward writes nothing to the owner's Codex config (`config.toml`,
+- **C9's project and login.** C9 runs on steward's own repository, with one small real issue, on an existing
+  Codex login: steward writes nothing to the owner's Codex config (`config.toml`,
   plugins, marketplaces), and links skills only into `~/.agents/skills`; Codex itself keeps its own runtime
   files in its home, as in any run the owner starts.
 - **"Receipt" in §9's exit.** Receipts come with phase 2 (its import of `RECEIPTS.md`) and the

@@ -25,7 +25,7 @@ def ensure_repo(
 ) -> str:
     """Register the git repository at `path`, the project root or one of its clones, as an Orca repo unless
     Orca has it already. Orca names a repo by its folder alone (`app`), so a clone it still names so, as it
-    names one it adds and as it kept steward's earlier ones, is named `<project>/<repo>` (`freightcheck/app`),
+    names one it adds and as it kept steward's earlier ones, is named `<project>/<repo>` (`my-tool/app`),
     the project by its root's name; a name the owner gave it is kept (#443). Orca hides a repo's worktrees it
     did not make, so a clone this call adds is set to show them, and the lane worktrees steward makes under
     the root appear under it; a clone Orca had keeps the owner's setting unless `show`, which only `steward

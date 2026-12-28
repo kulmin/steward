@@ -2,13 +2,13 @@
 
 A steward project moves between machines in three ways (DESIGN §6): its state syncs through the Syncthing
 folder `~/Projects`, its code moves through GitHub, and the project lease decides which machine coordinates.
-This runbook moves the steward project's coordinator from the Linux host to a Mac. The same steps serve any
+This runbook moves a project's coordinator from a Linux host to a Mac. The same steps serve any
 second machine; only step 1 is Mac-specific. The user name and the home may differ between the machines, as
 `/home/<a>` beside `/home/<b>` or the Mac's `/Users/<c>`: steward derives every path it acts on from the
 home of the machine it runs on, and treats a path another machine recorded as history (DESIGN §6.1). Only the
 project's place under the home is the same, `~/Projects/<project>` on each. Steward's own project root is
-wherever its project is under `~/Projects`; this runbook uses `~/Projects/kulmin/steward`, its root on the
-owner's hosts (#646), so put yours in its place.
+wherever its project is under `~/Projects`; this runbook uses `~/Projects/kulmin/steward`
+(#646), so put yours in its place.
 
 Each command here is checked against steward's code, and `tests/test_skills.py` parses every `steward`
 command line in this file against the CLI, so a renamed command or flag fails the suite. A step marked
@@ -29,14 +29,13 @@ It changes no other Syncthing folder. Where the root would not sync correctly, o
 it prints a `todo:` line with the cause and the owner's step instead, and makes no folder. Doctor's `sync`
 line and `steward resume` name the same causes in the same words, even once `~/Projects` is a folder:
 
-- A folder around `~/Projects` (the home folder) may sync it. Its `.stignore` must ignore `/Projects`, as it
-  does on this host.
+- A folder around `~/Projects` (the home folder) may sync it. Its `.stignore` must ignore `/Projects`.
 - A folder lies inside `~/Projects`, such as one made for a single project. Remove it in Syncthing's GUI; its
   files stay on disk.
 - A line of yours in `~/Projects/.stignore` excludes the root, or its `project.toml`, `rules/`, `state/`,
   `memory/` or `vault/`. Remove that line.
 - A name under `~/Projects` differs only by case from a project's, or from a name another device has in the
-  folder, such as `FreightClaims/` beside the root `freightclaims`. A case-insensitive disk, as a Mac's,
+  folder, such as `My-App/` beside the root `my-app`. A case-insensitive disk, as a Mac's,
   holds the two as one entry, where Syncthing brings neither beside the other and reports a case
   conflict in its GUI alone. Rename or move the one that is no project, on the machine that has it.
 - Syncthing does not answer, or another folder already has the ID `steward-projects`.
@@ -133,7 +132,7 @@ to be made, and resume goes on.
 Syncthing never syncs `.stignore`: each machine has its own. Until steward has written the Mac's block, the
 Mac's `~/Projects` ignores nothing, and would send each checkout of its own whole, `.git` and all, and keep
 nothing out of the roots it receives. So the Mac gets steward, and its block, before it accepts the share.
-The block names each checkout outside a project root, at any depth (`TheBannonReport/src/app` too), where it
+The block names each checkout outside a project root, at any depth (`My-Site/src/app` too), where it
 stands when init runs, so `~/Projects` is settled first.
 
 1. On the Linux host, list the project roots:
@@ -157,8 +156,8 @@ stands when init runs, so `~/Projects` is settled first.
 
    A checkout you want to keep in `~/Projects` may instead take a name no root has.
 
-   For example, a Mac `FreightClaims/` that holds only a `.mcp.json`, beside the Linux root `freightclaims`
-   that is to be renamed `FreightClaims`, moves out with `mv ~/Projects/FreightClaims ~/FreightClaims-mac`.
+   For example, a Mac `My-App/` that holds only a `.mcp.json`, beside the Linux root `my-app`
+   that is to be renamed `My-App`, moves out with `mv ~/Projects/My-App ~/My-App-mac`.
    Its files stay on the Mac at that new place, and none reaches the root or the Linux host. After the first
    sync (step 3), copy into the root what the project should have and the root lacks: a file copied there
    syncs to the Linux host with the rest of the root, so a `.mcp.json` holding a key for this Mac alone stays
@@ -357,7 +356,7 @@ these ran on a real Mac (macOS 27.2.1, arm64, Orca 1.4.310):
 - Syncthing's configuration read from `~/Library/Application Support/Syncthing`, and its API answering;
 - the share accepted at `~/Projects`, with the `.stignore` steward wrote there before it;
 - Claude Code's memory link for a root under `/Users/<user>`;
-- `steward init` of four projects, with their clones, and, from an Orca terminal, its registering each root and
+- `steward init` of projects, with their clones, and, from an Orca terminal, its registering each root and
   clone in Orca and setting the coordinators' shared heading, through a link `orca-ide` made by hand, which
   steward no longer needs (#610);
 - with no such link and no `ORCA_CLI_COMMAND`, `steward doctor` finding the app's `orca`, in an Orca terminal and

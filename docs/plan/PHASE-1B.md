@@ -27,14 +27,13 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 - no process a lane starts prompts for, or holds, the vault password: secrets reach agents through the
   owner-started broker (#373) or the owner's own Secret Service session (#372);
 - the CPU rule on local test runs (DESIGN §8);
-- no slice touches FreightClaims;
 - GitHub writes are paced, steward's own included.
 
 ## Filed or done
 
 | Item | Issue | State |
 | --- | --- | --- |
-| Project memory in `<root>/memory/`, with Claude's path linked to it | #371 | Done (#376). The coordinator's live check is done: this host's coordinator memory resolves through the link into `<root>/memory/`, where its sessions have written notes since. Recall on a second machine waits for phase 4b. |
+| Project memory in `<root>/memory/`, with Claude's path linked to it | #371 | Done (#376). A live check found memory resolving through the link into `<root>/memory/`. Recall on a second machine is phase 4b's. |
 | `secret run --env` on Secret Service, the backend setting, the trusted tool path, the prefix allowlist, access events | #372 | Done (#375). It also corrected DESIGN §5's tree, §6.3's `vault/` and §6.5's vault, key file and broker text. |
 | `secret unlock`: the owner-started broker, `secret list`, every `keepassxc-cli` read | #373 | Done (#384). |
 | `secret run --file` | #377 | Done (#415): a file no name reaches, which `<cmd>` inherits at `/dev/fd/<n>`. |
@@ -46,7 +45,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 
 | Spike (DESIGN §9) | State | What is left |
 | --- | --- | --- |
-| Claude memory through a symlink | Answered: the link is built (#376), and the coordinator's live check found this host's coordinator memory resolving through it into `<root>/memory/` | Recall on a second machine, in phase 4b. |
+| Claude memory through a symlink | Answered: the link is built (#376), and a live check found the coordinator's memory resolving through it into `<root>/memory/` | Recall on a second machine, in phase 4b. |
 | KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Nothing: the owner closed it (#447). KeePassXC never serves Secret Service, so no switch is made, and agents.kdbx is reached only through steward's own agent. |
 | Cache rebuild time on 100,000 events | Answered in phase 1 (S3): under 4 s (DESIGN §3) | Nothing. |
 | `--strict-mcp-config` against claude.ai connectors | Answered by B3 (#387): it keeps them out, plugin MCP servers too (claude 2.1.322, Linux; DESIGN §7) | Nothing for B4: plain lanes already launch with it. Not run on a Mac. |
@@ -101,8 +100,8 @@ the agent with steward's flags.
 - Depends on: nothing.
 - DESIGN: §7 item 4 and its "Verified vs assumed" rows.
 - Answered (#387): `--strict-mcp-config` keeps the connectors out, and Orca dispatches into a pre-launched
-  Claude terminal (the [Spikes](#spikes) table). The connector check ran with a real `claude` and the
-  owner's login on the coordinator's host, and the Orca check on a scratch `orca-ide serve`, never the
+  Claude terminal (the [Spikes](#spikes) table). The connector check ran with a real `claude` and a real
+  login, and the Orca check on a scratch `orca-ide serve`, never the
   owner's. A pre-launched Codex terminal and macOS are not tested.
 
 ### B4. MCP catalog and rendering for plain lanes
@@ -203,8 +202,8 @@ the next machine re-dispatches them.
 A project's own health checks run as a steward watcher, each throttled to its own interval.
 - Depends on: nothing.
 - DESIGN: §2, the `watch checks` row; decision 11.
-- Out of this repository's scope: the FreightClaims checks. They are that project's plugins, ported there
-  when the owner allows work on FreightClaims; this slice's fixtures are generic.
+- Out of this repository's scope: a project's own checks. They are that project's plugins; this slice's
+  fixtures are generic.
 
 ## Open questions
 

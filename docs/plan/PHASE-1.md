@@ -284,7 +284,7 @@ skewed injected clock, scrubber positives and negatives, rebuild equivalence, an
   show this.
 
 **Tests:** a temporary repo with a bare remote as `origin` (with a `refs/pull/N/head` ref for gates and a PR
-head branch for fix rounds); the fake agent script; a `touch-it-move-it` snippet (the DESIGN §1 example) as
+head branch for fix rounds); the fake agent script; a `checks-in-services` snippet (the DESIGN §1 example) as
 the rule fixture, a project-rule fixture that lives only in the tests and never in a skill; the tmux path
 is skipped only when tmux is missing; refusal cases for snippets, setup,
 gate heads and retirement.
@@ -421,7 +421,7 @@ intervals, kill and re-arm.
   that arrive in phase 1b (`rules`, `pregate`, `secret`, `lease`, `handoff`, `report`) are not named until they
   land, and the phase 1 `steward-lane` skill has lanes report through `lane done --body` and the PR;
   the PR lists each such omission so the 1b slice adds it back.
-- No skill names `orca` or `orca-ide` outside an "Orca:" paragraph, and no skill contains a FreightClaims
+- No skill names `orca` or `orca-ide` outside an "Orca:" paragraph, and no skill contains one project's
   term, so the skills are identical in both modes and across projects.
 - `install` links the skills idempotently into both directories.
 - The PR lists every §8 rule for these skills and where it landed, for the owner to check. The gate checks by

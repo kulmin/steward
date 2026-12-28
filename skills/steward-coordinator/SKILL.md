@@ -192,7 +192,7 @@ Every wake runs the same steps, in one turn:
 ## Rules
 
 - **Decide end to end, and never block on the owner** (`steward-entry` › Never block on the owner). Root needs
-  the owner only on production, legacy source data, shared identity or secrets, and records each such need
+  the owner only on production, source data, shared identity or secrets, and records each such need
   as an owner request rather than asking, because every question stalls the pipeline. Give a request
   `--check <command>` whenever a command can tell that the owner took the step (`test ! -e <old folder>`
   after a rename): the watcher resolves it once the check exits 0, and you never poll the step by hand. A

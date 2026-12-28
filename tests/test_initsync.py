@@ -72,7 +72,7 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
     (root / "src").mkdir(parents=True)
     (projects / "reference" / "src" / "legacy" / ".git").mkdir(parents=True)  # a registered project's own
     (projects / "reference" / "project.toml").write_text(init.skeleton())
-    held = (projects / "FreightCheck", projects / "TheBannonReport" / "src" / "app")
+    held = (projects / "My-Tool", projects / "My-Site" / "src" / "app")
     for checkout in held:
         (checkout / ".git").mkdir(parents=True)
     result = steward("init", str(root))
@@ -83,11 +83,11 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
         f"project on no other machine yet, run `steward init --new {root}`" in result.stderr
     )
     lines = (projects / ".stignore").read_text().splitlines()
-    assert {"/steward/local", "/FreightCheck", "/TheBannonReport/src/app"} <= set(lines)
+    assert {"/steward/local", "/My-Tool", "/My-Site/src/app"} <= set(lines)
     assert "/reference/src/legacy" not in lines  # reference code, which syncs without its .git (DESIGN §6.3)
     assert sorted(path.name for path in root.iterdir()) == ["src"] and registered(os.environ) == []
     # With `--new` forgotten in a folder that holds its checkouts, it drops no line of theirs
-    plain = steward("init", str(projects / "TheBannonReport"))
+    plain = steward("init", str(projects / "My-Site"))
     assert plain.returncode == 1 and f"holds the git checkout {held[1]}" in plain.stderr
     assert plain.stdout == "" and (projects / ".stignore").read_text().splitlines() == lines
 

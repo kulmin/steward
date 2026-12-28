@@ -29,6 +29,7 @@ from secretkeyfilesfixtures import (
     second,
     storing,
 )
+from systemfixtures import strike_as_handlers_change
 
 from steward import children, secretkeyfiles
 from steward.refusals import Refusal
@@ -272,9 +273,9 @@ def test_a_vault_is_said_to_be_changed_from_the_moment_the_exchange_stands(
     old, project, tmp_path, monkeypatch, capsys, case
 ):
     # A Ctrl-C as the exchange returns, and an original that cannot be read back. A Ctrl-C at each line of the
-    # end, in the second case with none before it, cuts and repeats nothing of it.
+    # end (second case: none before it) cuts and repeats nothing, and one as it is first ignored says nothing.
     exchange, say, typed = secretkeyfiles._exchange, secretkeyfiles._say, iter(["y"])
-    shown = []
+    shown, noted = [], []
 
     def cut(one, other):
         exchange(one, other)
@@ -295,11 +296,11 @@ def test_a_vault_is_said_to_be_changed_from_the_moment_the_exchange_stands(
     for name, stub in (("owned", None), ("_typed", lambda *_: next(typed)), ("strong", lambda _: "new")):
         monkeypatch.setattr(secretkeyfiles.secretowner, name, stub or (lambda *_: None))
     monkeypatch.setattr(secretkeyfiles.secretagent, "hardened", lambda: None)
-    before = signal.signal(signal.SIGINT, children.leave)
-    try:
+    signal.signal(signal.SIGINT, children.leave)
+    monkeypatch.setattr("sys.unraisablehook", noted.append)
+    with monkeypatch.context() as patch:  # undone before `isolated_env` sets the handlers back
+        strike_as_handlers_change(patch.setattr)
         status = secretkeyfiles.drop(project, None, dict(os.environ))
-    finally:
-        signal.signal(signal.SIGINT, before)
     [original] = (project / "local" / "keys").glob("agents.2*.kdbx")
     wrong = "the command was stopped" if case == "stopped" else f"[Errno 13] Permission denied: '{original}'"
     end = capsys.readouterr().out.partition("the vaults now:\n")[2]
@@ -307,7 +308,7 @@ def test_a_vault_is_said_to_be_changed_from_the_moment_the_exchange_stands(
         f"  {old}: changed: its new password alone opens it; the original is at {original}"
         f"{AGAIN}{wrong}\n{TOO}"
     )
-    assert held(old)["password"] == hashed("new")
+    assert held(old)["password"] == hashed("new") and not noted
 
 
 def test_the_first_cause_is_said_where_the_agent_cannot_start_again(old, project, tmp_path):

@@ -131,6 +131,36 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, 
     assert sent == ([] if interrupt else [(os.getpid(), number, -signal.SIGKILL)])
 
 
+def test_a_signal_that_comes_as_its_handler_changes_says_nothing_and_a_child_still_inherits_an_ignored_one():
+    # A second `kill` or hangup as steward takes the default action to die by the first, and a Ctrl-C as it
+    # starts to ignore them: Python would say either with a traceback. The child after it starts as before,
+    # with Ctrl-C ignored and nothing held back.
+    child = (
+        "import signal; "
+        "print(signal.getsignal(2) == signal.SIG_IGN, signal.pthread_sigmask(signal.SIG_BLOCK, ()))"
+    )
+    script = f"""
+import signal, subprocess, sys
+from systemfixtures import strike_as_handlers_change
+from steward import children
+strike_as_handlers_change()
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, children.leave)
+children.change_handler(signal.SIGINT, signal.SIG_IGN)
+subprocess.run([sys.executable, "-c", {child!r}], check=True)
+children.leave(signal.SIGTERM, None)
+"""
+    path = os.pathsep.join(map(str, (CHECKOUT, CHECKOUT / "tests")))
+    ended = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "PYTHONPATH": path},
+        capture_output=True,
+        text=True,
+        timeout=WAIT,
+    )
+    assert (ended.returncode, ended.stdout, ended.stderr) == (-signal.SIGTERM, "True set()\n", "")
+
+
 def test_a_stop_that_lands_while_the_call_reaps_kills_its_group_at_once(monkeypatch):
     # A watcher's stop runs in a signal handler, which may interrupt the call inside Popen's poll or wait,
     # holding the lock that only it releases once the handler returns: the stop kills the group without

@@ -16,7 +16,17 @@ from helpers import steward
 from lanefixtures import git
 from systemfixtures import write_script
 
-from steward import dispatch, lanerecord, laneremove, orca, orcarepos, orcatree
+from steward import (
+    dispatch,
+    doctorlanes,
+    filesystem,
+    lanerecord,
+    laneremove,
+    lanes,
+    orca,
+    orcarepos,
+    orcatree,
+)
 from steward.orcabackend import OrcaBackend
 
 # The fixtures of the Orca lane tests
@@ -262,3 +272,64 @@ def test_a_retire_leaves_a_tree_orca_moved_aside_when_another_lanes_record_names
         (refused,) = left
         assert "lane_01O" in "".join(refused) and f"It is at: {trash}" in "".join(refused), refused
         assert (trash / "work").is_dir() and not tree.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
+@pytest.mark.parametrize("first", ["retired before #702", "found its tree gone", "left its git directory"])
+def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its_lanes_retire(
+    project, monkeypatch, first
+):
+    # A filesystem gave the freed inode of the first lane's gone tree to the second's, which Orca moves aside
+    # to delete as `.orca-trash-<uuid>`, a name of no lane, and leaves what it cannot delete; both lanes stay
+    # unretired. Before #702 the first lane's record kept that identity, and the second's retire saw its own
+    # tree at its path with it just before Orca moved it; now a retire that finds its tree gone drops it, so
+    # also a later retire that never saw the tree, as an earlier one's Orca removal moved it, even one that
+    # left its git directory. Either way that retire takes the tree back and names what is left, and doctor
+    # gives that lane's step (#702).
+    worktrees = dispatch.worktrees_dir(project)
+    tree, trash = worktrees / "lane_01B", worktrees / ".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c"
+    gitdir = project / "lane_01A.git"
+    for folder in (tree, gitdir) if first == "left its git directory" else (tree,):
+        (folder / "ro").mkdir(parents=True)
+        (folder / "ro" / "f").touch()
+        (folder / "ro").chmod(0o555)
+    launch = {"backend": "orca", "identity": orcatree._identity(tree)}
+    for lane in ("lane_01A", "lane_01B"):
+        lanerecord.write_record(project, lane, launch | {"worktree": str(worktrees / lane)})
+        lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
+        lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
+    backend, remove = OrcaBackend(project, {}), orcatree.remove_worktree
+    step = (
+        "lane_01B is stopped, and its worktree {0} takes {1}; run `steward lane retire lane_01B`, which "
+        "removes it once its work is pushed, or says why not"
+    )
+    try:
+        if first != "retired before #702":
+            if first == "left its git directory":
+                lanerecord.update_record(project, "lane_01A", gitdir=str(gitdir))
+            removed = [
+                "".join(leftover)
+                for leftover in backend.remove("lane_01A", project, lanerecord.owned(project, "lane_01A"))
+            ]
+            kept = [leftover for leftover in removed if "its git directory could not be deleted" in leftover]
+            assert removed == kept and len(kept) == (first == "left its git directory"), removed
+            tree.rename(trash)
+            (said,) = doctorlanes.unlive_folders(project)
+            assert "".join(said) == step.format(trash, filesystem.disk_use(trash))
+        else:  # Orca moves it aside once, as steward's deletion first looks at its path
+
+            def aside(launch):
+                monkeypatch.setattr(orcatree, "remove_worktree", remove)
+                tree.rename(trash)
+                return remove(launch)
+
+            monkeypatch.setattr(orcatree, "remove_worktree", aside)
+        (left,) = backend.remove("lane_01B", project, lanerecord.owned(project, "lane_01B"))
+        assert "steward could not delete all of it" in "".join(left), left
+        assert (tree / "ro" / "f").exists() and not trash.exists()
+        (said,) = doctorlanes.unlive_folders(project)
+        assert "".join(said) == step.format(tree, filesystem.disk_use(tree))
+    finally:
+        for folder in (tree, trash, gitdir):
+            if (folder / "ro").exists():
+                (folder / "ro").chmod(0o755)

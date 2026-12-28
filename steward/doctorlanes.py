@@ -84,10 +84,14 @@ def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, st
         state = "retired" if launch.get("retired") else "stopped, its worktree removed"
         own, retire = agenttmp.own_tmp(root, lane), f"`steward lane retire {lane}`"
         if gone and launch.get("keep_scratch") and (size := filesystem.disk_use(own)):
-            step = f"{retire} goes on with its retire, which has not ended, and leaves the folder"
-            if park.retire_ended(root, lane, launch):
-                step = f"once nothing in it is needed, {retire} deletes it, or says why not"
-            found.append((f"{lane} is {state}, its folder {own} kept as asked ({size}): ", step))
+            step: tuple[str, ...]
+            step = (f"{retire} goes on with its retire, which has not ended, and leaves the folder",)
+            try:
+                if park.retire_ended(root, lane, launch):
+                    step = (f"once nothing in it is needed, {retire} deletes it, or says why not",)
+            except log.ERRORS as error:  # as in `unretired`
+                step = refusals.parts(error)
+            found.append((f"{lane} is {state}, its folder {own} kept as asked ({size}): ", *step))
         for tmp in agenttmp.retired_tmp(root, lane, launch, environ) if gone else ():
             try:
                 held = [*agenttmp.scratchpads(tmp, environ), tmp]

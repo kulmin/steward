@@ -234,12 +234,15 @@ def disk_use(top: Path, *, seconds: float | None = None, trifle: int = 0) -> str
     if mounted(Path(os.path.realpath(top))):
         return "an unknown size, as something may be mounted there"
     total, most, until = 0, "", time.monotonic() + (seconds or MEASURED)
-    walked = directories(os.fspath(top))
-    for fd, entry in ((fd, entry) for _, fd, entries, *_ in walked if fd is not None for entry in entries):
-        with contextlib.suppress(OSError):
-            total += os.stat(entry.name, dir_fd=fd, follow_symlinks=False).st_blocks * 512
-        if time.monotonic() > until:
-            most = "at least "
+    for _, fd, entries, *_ in directories(os.fspath(top)):
+        for entry in (None, *(entries if fd is not None else ())):  # None: an empty directory takes time too
+            if entry:
+                with contextlib.suppress(OSError):
+                    total += os.stat(entry.name, dir_fd=fd, follow_symlinks=False).st_blocks * 512
+            if time.monotonic() > until:
+                most = "at least "
+                break
+        if most:
             break
     if total < trifle and not most:
         return ""

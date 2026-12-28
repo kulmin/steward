@@ -3513,11 +3513,8 @@ and doctor still refuse, or FAIL, for the same faults where their own scan meets
 the step.
 
 **`steward init`, run by a person, plans the block anew (`syncplan.planned`)** and prints each line that drops.
-Each path has one line, spelled as the disk spells it, or as given where nothing is there: a disk that folds
-case, as a Mac's, opens a folder by its old spelling too (#894), so only the disk tells whether two spellings are
-one folder (`syncrules.spelled`).
 It keeps a line of a project's own (one of the forms above) while its path is on this disk, whatever a
-`project.toml` says now, and its
+`project.toml` says now, its project's folder spelled as the disk spells it (`syncblock.respelled`, #894), and its
 scan enters no such path, so a lane's worktree left in a gone project's `local/` is no project. It keeps none
 that would hide what syncs: the root's own path or one above it, nor one in a project but as that project's own,
 as of a `project.toml` in its reference code, which a write took for a project while the one around it was away. A
@@ -3588,7 +3585,7 @@ nested ones such as those under `CargoClaimSolutions/`. Until steward writes the
 there.
 `doctor` checks that the ignore file holds the block a person's `init` would write now (`syncblock.current`):
 it FAILs, naming `steward init`, for a line the block lacks, and for any more than that but a project's own line of a
-path gone from this disk, or of one the block also has as the disk spells it, as another may keep needed files here or let local ones out, and a gone checkout's
+path gone from this disk, or of one the block also has in the disk's spelling, as another may keep needed files here or let local ones out, and a gone checkout's
 would keep a project made at its path since from coming here. It checks that the root syncs by the
 predicate below and its folder is shared with another device, warns on a Syncthing conflict copy in
 `memory/` and FAILs on one in the log, each by resume's test of a conflict copy (`syncrules.copied`). A file

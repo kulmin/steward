@@ -21,6 +21,7 @@ from steward import (
     keep,
     laneaction,
     lanerecord,
+    laneremove,
     laneretire,
     laneshow,
     lanestart,
@@ -102,16 +103,27 @@ def retire(
     *,
     agent_stopped: bool = False,
     by_hand: bool = False,
+    keep_scratch: bool | None = None,
     hosted: bool = False,
 ) -> int:
     """`lane retire` of `lane`, as its options say; the ack of its done too (`inboxack`)."""
     lane = lanerecord.resolve(root, lane)
-    if farlanes.record(root, lane):
+    if far := farlanes.record(root, lane):
+        if keep_scratch is False:
+            raise Refused(laneremove.ELSEWHERE.format(lane=lane, machine=far["machine"]))
+        if keep_scratch:
+            raise Refused(
+                f"lane {lane} runs on another machine, where nothing would name a folder kept there: have it "
+                "push or report what must outlive it, then retire it without --keep-scratch"
+            )
         return farlanes.retire(root, lane, environ, agent_stopped=agent_stopped, by_hand=by_hand)
     if hosted:
         hostedstart.use_up(root, lane)
     try:
-        print(laneretire.retire(root, lane, agent_stopped, environ, by_hand=by_hand))
+        said = laneretire.retire(
+            root, lane, agent_stopped, environ, by_hand=by_hand, keep_scratch=keep_scratch
+        )
+        print(log.inert(said))
         code = 0
     except laneretire.Kept as kept:
         said = recordable(*refusals.parts(kept))
@@ -219,7 +231,13 @@ ACTIONS = {
     "send": send,
     "reply": reply,
     "retire": lambda root, args, environ: retire(
-        root, args.lane, environ, agent_stopped=args.agent_stopped, by_hand=args.by_hand, hosted=args.hosted
+        root,
+        args.lane,
+        environ,
+        agent_stopped=args.agent_stopped,
+        by_hand=args.by_hand,
+        keep_scratch=args.keep_scratch,
+        hosted=args.hosted,
     ),
     "redispatch": redispatch.redispatch,
     "done": done,

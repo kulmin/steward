@@ -223,20 +223,29 @@ def walk(
         stack.extend(os.path.join(at, name) for name in reversed(names) if name in entered)
 
 
-def disk_use(top: Path) -> str:
-    """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), entering no link (`walk`):
-    what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0.
-    Past MEASURED seconds it counts no further, and says `at least`; what may lead to a mount, slow and on
-    another disk, it does not count (#842)."""
+def disk_use(top: Path, *, seconds: float | None = None, trifle: int = 0) -> str:
+    """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), looking through no link
+    (`directories`), as one may lead to a mount that died: what a retire keeps of a lane's folder and doctor
+    finds left (#687). What cannot be read counts as 0. Past `seconds` (MEASURED) it counts no further, and
+    says `at least`; what may lead to a mount, slow and on another disk, it does not count (#842). Empty where
+    `top` is no directory, and for less than `trifle` bytes."""
+    if os.path.islink(top) or not os.path.isdir(top):
+        return ""
     if mounted(Path(os.path.realpath(top))):
         return "an unknown size, as something may be mounted there"
-    total, most, until = 0, "", time.monotonic() + MEASURED
-    for path in (os.path.join(at, name) for at, names, files in walk(top) for name in (*names, *files)):
-        with contextlib.suppress(OSError):
-            total += os.lstat(path).st_blocks * 512
-        if time.monotonic() > until:
-            most = "at least "
+    total, most, until = 0, "", time.monotonic() + (seconds or MEASURED)
+    for _, fd, entries, *_ in directories(os.fspath(top)):
+        for entry in (None, *(entries if fd is not None else ())):  # None: an empty directory takes time too
+            if entry:
+                with contextlib.suppress(OSError):
+                    total += os.stat(entry.name, dir_fd=fd, follow_symlinks=False).st_blocks * 512
+            if time.monotonic() > until:
+                most = "at least "
+                break
+        if most:
             break
+    if total < trifle and not most:
+        return ""
     power = min(len(SIZE_UNITS) - 1, (total.bit_length() - 1) // 10) if total else 0
     return most + (f"{total} bytes" if power == 0 else f"{total / 1024**power:.1f} {SIZE_UNITS[power]}")
 
@@ -256,7 +265,8 @@ def directories(
     """Each directory at and below `top`, never through a link, bottom up, so each comes after all below it:
     what gives its path, until the next is asked for, at a cost that grows with its length, so a caller asks
     only for those it names; a descriptor open on it until then, or None when it cannot be opened; its
-    entries, each one's type read already, so asking it again never raises; why it could not be opened, or
+    entries, each one's type read already, so asking it again never raises, while any other look goes by its
+    name through that descriptor, as the one it was read under may be closed; why it could not be opened, or
     read to its end (listed in part, or an entry that cannot be read); and, when it could not be opened, its
     name and a descriptor on the directory it is in, open until the next is asked for (for `top`, `dir_fd`,
     which `top` is relative to when given, else None, as its name is its path), so it can be looked up again

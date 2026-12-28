@@ -100,14 +100,14 @@ def park_lanes(root: Path, live: list[str], environ: dict[str, str]) -> None:
         # As `lane retire` closes them; before the park, as a run again skips a lane recorded parked
         expect.close_lane(root, environ, lane)
         try:
-            laneretire.retire(root, lane, False, environ, park=True)
+            _, comma, folder = laneretire.retire(root, lane, False, environ, park=True).partition(",")
         except laneretire.Kept as kept:
             stopped = (f"lane {lane} is stopped, not parked{kept.held}: ", *parts(kept))
             raise Refusal(
                 *Marked(stopped).then("; once that is cleared, `steward handoff --park` parks it")
             ) from None
         if (state := laneaction.state(root, lane)).status == "parked":
-            _say(f"lanes: parked {lane} at {state.parked.get('head')}")
+            _say(f"lanes: parked {lane} at {state.parked.get('head')}{comma}{folder}")
 
 
 def _told(root: Path, lane: str) -> bool:

@@ -75,13 +75,15 @@ Each rule carries its reason and, where there is one, the owner's words.
 - **Clean up after yourself.** What you make outside your worktree goes into your brief's `Scratch` folder,
   never `~/.cache` or `/tmp`: scripts, copies, test runs, caches; a tool's shared cache in `~/.cache` stays as
   it is. Your retire deletes both, so push what a clone in `Scratch` holds, and put what else must outlive you
-  into your report or a place the brief names; leave the folder itself. Once your work is pushed and reported,
-  remove the rest before `lane done`, which says how much that freed: the containers, networks and volumes you
-  made (your dev stack with its volumes; `docker run` gets `--rm`), what a container wrote as another user
-  into your worktree or `Scratch`, through a container, and anything you made elsewhere. A stack that was up
-  before you stays, its data too. A copy of a database or of customers' data goes as soon as its check is
-  done. Never make another git worktree, by the command, a tool or a sub-agent's isolation: the project's
-  checkout keeps it listed. To run another commit, write its files alone, no repository, from your worktree,
+  into your report or a place the brief names; what is too large for that, for a lane that goes on with your
+  work, name in `lane done`, as the coordinator can keep the folder only before your retire. Leave the folder
+  itself. Once your work is pushed and reported, remove the rest before `lane done`, which says how much that
+  freed: the containers, networks and volumes you made (your dev stack with its volumes; `docker run` gets
+  `--rm`), what a container wrote as another user into your worktree or `Scratch`, through a container, and
+  anything you made elsewhere. A stack that was up before you stays, its data too. A copy of a database or of
+  customers' data goes as soon as its check is done. Never make another git worktree, by the command, a tool
+  or a sub-agent's isolation: the project's checkout keeps it listed. To run another commit, write its files
+  alone, no repository, from your worktree,
   `mkdir <Scratch>/<name> &&
   GIT_INDEX_FILE=<Scratch>/<name>.index git -c core.hooksPath=/dev/null --work-tree=<Scratch>/<name> restore --no-recurse-submodules -s <full SHA> :/`,
   set them up anew (your virtualenv or packages may bring your worktree's code) and delete them and the

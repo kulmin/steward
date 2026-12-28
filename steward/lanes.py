@@ -252,6 +252,12 @@ def history(root: Path, lane: str) -> list[sqlite3.Row]:
         connection.close()
 
 
+def logged(root: Path, lane: str, kind: str) -> bool:
+    """Whether the log holds an event `kind` of root's for the lane, in whatever form an older steward wrote
+    it: one the lane wrote does not count."""
+    return any(row["kind"] == kind and row["actor"] == "root" for row in history(root, lane))
+
+
 def read(root: Path, lane: str) -> Lane | None:
     """The lane as the logs hold it now."""
     return fold(history(root, lane))

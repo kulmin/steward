@@ -56,6 +56,8 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     assert "/new" not in ours(projects)
     # A damaged line of a name no disk holds goes as that of any path that is not there
     path.write_bytes(path.read_bytes().replace(b"\n/app/local\n", b"\n/app/local\n/a\0b/local\n"))
+    unattended(root)  # which keeps it, as any other line
+    assert "/a\0b/local" in ours(projects)
     assert init.init(root, dict(os.environ)) == 0
     kept, late = ["/other/src/web"], block_of("late")
     planned = [*block_of("acme/local"), *block_of("app"), *late, *block_of("other"), *kept, "/beside", "/new"]

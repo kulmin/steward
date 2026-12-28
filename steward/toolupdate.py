@@ -25,6 +25,7 @@ from steward import (
     gitrun,
     handoffchecks,
     locks,
+    move,
     owngit,
     renewal,
     repositories,
@@ -36,13 +37,18 @@ INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `in
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
 PUBLIC = gitfetch.https_url(gitfetch.STEWARD)
 # How git asks for that one without a login (#902): no credential helper, and no `insteadOf` of the owner's
-# that sends all of GitHub elsewhere, to ssh say, as git takes the longest and this is the whole URL
+# that sends all of GitHub elsewhere, to ssh say, nor a header or a login they set for it, which may be stale:
+# git takes the longest match, and this is the whole URL
 ANONYMOUS = {
-    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_COUNT": "4",
     "GIT_CONFIG_KEY_0": "credential.helper",
     "GIT_CONFIG_VALUE_0": "",
     "GIT_CONFIG_KEY_1": f"url.{PUBLIC}.insteadOf",
     "GIT_CONFIG_VALUE_1": PUBLIC,
+    "GIT_CONFIG_KEY_2": f"http.{PUBLIC}.extraHeader",
+    "GIT_CONFIG_VALUE_2": "",
+    "GIT_CONFIG_KEY_3": f"http.{PUBLIC}.proactiveAuth",
+    "GIT_CONFIG_VALUE_3": "none",
 }
 LOADING = 60  # seconds its update waits for the stewards that load its code, each a moment
 
@@ -85,6 +91,12 @@ def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     ) as alone:
         if not alone:
             raise children.Cancelled
+        # Its `install` runs init, which at the old path would resume the sync before the root moves
+        if move.paused(home := tool.parent.parent) and move.moved_from(home) is None:
+            raise Refused(
+                f"{home} is handed off to move and holds Syncthing paused, so steward is not updated: "
+                "move it, then run `steward init` at its new path, or run that here to abandon the move"
+            )
         branch, head = _pulled(tool, slug)
         record = (top := safefiles.local_dir(root)) / INSTALLED
         try:

@@ -33,6 +33,7 @@ from steward import (
     plainspawn,
     safefiles,
     samefile,
+    syncplan,
     syncrules,
 )
 from steward.orca import said
@@ -207,14 +208,15 @@ def branch_of(checkout: Path) -> str:
 def tool_checkout() -> tuple[Path, str]:
     """The tool's own checkout and its slug, which the project it is a repo of names: at
     `<project>/src/<name>`, that project's `[[repos]]` entry `<name>` (DESIGN §6.6 step 2), or, where none
-    lists it, a clone of steward's own repository (#902). Refused anywhere else, as then only the checkout's
+    lists it, a clone of steward's own repository in a root `install` accepts (`syncplan.tool_root`, #902).
+    Refused anywhere else, as then only the checkout's
     own config names its origin, and a lane may write that (#122, #128), so it can name that one alone."""
     tool, top = dispatch.CHECKOUT, dispatch.CHECKOUT.parent.parent
     found = tool.parent.name == "src" and filesystem.probe(stat.S_ISREG, top / "project.toml")
     listed = config.load(top).repos if found else ()
     if slug := next((repo.slug for repo in listed if repo.name == tool.name), None):
         return tool, slug
-    if tool.parent.name == "src" and remote_slug(tool) == gitfetch.STEWARD:
+    if syncplan.tool_root(syncrules.projects(os.environ)) and remote_slug(tool) == gitfetch.STEWARD:
         return tool, gitfetch.STEWARD
     raise Refused(
         f"{tool}, the tool's own checkout, is no `[[repos]]` entry of a project, so only its own config, "

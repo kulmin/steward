@@ -53,9 +53,14 @@ def test_an_update_needs_no_coordinator_no_key_and_no_login(lab, capsys, monkeyp
     owners = lab.tmp / "owners"
     owners.write_text(
         '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n[credential]\n\thelper = theirs\n'
+        '[http "https://github.com/"]\n\textraHeader = stale\n[http]\n\tproactiveAuth = basic\n'
     )
-    says = f"GIT_CONFIG_GLOBAL={owners} {real}"
-    says = f'echo "$({says} ls-remote --get-url {URL}) helper=$({says} config credential.helper)"'
+    says = real_says = f"GIT_CONFIG_GLOBAL={owners} {real}"
+    says = f'echo "$({says} ls-remote --get-url {URL}) helper=$({says} config credential.helper)'
+    says += "".join(
+        f" $({real_says} config --get-urlmatch http.{key} {URL})" for key in ("extraHeader", "proactiveAuth")
+    )
+    says += '"'
     seen = f'case " $* " in *" ls-remote "*|*" fetch "*) {says};; esac >> "{asked}"'
     write_script(lab.bin / "git", f'{seen}\nexec {real} "$@"')
     if not listed:
@@ -65,7 +70,21 @@ def test_an_update_needs_no_coordinator_no_key_and_no_login(lab, capsys, monkeyp
     code, said = update(capsys)
     assert code == 0 and f"holds origin's main, at {head[:12]}, and installed again" in said, said
     assert git("rev-parse", "HEAD", cwd=lab.tool) == head and installs(lab) == [head]
-    assert asked.read_text().splitlines() == [f"{URL} helper="] * 2  # its listing and its fetch
+    assert asked.read_text().splitlines() == [f"{URL} helper=  none"] * 2  # its listing and its fetch
+
+
+def test_no_update_resumes_the_sync_of_a_root_about_to_move(lab, capsys):
+    root = lab.tool.parent.parent
+    (root / "local").mkdir(exist_ok=True)
+    (root / "local" / "sync-paused").write_text("projects")
+    (root / "local" / "moved-from").write_text(str(root))
+    head = pushed(lab, {"README": "newer\n"})
+    code, said = update(capsys)
+    assert code == 1 and "is handed off to move and holds Syncthing paused" in said
+    assert git("rev-parse", "HEAD", cwd=lab.tool) != head and installs(lab) == []
+    # Once it moved, a folder init kept paused stops no update
+    (root / "local" / "moved-from").write_text(str(root.with_name("old")))
+    assert update(capsys)[0] == 0 and installs(lab) == [head]
 
 
 def test_a_fork_is_fetched_as_its_owner_set_it(lab, capsys):

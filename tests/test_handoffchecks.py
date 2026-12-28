@@ -108,11 +108,15 @@ def test_a_handoff_reads_the_tool_checkout_by_no_config_a_lane_may_write(lab, sy
     assert not ran.exists() and unchanged(lab)
 
 
-@pytest.mark.parametrize("where", ["elsewhere", "unlisted"])
+@pytest.mark.parametrize("where", ["elsewhere", "a src/ of no root", "unlisted"])
 def test_a_handoff_refuses_a_tool_checkout_no_project_lists(lab, syncthing, capsys, monkeypatch, where):
     # Then only the checkout's own config, which a lane may write, names its origin
     if where == "elsewhere":  # at no project's src/
         monkeypatch.setattr(dispatch, "CHECKOUT", lab.seed)
+    elif where == "a src/ of no root":  # where `install` runs no init and takes the update's timer away
+        monkeypatch.setattr(dispatch, "CHECKOUT", lab.tmp / "src" / "steward")
+        shutil.copytree(lab.tool, dispatch.CHECKOUT, symlinks=True)
+        git("remote", "set-url", "origin", "git@github.com:kulmin/steward.git", cwd=dispatch.CHECKOUT)
     else:  # at a project's src/, which lists another repo, a clone of a fork
         git("remote", "set-url", "origin", "https://github.com/someone/steward.git", cwd=lab.tool)
         (lab.tool.parent.parent / "project.toml").write_text(

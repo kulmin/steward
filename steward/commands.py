@@ -82,6 +82,13 @@ COMMANDS: list[Command] = [
         "alarm",
         READ,
     ),
+    Command(  # the host's, whatever project it runs in, as its timer does
+        "update",
+        "update the installed steward to its branch on origin, as its timer does every few minutes, or place"
+        " or remove that timer",
+        "tooltimer",
+        READ,
+    ),
     Command("log", "show the project's events in log order, optionally filtered", "log", READ),
     Command(  # by `$STEWARD_LANE` when set
         "note",

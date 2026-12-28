@@ -142,6 +142,9 @@ the root you moved holds either, `steward alarm status` names the path that is g
 steward alarm on
 ```
 
+The timer that keeps steward up to date names steward's checkout too. If the root you moved holds it, run its
+`install` at the new path, which also links `steward` there again.
+
 `steward now` lists each parked lane under `Parked, to re-dispatch`. Start each one again:
 
 ```sh

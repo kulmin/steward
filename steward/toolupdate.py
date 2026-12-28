@@ -1,7 +1,7 @@
-"""Step 1 of `steward resume`, and each tick of `steward watch tool` (`toolwatch`): the tool's own checkout
-fast-forwarded to its branch on origin, each new commit tried from a copy of its own before it is merged and
-merged while no steward loads the checkout's code, then its `install` run when this host has not installed
-that commit for the project."""
+"""Step 1 of `steward resume`, each tick of `steward watch tool` (`toolwatch`) and `steward update`, which a
+user timer runs (`tooltimer`): the tool's own checkout fast-forwarded to its branch on origin, each new commit
+tried from a copy of its own before it is merged and merged while no steward loads the checkout's code, then
+its `install` run when this host has not installed that commit for the project."""
 
 from __future__ import annotations
 
@@ -34,6 +34,16 @@ from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
+PUBLIC = gitfetch.https_url(gitfetch.STEWARD)
+# How git asks for that one without a login (#902): no credential helper, and no `insteadOf` of the owner's
+# that sends all of GitHub elsewhere, to ssh say, as git takes the longest and this is the whole URL
+ANONYMOUS = {
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "credential.helper",
+    "GIT_CONFIG_VALUE_0": "",
+    "GIT_CONFIG_KEY_1": f"url.{PUBLIC}.insteadOf",
+    "GIT_CONFIG_VALUE_1": PUBLIC,
+}
 LOADING = 60  # seconds its update waits for the stewards that load its code, each a moment
 
 
@@ -57,7 +67,7 @@ def tried(checkout: Path, where: str, fix: str) -> None:
 
 
 def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
-    """Step 1, and each tick of `steward watch tool`: the tool's checkout, at its project's `src/<name>`
+    """One update, whoever asks for it: the tool's checkout, at its project's `src/<name>`
     (`handoffchecks.tool_checkout`), fast-forwarded to its branch on origin, through steward's own git
     directory for it and asked of GitHub at its slug, never by what its own config names; then its `install`
     runs, its stdout `output`, when the commit it is at is not the one this host last installed for the
@@ -109,11 +119,15 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
         )
     ref = ("refs/heads/", Written(branch))
     common = owngit.common_dir(tool)
-    url = gitfetch.origin_url(tool, slug)
+    # Steward's own needs no login, whatever form origin has; another's is fetched as its owner set it
+    own = slug == gitfetch.STEWARD
+    url, how = (PUBLIC, ANONYMOUS) if own else (gitfetch.origin_url(tool, slug), None)
     # ls-remote lists each ref whose tail its pattern matches, a glob (`refs/heads/a/refs/heads/<branch>`):
     # only the line of the exact name is the branch's
     with _for_now():
-        listed = [line.partition("\t") for line in git("ls-remote", url, ref, remote=url).split("\n")]
+        listed = [
+            line.partition("\t") for line in git("ls-remote", url, ref, remote=url, env=how).split("\n")
+        ]
     tip = next((sha for sha, _, name in listed if name == f"refs/heads/{branch}"), "")
     if not tip:
         unknown = (
@@ -126,7 +140,7 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
     with tempfile.TemporaryDirectory(prefix="steward-") as scratch:
         packed, copy = Path(scratch, "tar"), Path(scratch, "steward")
         with _for_now():
-            git(*gitfetch.FETCH, url, tip, remote=url, grows=common)
+            git(*gitfetch.FETCH, url, tip, remote=url, grows=common, env=how)
             git("archive", "--format=tar", f"--output={packed}", tip)
             with tarfile.open(packed) as files:  # trusted, as what it holds is run: a link leads anywhere
                 files.extractall(copy, filter="fully_trusted")

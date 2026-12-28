@@ -113,7 +113,8 @@ def test_a_handoff_refuses_a_tool_checkout_no_project_lists(lab, syncthing, caps
     # Then only the checkout's own config, which a lane may write, names its origin
     if where == "elsewhere":  # at no project's src/
         monkeypatch.setattr(dispatch, "CHECKOUT", lab.seed)
-    else:  # at a project's src/, which lists another repo
+    else:  # at a project's src/, which lists another repo, a clone of a fork
+        git("remote", "set-url", "origin", "https://github.com/someone/steward.git", cwd=lab.tool)
         (lab.tool.parent.parent / "project.toml").write_text(
             '[[repos]]\nname = "other"\nslug = "kulmin/app"\n'
         )

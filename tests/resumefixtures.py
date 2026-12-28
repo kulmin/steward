@@ -40,8 +40,10 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made, isolated_env):
     )
     lab.tool_origin, lab.installs = tmp_path / "tool.git", isolated_env / "installs"
     seed = lab.tool_seed = tmp_path / "tool-seed"
-    rewrite = f"url.{lab.tool_origin.with_suffix('')}.insteadOf"
-    git("config", "--global", rewrite, "https://github.com/kulmin/steward", cwd=tmp_path)
+    # The whole URL, in place of the guard's (`isolated_env`): no shorter one sends an update elsewhere
+    whole = "https://github.com/kulmin/steward.git"
+    git("config", "--global", "--unset", "url.file:///nowhere/.insteadOf", f"^{whole}$", cwd=tmp_path)
+    git("config", "--global", f"url.{lab.tool_origin}.insteadOf", whole, cwd=tmp_path)
     repos = {lab.tool_origin: made / "tool.git", seed: made / "tool-seed", lab.tool: made / "tool"}
     if made.joinpath("tool").exists():  # the worker's first lab made them: a copy is the same repos, at once
         for path, template in repos.items():

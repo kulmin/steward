@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install steward from this checkout. Idempotent: `steward watch tool` runs it again after each update."""
+"""Install steward from this checkout. Idempotent: each update runs it again."""
 
 import argparse
 import os
@@ -14,7 +14,7 @@ CHECKOUT = os.path.dirname(os.path.realpath(__file__))
 STEWARD = os.path.join(CHECKOUT, "bin", "steward")
 sys.path.insert(0, CHECKOUT)
 
-from steward import syncplan, syncrules  # noqa: E402  (this checkout's, past the version check)
+from steward import syncplan, syncrules, tooltimer  # noqa: E402  (this checkout's, past the version check)
 
 
 def link(source: str, target: str) -> bool:
@@ -75,6 +75,7 @@ def main() -> int:
     # The project root this checkout is a clone of (#646)
     project = syncplan.tool_root(syncrules.projects(os.environ))
     if project is None:
+        tooltimer.disarm()
         print(f"note: {CHECKOUT} is in no project root's src/, so install runs no init or doctor")
         return 0
     # A refused init is reported, not fatal: on a second machine whose project.toml has yet to sync in, it
@@ -82,6 +83,8 @@ def main() -> int:
     # init also makes ~/Projects a Syncthing folder. Unattended, as the `tool` watcher and resume run install,
     # it takes no line from a block that is there (#669).
     subprocess.run([STEWARD, "init", "--unattended", project])
+    # Once init has excluded the root's `local/`, which an update writes, from the sync
+    print(tooltimer.arm(), flush=True)
     # Doctor's lines are a report, not install's exit: a second machine's FAILs until its project has synced
     # in, then on `lease` until `steward resume`, whose step 1 runs install, takes the lease
     subprocess.run([STEWARD, "doctor", "--project", project])

@@ -48,7 +48,8 @@ head GitHub names now:
    textual merge proves nothing about the combined behaviour; so does a side that lists 300 files, the most
    GitHub lists.
 4. **0 unresolved review threads,** counted over every page.
-5. **Signed:** every commit on the PR is verified, and GitHub lists them all (it lists at most 250).
+5. **Signed:** every commit the PR's head has and its base lacks is verified, however many there are, and
+   GitHub's compare API lists as many as it counts.
 6. **Open, not a draft,** and the body links its issue (`Closes #N` or `Refs #N`).
 7. **The body states the net lines added and removed:** a line with the word net and a signed count, or
    with a count added and one removed and the word lines. This check is a heuristic aid, because you read

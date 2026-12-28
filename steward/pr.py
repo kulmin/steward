@@ -71,7 +71,6 @@ ATTRIBUTION = re.compile(
 THREADS = """query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      commits { totalCount }
       reviewThreads(first: 100, after: $endCursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
     }
   }
@@ -164,7 +163,7 @@ def ready(
     takes), its base's SHA, and READY as one line's parts, or each blocker's, as the checklist of the
     steward-merge skill finds it on that head; with `record`, a merge record, its own checks' too
     (`_merge_record`)."""
-    slug, pull = repo.slug, f"repos/{repo.slug}/pulls/{number}"
+    slug = repo.slug
     fields = ",".join(("state", "isDraft", "url", *MERGE_READS))
     pr = json.loads(github.gh("pr", "view", str(number), "-R", slug, "--json", fields))
     pr["subject"] = f"{pr['title']} (#{number})"  # the squash commit's
@@ -198,10 +197,16 @@ def ready(
     threads = ("api", "graphql", "--paginate", "-f", f"query={THREADS}", "-f", f"owner={slug.split('/')[0]}")
     pages = github.pages(github.gh(*threads, "-f", f"name={slug.split('/')[1]}", "-F", f"number={number}"))
     pulls = [page["data"]["repository"]["pullRequest"] for page in pages]
-    commits = github.items(github.gh("api", "--paginate", f"{pull}/commits?per_page=100"))
-    if len(commits) != (total := pulls[0]["commits"]["totalCount"]):  # the list stops at 250
+    # The PR's own commits: those `head` has and its base's tip lacks, so none that merging the base brought.
+    # By SHA, so no push moves them between two pages; the PR's own list stops at 250 commits.
+    base_sha = _base(slug, base)
+    compared = github.pages(
+        github.gh("api", "--paginate", f"repos/{slug}/compare/{base_sha}...{head}?per_page=100")
+    )
+    commits = {commit["sha"]: commit["commit"] for page in compared for commit in page["commits"]}
+    if len(commits) != (total := compared[0]["total_commits"]):
         blockers.append((f"GitHub lists {len(commits)} of the PR's {total} commits: the rest go unchecked",))
-    if unverified := [c["sha"] for c in commits if not c["commit"]["verification"]["verified"]]:
+    if unverified := [sha for sha, commit in commits.items() if not _verified(commit)]:
         blockers.append(
             Marked(("a commit is not verified",)).marked("The commits", Written(", ".join(unverified)))
         )
@@ -214,8 +219,7 @@ def ready(
     if record is not None:
         blockers += _merge_record(pr, record)
 
-    base_sha, conflict = _conflict(slug, head, base)
-    blockers += conflict
+    blockers += _conflict(slug, base_sha, compared[0])
     if blockers:
         return pr, base_sha, [(f"BLOCKED: PR #{number} at {head}: ", *blocker) for blocker in blockers]
     sources = " and ".join(source for source, _, _ in latest)
@@ -329,34 +333,34 @@ def _checks(slug: str, head: str) -> list[dict]:
     return ci.checks([*nodes, *(run for found in ci.runs(left).values() for run in found)])
 
 
-def _conflict(slug: str, head: str, base: str) -> tuple[str, list[tuple[str, ...]]]:
-    """The SHA of the branch `base` on GitHub, and the blocker GitHub's compare API finds there: the base
-    and the PR's `head` both changed a path since their merge base, a rename counting as both its paths: a
-    clean textual merge proves nothing of the two together. All from GitHub by SHA, never from the shared
-    checkout's refs or objects, which a lane may write, forging a ref, a commit's parents or a tree (#450).
-    GitHub lists at most FILES files of a comparison, and no count of the rest, so a side that lists FILES
-    blocks too."""
-    base_sha = _base(slug, base)
+def _verified(commit: dict) -> bool:
+    """Whether GitHub verified the signature of `commit`: not when its answer says nothing of it."""
+    return (commit.get("verification") or {}).get("verified") is True
 
-    def compared(since: str, tip: str) -> dict:
-        # per_page: one commit, of the commits nothing here reads; the files are on that first page
-        return json.loads(github.gh("api", f"repos/{slug}/compare/{since}...{tip}?per_page=1"))
 
-    pr = compared(base_sha, head)
-    merge_base = pr["merge_base_commit"]["sha"]
+def _conflict(slug: str, base_sha: str, compared: dict) -> list[tuple[str, ...]]:
+    """The blocker GitHub's compare API finds in `compared`, the first page, which holds the files, of the
+    PR's head compared with `base_sha`, its base's tip: both changed a path since their merge base, a rename
+    counting as both its paths: a clean textual merge proves nothing of the two together. All from GitHub by
+    SHA, never from the shared checkout's refs or objects, which a lane may write, forging a ref, a commit's
+    parents or a tree (#450). GitHub lists at most FILES files of a comparison, and no count of the rest, so a
+    side that lists FILES blocks too."""
+    merge_base = compared["merge_base_commit"]["sha"]
     if merge_base == base_sha:
-        return base_sha, []
-    sides = [pr["files"], compared(merge_base, base_sha)["files"]]
+        return []
+    # per_page: one commit, as nothing here reads the base's
+    since = json.loads(github.gh("api", f"repos/{slug}/compare/{merge_base}...{base_sha}?per_page=1"))
+    sides = [compared["files"], since["files"]]
     if any(len(files) >= FILES for files in sides):
-        return base_sha, [(f"GitHub lists {FILES} files a side changed, the most it lists: update the PR",)]
+        return [(f"GitHub lists {FILES} files a side changed, the most it lists: update the PR",)]
     pr_paths, base_paths = (
         {path for each in files for path in (each["filename"], each.get("previous_filename")) if path}
         for files in sides
     )
     if shared := sorted(pr_paths & base_paths):
         both = Marked(("the base and the PR both changed paths: update and gate it again",))
-        return base_sha, [both.marked("The paths", Written(", ".join(shared)))]
-    return base_sha, []
+        return [both.marked("The paths", Written(", ".join(shared)))]
+    return []
 
 
 def _base(slug: str, base: str) -> str:

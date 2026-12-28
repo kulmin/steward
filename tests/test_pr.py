@@ -17,8 +17,16 @@ from steward import pr
 lab = prfixtures.lab
 
 
+def merged_main(lab):
+    """The PR merged its base, whose own commit is unsigned, into its branch."""
+    commit(lab, "main", "rm", "--quiet", ".steward/mcp.json")
+    commit(lab, "feature", "merge", "--quiet", "--no-commit", "--no-ff", "main")
+    lab.served["verification"] = {git("rev-parse", "main", cwd=lab.seed): {"verified": False}}
+
+
 READY = {
     "as served": lambda lab: None,
+    "an unsigned commit of the base merged in": merged_main,
     "CI by statuses alone": lambda lab: lab.served.update(pulls=[pull(lab.head, PASSED[1])]),
 }
 
@@ -111,17 +119,15 @@ BLOCKERS = {
         "1 review thread unresolved",
     ),
     "an unsigned commit": (
-        lambda lab: lab.served.update(
-            commits=[
-                *lab.served["commits"],
-                [{"sha": "d" * 40, "commit": {"verification": {"verified": False}}}],
-            ],
-            graphql=[threads(True, commits=2)],
-        ),
-        f"a commit is not verified. The commits: {'d' * 40}",
+        lambda lab: lab.served.update(verification={lab.head: {"verified": False}}),
+        "a commit is not verified. The commits: {head}",
+    ),
+    "a commit GitHub says nothing of": (
+        lambda lab: lab.served.update(verification={lab.head: None}),
+        "a commit is not verified. The commits: {head}",
     ),
     "more commits than GitHub lists": (
-        lambda lab: lab.served.update(graphql=[threads(True, commits=2)]),
+        lambda lab: lab.served.update(total=2),
         "GitHub lists 1 of the PR's 2 commits: the rest go unchecked",
     ),
     "a closed PR": (
@@ -152,6 +158,21 @@ def test_a_pr_that_fails_one_check_is_blocked_by_it_alone(lab, case):
     head = lab.served["view"]["headRefOid"]
     expected = f"BLOCKED: PR #7 at {head}: {blocker.format(head=lab.head)}\n"
     assert (result.returncode, result.stdout) == (1, expected), result.stdout + result.stderr
+
+
+def test_each_of_300_commits_is_checked(lab):
+    git("checkout", "--quiet", "feature", cwd=lab.seed)
+    tree, tips = git("rev-parse", "HEAD^{tree}", cwd=lab.seed), [lab.head]
+    while len(tips) < 299:  # the first is all `feature` has ahead of `main`; `commit` adds the last
+        tips.append(git("commit-tree", tree, "-p", tips[-1], "-m", "more", cwd=lab.seed))
+    git("reset", "--quiet", "--hard", tips[-1], cwd=lab.seed)
+    commit(lab, "feature", "rm", "--quiet", "README")
+    signed = ready(lab)
+    assert signed.returncode == 0, signed.stdout + signed.stderr
+    lab.served["verification"] = {tips[270]: {"verified": False}}
+    unsigned = ready(lab)
+    blocked = f"BLOCKED: PR #7 at {lab.head}: a commit is not verified. The commits: {tips[270]}\n"
+    assert (unsigned.returncode, unsigned.stdout) == (1, blocked), unsigned.stderr
 
 
 def test_a_commit_a_lane_forges_in_the_checkout_hides_no_shared_path(lab):

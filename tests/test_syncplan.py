@@ -78,19 +78,27 @@ def test_a_project_renamed_in_case_only_has_its_lines_in_the_new_spelling_alone(
     isolated_env, made, shared, capsys, folding
 ):
     # A disk that folds case, as a Mac's, still opens the old name, so each old line stayed beside its new one
-    # (#894). A delisted repo's clone, which no new line names, stays out of the sync by its new path.
+    # (#894). A delisted repo's clone, which no new line names, stays out of the sync by its new path, and so
+    # does the `local` of a project that is gone, itself renamed, at each later init too.
     projects = isolated_env / "Projects"
     root, other = initialised(projects / "app", made), projects / "other"
     put(other / "src" / "old")
     put(other / "local")
     synced_in(other, "old")
+    put(projects / "gone" / "local")
+    synced_in(projects / "gone")
     assert init.init(root, dict(os.environ)) == 0
     synced_in(other)
     os.rename(other, projects / "step")  # Linux renames nothing between two names of one directory
     os.rename(projects / "step", projects / "Other")
+    (projects / "gone" / "project.toml").unlink()
+    os.rename(projects / "gone" / "local", projects / "step")
+    os.rename(projects / "step", projects / "gone" / "Local")
     capsys.readouterr()
-    assert init.init(root, dict(os.environ)) == 0
-    assert sorted(ours(projects)) == sorted([*block_of("app"), *block_of("Other"), "/Other/src/old"])
+    kept = ["/Other/src/old", "/gone/Local"]
+    for _ in range(2):
+        assert init.init(root, dict(os.environ)) == 0
+        assert sorted(ours(projects)) == sorted([*block_of("app"), *block_of("Other"), *kept])
     assert "still on this disk" not in capsys.readouterr().out
 
 

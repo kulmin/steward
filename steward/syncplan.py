@@ -212,7 +212,13 @@ def _stays(projects: Path, here: Path, at: PurePosixPath) -> bool:
     the root nor above it, nor in a project but as that one's own, as either would hide what syncs."""
     if here.is_relative_to(projects / at):
         return False
-    owners = {up for up in at.parents if at in syncrules.blocked({up: [at.name]})}
+    # Steward's own names too may be on the disk in another case (`Local`), which a Mac opens as steward's
+    form = filesystem.folded(str(at))
+    owners = {
+        up
+        for up in at.parents
+        if form in {filesystem.folded(str(own)) for own in syncrules.blocked({up: [at.name]})}
+    }
     inside = {up for up in at.parents if filesystem.probe(stat.S_ISREG, projects / up / "project.toml")}
     return bool(owners) and inside <= owners
 

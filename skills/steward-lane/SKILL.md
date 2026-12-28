@@ -89,7 +89,8 @@ Each rule carries its reason and, where there is one, the owner's words.
   set them up anew (your virtualenv or packages may bring your worktree's code) and delete them and the
   `.index` file after. Never delete unsaved work (unpushed commits, uncommitted changes, unreported results),
   what is not yours, or a file git tracks with `rm`; write every path out in full, never from a variable
-  (empty, `"$dir"/*` deletes from the root) or a command's output. "do not keep data for the sake of keeping
+  (empty, `"$dir"/*` deletes from the root) or a command's output. Codex refuses a command that holds `rm -f`
+  or `rm -rf`: use `rm -r`. "do not keep data for the sake of keeping
   data, clean up after yourself"
 - **Run only the tests of the code you changed,** naming their files; never a whole suite, a repeat loop or
   a mutation batch locally: the host runs other lanes, and CI runs everything. The project's rules name the

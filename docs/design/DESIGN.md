@@ -771,8 +771,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   first, in its own session, with its own environment and under its own sandbox, so a build file a lane wrote
   (on a fix round's or a resume's branch) runs with nothing of the coordinator's the lane lacks (#141). The
   preamble quotes it exactly, between fences longer than any run of backticks it holds, and has every lane write it
-  unchanged to a file in its scratch folder and run that with `sh` from the worktree, as a plain Codex lane's
-  `never` (below) refuses a forced `rm` in a command or in `sh -c`, but not one in a script file. A Claude lane
+  unchanged to a file in its scratch folder and run `sh -c "$(cat <file>)"` from the worktree: Codex refuses a
+  forced `rm` it reads in a command (below), but not one in a file, and the script finds its own folder as under
+  `steward resume`, which runs it by `sh -c` too. A Claude lane
   runs it as the owner's user, as any of its commands. A plain backend's Codex lane runs it in Codex's sandbox,
   which writes the worktree and, of the repo's git directory, only what `git_dirs` names (its objects, refs,
   reflogs and LFS store, so `git lfs pull` works, and the lane's own git directory), and which the
@@ -1396,14 +1397,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   refused, naming the path. Its approval policy is `never`, at its launch and each relaunch, so Codex refuses a
   command its model asks to run outside the sandbox. Unset, Codex's default decides: codex-cli 0.177.4 refused,
   but since 0.180.0 a reviewer model may allow it, and it runs outside (#896). `never` also refuses what Codex
-  would ask about inside the sandbox: a forced `rm` (`rm -f`, `rm -rf`) wherever it points, so the preamble
-  gives a Codex lane `rm -r`; a question an MCP server asks back (read in the source of both versions); and an
+  would ask about inside the sandbox: a forced `rm` (`rm -f`, `rm -rf`) in a command, wherever it points, so
+  the lane contract names `rm -r`; a question an MCP server asks back (read in the source of both versions); and an
   MCP tool, unless its server marks it read-only, or both not destructive and not open-world, so a plain lane's
   launch allows the tools of its role's servers, and of no other, with
-  `mcp_servers.<name>.default_tools_approval_mode="approve"`, as a Claude lane has them (below). Unset, 0.177.4
-  refused a forced `rm` and those tools too, and 0.180.0 ran them after its review (tried on both, 2026-12-28,
-  with a stand-in model; `codex sandbox` skips these checks). A Codex Orca lane and a Codex
-  root have no sandbox to leave: `--dangerously-bypass-approvals-and-sandbox` is full access with the policy
+  `mcp_servers.<name>.default_tools_approval_mode="approve"`, as a Claude lane has them (below; tried on both,
+  2026-12-28, with a stand-in model; `codex sandbox` skips these checks). A Codex Orca lane and a Codex root,
+  which are refused a forced `rm` too, have no sandbox to leave: `--dangerously-bypass-approvals-and-sandbox` is full access with the policy
   `never`, over any config file (read in 0.180.0's source), and a plain `codex` at the root gets both from the
   root's file, where a value the owner set stays (`noask.CODEX_ROOT`, below). A plain lane's environment holds
   no `TMUX` or `TMUX_PANE` either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the
@@ -1427,7 +1427,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `<project>/state`, `<project>/local/cache` (its heavy runs' tickets too, §2), the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
   the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
-  so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
+  so a commit fails (codex-cli 0.162.1, 2026-10-16). At the top of the worktree Codex also keeps `.agents`,
+  `.codex` and `.aws` read-only, so a lane could neither edit the repo's own skills nor merge a base that
+  changed them: `.agents` is granted where the checkout holds it as a folder, never as a link, as Codex would
+  grant what the link leads to; the other two stay read-only. The repo's `config` and `hooks` stay read-only, so a
   Codex lane cannot plant an fsmonitor, a filter or a hook that later runs as the owner in the owner's
   checkout or another lane. The owner's git in a lane's tree (`lane retire`'s checks, after the lane stopped,
   and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names, never the one

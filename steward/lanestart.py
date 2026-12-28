@@ -223,6 +223,10 @@ def start(
             else:
                 if checked.agent == "claude":
                     session = events.uuid4()
+                # Codex keeps the checkout's own skills read-only unless granted by name; a link there would
+                # grant what it leads to, outside the worktree
+                skills = worktree / ".agents"
+                granted = [skills] if skills.is_dir() and not skills.is_symlink() else []
                 argv = plainargv.launch_args(
                     checked.agent,
                     executable=checked.executable,
@@ -233,7 +237,7 @@ def start(
                     mcp=rendered,
                     model=checked.model,
                     effort=checked.effort,
-                    writes=[*lanetree.git_dirs(gitdir), mine],
+                    writes=[*lanetree.git_dirs(gitdir), mine, *granted],
                 )
             preamble = lanebrief.preamble(
                 checked.project,

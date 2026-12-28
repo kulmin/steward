@@ -50,8 +50,7 @@ def preamble(
     whether that is its commands' temporary directory (`temporary`), the setup it runs first, by file, in a
     fence longer than any run of backticks it holds, what of its work was `taken` back from GitHub
     (`dispatch.Adopted`), and, in Codex's sandbox (`sandboxed`), what that setup may write
-    (`plainargv.launch_args`), how the lane clears the git state its sandbox keeps git from deleting, and how
-    it removes files, as Codex refuses a forced `rm`."""
+    (`plainargv.launch_args`) and how the lane clears the git state its sandbox keeps git from deleting."""
     if target.mode == "detached":
         checkout = f"{target.sha} (detached, on no branch: PR #{pr}'s exact head)"
     elif target.mode == "pr-branch":
@@ -87,16 +86,13 @@ def preamble(
             "with a newer git. With any git, avoid `branch -D`, `branch -m`, `fetch --prune` and a `stash "
             "pop` or `stash drop` of the last entry, which fail or leave their ref behind"
         )
-        lines.append(
-            "- Removals: Codex refuses `rm -f` and `rm -rf` anywhere; in your worktree use `rm -r <path>`"
-        )
     # The lane's to run, never steward's, so a build file a lane wrote runs only with what the lane has.
     if repo.setup:
         fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", repo.setup))])
         lines.append(
             "- Setup: first, write the script between the fences, unchanged, to a file in `Scratch`, and run "
-            "it with `sh <file>` from the worktree; when it fails, report that as `lane done --outcome "
-            "failed`, with its exit code and output"
+            'it from the worktree with `sh -c "$(cat <file>)"`; when it fails, report that as `lane done '
+            "--outcome failed`, with its exit code and output"
         )
         if sandboxed:
             lines.append(

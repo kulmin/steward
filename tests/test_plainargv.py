@@ -265,6 +265,26 @@ def codex_launch(root, git_dirs):
     )
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["folder", "link"])
+def test_a_codex_lane_writes_its_checkout_s_own_skills_but_never_through_a_link(lab, linked):
+    # Codex keeps `.agents` read-only unless granted, so a lane could not edit or merge the repo's skills; a
+    # grant on a link would let it write what the link leads to, outside its sandbox (#896).
+    skills = lab.seed / ".agents"
+    if linked:
+        skills.symlink_to(lab.tmp)
+    else:
+        skills.mkdir()
+        (skills / "skill.md").write_text("a skill")
+    git("add", ".agents", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "skills", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    lab.configure(backend="plain")
+    lane = lab.started("--kind", "author", "--agent", "codex")
+    lab.wait_kind(lane, "lane.exited")
+    granted = codex_profile(lab.call(1)["argv"]).get(f"{worktree_of(lab, lane)}/.agents")
+    assert granted == (None if linked else "write")
+
+
 @pytest.mark.parametrize("project", ['proj🚀"\\\x7f'], indirect=True)
 def test_a_codex_lane_s_profile_names_every_path_toml_can_hold_and_refuses_one_it_cannot(project):
     # Codex reads its permission profile as TOML, which takes no surrogate escape (`json.dumps` writes one for

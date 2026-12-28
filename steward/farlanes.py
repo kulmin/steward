@@ -159,10 +159,11 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if code in (0, hostedstart.USED_UP):
             rewrite(root, lane, {"request": None})
         if code:
-            steps = ["run the same command again", f"`steward lane retire {lane}` drops this one"]
+            again, retire = "run the same command again", f"`steward lane retire {lane}`"
+            steps = f"{again}, or, to change the command, run {retire} first, which drops this one"
             if code == hostedstart.USED_UP:  # home's log may show it live, which refuses a new one on its PR
-                steps = [steps[1], f"then {steps[0]}, which makes a new id"]
-            said = f"listed as sent to {name}: once the above is done, {'; '.join(steps)}"
+                steps = f"{retire} drops this one; then {again}, which makes a new id"
+            said = f"listed as sent to {name}: once the above is done, {steps}"
             laneaction.say(args.action, said, lane=lane)
     return code
 

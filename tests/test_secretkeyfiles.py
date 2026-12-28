@@ -269,10 +269,11 @@ def test_the_command_again_gives_the_keyring_a_new_password_it_did_not_keep(old,
 
 @pytest.mark.parametrize("case", ["stopped", "unreadable"])
 def test_a_vault_is_said_to_be_changed_from_the_moment_the_exchange_stands(
-    old, project, tmp_path, monkeypatch, capsys, case
+    old, project, tmp_path, monkeypatch, capsys, struck_at_changes, case
 ):
     # A Ctrl-C as the exchange returns, and an original that cannot be read back. A Ctrl-C at each line of the
-    # end, in the second case with none before it, cuts and repeats nothing of it.
+    # end, in the second case with none before it, cuts and repeats nothing of it, and one that comes as the
+    # command starts to ignore it says nothing.
     exchange, say, typed = secretkeyfiles._exchange, secretkeyfiles._say, iter(["y"])
     shown = []
 
@@ -307,7 +308,7 @@ def test_a_vault_is_said_to_be_changed_from_the_moment_the_exchange_stands(
         f"  {old}: changed: its new password alone opens it; the original is at {original}"
         f"{AGAIN}{wrong}\n{TOO}"
     )
-    assert held(old)["password"] == hashed("new")
+    assert held(old)["password"] == hashed("new") and not struck_at_changes
 
 
 def test_the_first_cause_is_said_where_the_agent_cannot_start_again(old, project, tmp_path):

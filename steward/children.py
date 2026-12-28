@@ -191,7 +191,7 @@ def leave(number: int, frame: object) -> None:
         _kill(child)
     if number == signal.SIGINT:
         raise KeyboardInterrupt
-    signal.signal(number, signal.SIG_DFL)
+    change_handler(number, signal.SIG_DFL)
     os.kill(os.getpid(), number)
 
 
@@ -204,6 +204,14 @@ def unstopped() -> Iterator[None]:
         yield
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, masked)
+
+
+def change_handler(number: int, handler: signal.Handlers) -> None:
+    """Ignore SIGINT, SIGTERM or SIGHUP, or give it its default action, though one may be on its way.
+    `signal.signal` alone runs the handlers of the signals noted and only then changes: one noted between the
+    two finds no handler to run, which Python says with a traceback. Held back, it meets the new one."""
+    with unstopped():
+        signal.signal(number, handler)
 
 
 def cancel() -> None:

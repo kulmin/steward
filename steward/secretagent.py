@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
-from steward import keepassxc, renewal, safefiles, secretsocket
+from steward import children, keepassxc, renewal, safefiles, secretsocket
 from steward.events import EventError
 from steward.refusals import Marked, Refusal, Refused, Written, parts
 
@@ -127,7 +127,7 @@ def serve(
     its place, and takes the password with the process."""
     try:
         os.setsid()
-        signal.signal(signal.SIGINT, signal.SIG_IGN)  # drops a Ctrl-C at the terminal it has just left
+        children.change_handler(signal.SIGINT, signal.SIG_IGN)  # drops a Ctrl-C from the terminal just left
         stops = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         for number in stops:
             signal.signal(number, signal.default_int_handler)

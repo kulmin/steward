@@ -105,7 +105,7 @@ def drop(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         _say(f"  {turn.kdbx}")
 
     def stop(number: int, frame: object) -> None:
-        signal.signal(number, signal.SIG_IGN)
+        children.change_handler(number, signal.SIG_IGN)
         children.leave(number, frame)
 
     status = 0
@@ -116,7 +116,7 @@ def drop(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             with turn.noted():
                 _dropped(turn, environ)
             status = 1 if turn.cause else status
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        children.change_handler(signal.SIGINT, signal.SIG_IGN)
     except KeyboardInterrupt:
         status = 130  # as a shell gives a command a Ctrl-C ended
         _say()  # past the prompt it may have cut

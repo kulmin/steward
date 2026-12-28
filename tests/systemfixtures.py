@@ -1,11 +1,16 @@
 """What a test makes of the system it runs on: an executable script (`write_script`), what its disk or
 platform lacks (`needs`, `folds`), a Mac's unix socket (`MacSocket`), a chain of links (`chained`), the host's
-memory (`set_memory`), a signal to the test's own main thread (`signal_self`), a FIFO fed after a while
-(`fed_after`), steward at the open-file limit (`limited`) or under git's heap bound (`bounded_call`), and a
-command cut off as by a crash (`cut`)."""
+memory (`set_memory`), a signal to the test's own main thread (`signal_self`) or one that comes as its handler
+changes (`strike_as_handlers_change`), a FIFO fed after a while (`fed_after`), steward at the open-file limit
+(`limited`) or under git's heap bound (`bounded_call`), and a command cut off as by a crash (`cut`)."""
 
+import _signal
+import _thread
 import contextlib
+import ctypes
 import errno
+import functools
+import operator
 import os
 import shutil
 import signal
@@ -25,6 +30,26 @@ def set_memory(available, total=65536):
     """The memory, in MiB, of the host the test's steward runs on."""
     counts = f"MemTotal: {total * 1024} kB\nMemFree: 1024 kB\nMemAvailable: {available * 1024} kB\n"
     Path(os.environ["STEWARD_MEMINFO"]).write_text(counts)
+
+
+def strike_as_handlers_change(patch=setattr):
+    """From now on, a change by `signal.signal` to a handler Python cannot call (SIG_IGN, SIG_DFL) gets its
+    signal at the one moment that tells: past the look for noted signals `signal.signal` takes first, before
+    the change. That look runs the handler of a SIGWINCH noted right before, which sends it: one numbered
+    above, as the look goes by number, so what it sends is only noted for the next. All of it is C
+    code (`_signal`, under `signal`'s wrapper), as Python code in between would run what was noted."""
+    send = ctypes.CDLL(None)["raise"]  # to the calling thread, as Ctrl-C reaches steward's only one
+    send.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.py_object)  # the last two: a handler's own
+    change = signal.signal
+
+    def struck(number, handler):
+        if callable(handler):
+            return change(number, handler)
+        change(signal.SIGWINCH, functools.partial(send, number))
+        note = functools.partial(_thread.interrupt_main, signal.SIGWINCH)
+        return list(map(operator.call, (note, functools.partial(_signal.signal, number, int(handler)))))[1]
+
+    patch(signal, "signal", struck)
 
 
 def folds(directory):

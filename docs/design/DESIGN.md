@@ -3514,7 +3514,8 @@ the step.
 
 **`steward init`, run by a person, plans the block anew (`syncplan.planned`)** and prints each line that drops.
 It keeps a line of a project's own (one of the forms above) while its path is on this disk, whatever a
-`project.toml` says now, its project's folder spelled as the disk spells it (`syncblock.respelled`, #894), and its
+`project.toml` says now, its project's folder spelled as the disk spells it, but in the `.git` and
+`local` lines of one named `src` (`syncblock.respelled`, #894), and its
 scan enters no such path, so a lane's worktree left in a gone project's `local/` is no project. It keeps none
 that would hide what syncs: the root's own path or one above it, nor one in a project but as that project's own,
 as of a `project.toml` in its reference code, which a write took for a project while the one around it was away. A

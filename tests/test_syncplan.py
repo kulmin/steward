@@ -54,12 +54,14 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     assert "is as steward writes it" not in (said := capsys.readouterr().out)
     assert f"run `steward init {root}`, which adds each other checkout" in said
     assert "/new" not in ours(projects)
+    # A damaged line of a name no disk holds goes as that of any path that is not there
+    path.write_bytes(path.read_bytes().replace(b"\n/app/local\n", b"\n/app/local\n/a\0b/local\n"))
     assert init.init(root, dict(os.environ)) == 0
     kept, late = ["/other/src/web"], block_of("late")
     planned = [*block_of("acme/local"), *block_of("app"), *late, *block_of("other"), *kept, "/beside", "/new"]
     assert ours(projects) == planned
     clones = ["/other/src/api", "/other/src/.api.clone", "/other/src/.web.clone"]
-    dropped = [*clones, "/acme/local", "/beside/in", "/gone"]
+    dropped = ["/a\\x00b/local", *clones, "/acme/local", "/beside/in", "/gone"]
     said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("dropped ")]
     syncs = said.pop()  # the one whose files are still here and no project: it syncs, as reference code
     assert said == [f"dropped from steward's block: {line}" for line in dropped]
@@ -84,8 +86,8 @@ def test_a_project_renamed_in_case_only_has_its_lines_in_the_new_spelling_alone(
     isolated_env, made, shared, monkeypatch, capsys, folding
 ):
     # A disk that folds case, as on macOS, still opens the old name, so each old line stayed beside its new
-    # one (#894). The clone of a repo taken off project.toml since keeps one line. Steward runs from the
-    # project's other clone, by a launcher that still has the old path.
+    # one (#894). The clone of a repo taken off project.toml since keeps one line, in a `src` renamed too.
+    # Steward runs from the project's other clone, by a launcher that still has the old path.
     projects = isolated_env / "Projects"
     root, other = initialised(projects / "app", made), projects / "other"
     for made_there in ("src/steward", "src/old", "local"):
@@ -93,6 +95,7 @@ def test_a_project_renamed_in_case_only_has_its_lines_in_the_new_spelling_alone(
     monkeypatch.setattr(dispatch, "CHECKOUT", other / "src" / "steward")
     synced_in(other, "steward", "old")
     assert init.init(root, dict(os.environ)) == 0
+    recased(other / "src", "Src")
     recased(other, "Other")
     unattended(root)  # adds each line in the new spelling
     synced_in(other, "steward")

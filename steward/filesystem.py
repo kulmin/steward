@@ -42,7 +42,7 @@ def listed(directory: Path, name: str) -> str | None:
     `name`'s file, as when it went meanwhile."""
     try:
         found = os.lstat(directory / name)
-    except OSError:
+    except (OSError, ValueError):  # ValueError: no path holds the name, as one with a NUL
         return None
     said: tuple[str, ...] = ()
     try:

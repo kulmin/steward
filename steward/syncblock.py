@@ -174,10 +174,11 @@ def dropped(path: Path, kept: bytes, text: bytes) -> Iterator[tuple[str, bool]]:
 
 
 def respelled(top: Path, at: PurePosixPath) -> PurePosixPath:
-    """The path `at` under `top`, which the block has for a project, as init writes it now: the project's
-    folder as the disk spells it, what is in it as given, as `syncrules.blocked` names it. A disk that folds
-    case, as on macOS, still opens a folder by the name it had before a rename in case only, so a line in
-    that name never goes by itself (#894)."""
+    """The path `at` under `top`, which a line of the block names, as init writes a project's now: the
+    project's folder as the disk spells it, what is in it as given, as `syncrules.blocked` names it, and so
+    any `src` right above its last name, a project's own folder of that name too. A disk that folds case, as
+    on macOS, still opens a folder by the name it had before a rename in case only, so a line in that name
+    never goes by itself (#894)."""
     project = at.parent.parent if at.parent.name == "src" else at.parent
     return PurePosixPath(filesystem.spelled(top, project.parts).relative_to(top), at.relative_to(project))
 

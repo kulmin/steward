@@ -438,9 +438,9 @@ shows, so one whose coordinator ended before it retired the lane keeps nothing f
 - The caller's own project always counts, registered or not, and each root once, whatever names it is
   registered by. A registered project that moved away, or whose lanes cannot be read, refuses no start;
   `steward now` and doctor name it, and a registry that cannot be read, whose lanes then go uncounted.
-- `watch lanes` says `LOW` once the memory available falls below the floor while lanes run, with the three
-  lanes of any project whose processes hold most, and not again until a lane may start, which
-  `local/monitors/lanes.low` keeps for a watcher armed again meanwhile: steward ends none.
+- `watch lanes` says `LOW` once memory is below the floor and a lane of its project holds over 2 GiB (or
+  that cannot be told), naming any project's three largest, and not again until a lane may start, which
+  `local/monitors/lanes.low` keeps for a watcher armed again: steward ends none.
   Each project's watcher says it to its own coordinator. A container a lane started is no process of its, so
   it is not counted as the lane's.
 

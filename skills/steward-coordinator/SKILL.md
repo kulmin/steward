@@ -146,8 +146,8 @@ Every wake runs the same steps, in one turn:
      the lane. Where the line says instead that the lane's agent has not read the message for 25 minutes, read
      the lane's terminal first, as a long turn that works needs nothing. `steward now` names each live lane's
      unread messages before that.
-   - `LOW` from `watch lanes`: the host's available memory fell below the floor, and the line names the lanes,
-     of any project, that hold most. No lane starts until there is room again, and steward ends none: retire
+   - `LOW` from `watch lanes`: memory is short and a lane of yours holds over 2 GiB; the line names any
+     project's largest. No lane starts until there is room again, and steward ends none: retire
      the lanes that settled, then steer one of yours that holds much to stop what it does not need. Leave
      another project's lanes to its coordinator.
    - `PROMPT` from `watch lanes`: the lane's agent waits on the prompt its terminal shows, which no

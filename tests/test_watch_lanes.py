@@ -20,6 +20,7 @@ from systemfixtures import set_memory, write_script
 from steward import events, lanelock, lanerecord, lanes, lanewatch, process, watch
 from steward.log import CUT, fitted
 from steward.plain import PlainBackend
+from steward.project import register
 from steward.refusals import Written
 
 
@@ -290,35 +291,77 @@ def test_low_memory_is_said_once_per_episode_with_the_lanes_that_hold_most_and_e
     # Memory that falls below the floor while lanes run is said before the kernel kills something for it,
     # once until a lane may start again, not on each tick nor as it wavers around the floor, nor by a watcher
     # armed again, as each tick here is a new one's (#595). What a lane started outside its tree counts for
-    # it, and steward ends no lane.
+    # it, and steward ends no lane. Without a lane of its own past the 2 GiB a start keeps for one, this
+    # project's coordinator could do nothing about it: nothing is said, nor recorded as said, however much
+    # another project's lane holds (#917). A `ps` that reports twenty times what is held grows the lanes.
     lab, said = plain, []
     tick = (
         "import os, pathlib; from steward import lanewatch;"
         " lanewatch._tick_lanes(pathlib.Path.cwd(), os.environ)"
     )
 
-    def ticks(available):
+    grown, real = lab.tmp / "grown", shutil.which("ps")
+    grown.mkdir()
+    scaled = f"{real} \"$@\" | awk '{{print $1, $2, $3 * 20}}'"
+    write_script(grown / "ps", f'[ "$1" = -A ] || exec {real} "$@"\n{scaled}')
+
+    def ticks(available, ps=""):
         set_memory(available)
         argv, path = [sys.executable, "-c", tick], {**os.environ, "PYTHONPATH": str(CHECKOUT)}
+        path["PATH"] = f"{ps}{os.pathsep}{path['PATH']}" if ps else path["PATH"]
         subprocess.run(argv, cwd=lab.root, env=path, check=True, timeout=TIMEOUT)
         host = events.host_id(lab.root, os.environ, create=True)
         return watch.after(lab.root, host, ["host.low"], None)
 
-    assert ticks(8000) == []  # no lane runs
-    set_memory(60000)
-    hold = "import time; held = b'x' * (120 << 20); time.sleep(60)"
-    lab.set_behaviour(f'cd / && exec {sys.executable} -c "{hold}"')
-    lane = lab.started("--kind", "author")
-    tree = lanerecord.owned(lab.root, lane)["worktree"]
-    lab.wait(lambda: process.resident([tree]).get(tree, 0) > 120, what="the lane's memory", lane=lane)
-    for available in (60000, 8191, 8000, 8200, 8000, 60000, 8000):  # the floor is 8192, a start needs 12288
-        said.append(len(rows := ticks(available)))
-    assert said == [0, 1, 1, 1, 1, 1, 2]
+    register(other := lab.tmp / "other", os.environ)
+    (other / "tree").mkdir(parents=True)
+    record = {"backend": "plain", "kind": "author", "worktree": str(other / "tree")}
+    lanerecord.write_record(other, "lane_other", record)
+    hold = "import time; held = b'x' * (200 << 20); time.sleep(60)"
+    theirs = subprocess.Popen([sys.executable, "-c", hold], cwd=other / "tree")
+    try:
+        trees = [str(other / "tree")]
+        lab.wait(lambda: process.resident(trees).get(trees[0], 0) > 200, what="the other lane's memory")
+        assert ticks(8000, grown) == []  # no lane of its own
+        set_memory(60000)
+        hold = "import time; held = b'x' * (120 << 20); time.sleep(60)"
+        lab.set_behaviour(f'cd / && exec {sys.executable} -c "{hold}"')
+        lane = lab.started("--kind", "author")
+        tree = lanerecord.owned(lab.root, lane)["worktree"]
+        lab.wait(lambda: process.resident([tree]).get(tree, 0) > 120, what="the lane's memory", lane=lane)
+        assert ticks(8000) == []  # its own lane holds little
+        for available in (8191, 8000, 8200, 8000, 60000, 8000):  # the floor is 8192, a start needs 12288
+            said.append(len(rows := ticks(available, grown)))
+        assert said == [1, 1, 1, 1, 1, 2]
+    finally:
+        theirs.kill()
+        theirs.wait()
     line = watch.line_of(lab.root, watch.WATCHERS["lanes"], rows[0])
     low = "LOW memory 8191 MiB available on this host, below the floor of 8192 MiB (1/8 of this host's 65536 "
     low += "MiB, no [lanes] min_available_mb), so no lane starts; the lanes that hold most: "
-    assert (held := re.fullmatch(rf"{re.escape(low + f'{lane} of {lab.root} ')}(\d+) MiB", line)), line
-    assert int(held[1]) > 120 and lab.running(lane)
+    most = (
+        rf"{re.escape(f'{low}lane_other of {other} ')}\d+ MiB, {re.escape(f'{lane} of {lab.root} ')}(\d+) MiB"
+    )
+    assert (held := re.fullmatch(most, line)), line
+    assert int(held[1]) > 2048 and lab.running(lane)
+
+
+@pytest.mark.parametrize("untellable", ["processes", "record"])
+def test_low_memory_is_said_where_what_the_projects_live_lane_holds_cannot_be_told(
+    project, monkeypatch, untellable
+):
+    def unlisted(tops):
+        raise OSError("no processes listed")
+
+    lanerecord.write_record(project, "lane_1", {"backend": "plain", "kind": "author"})
+    if untellable == "record":
+        lanerecord.record_path(project, "lane_1").write_text("{")
+    else:
+        monkeypatch.setattr(process, "resident", unlisted)
+    set_memory(8000)
+    with lanelock.locked(project, "lane_1"):  # live, as its start holds it
+        lanewatch._memory(project, dict(os.environ))
+    assert len(logged(project, "host.low")) == 1
 
 
 @pytest.mark.parametrize("answers", [False, True])

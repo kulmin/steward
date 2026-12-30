@@ -1,5 +1,6 @@
 """`steward watch lanes`: the lanes it judges stalled or dead, and what else a tick says of lanes and host."""
 
+import contextlib
 import datetime
 import json
 import os
@@ -291,9 +292,9 @@ def test_low_memory_is_said_once_per_episode_with_the_lanes_that_hold_most_and_e
     # Memory that falls below the floor while lanes run is said before the kernel kills something for it,
     # once until a lane may start again, not on each tick nor as it wavers around the floor, nor by a watcher
     # armed again, as each tick here is a new one's (#595). What a lane started outside its tree counts for
-    # it, and steward ends no lane. Without a lane of its own past the 2 GiB a start keeps for one, this
-    # project's coordinator could do nothing about it: nothing is said, nor recorded as said, however much
-    # another project's lane holds (#917). A `ps` that reports twenty times what is held grows the lanes.
+    # it, and steward ends no lane. Until a lane of the project's own holds more than the 2 GiB a start
+    # keeps for one, nothing is said, nor recorded as said (#917). A `ps` that reports twenty times what is
+    # held grows the lane.
     lab, said = plain, []
     tick = (
         "import os, pathlib; from steward import lanewatch;"
@@ -313,55 +314,67 @@ def test_low_memory_is_said_once_per_episode_with_the_lanes_that_hold_most_and_e
         host = events.host_id(lab.root, os.environ, create=True)
         return watch.after(lab.root, host, ["host.low"], None)
 
-    register(other := lab.tmp / "other", os.environ)
-    (other / "tree").mkdir(parents=True)
-    record = {"backend": "plain", "kind": "author", "worktree": str(other / "tree")}
-    lanerecord.write_record(other, "lane_other", record)
-    hold = "import time; held = b'x' * (200 << 20); time.sleep(60)"
-    theirs = subprocess.Popen([sys.executable, "-c", hold], cwd=other / "tree")
-    try:
-        trees = [str(other / "tree")]
-        lab.wait(lambda: process.resident(trees).get(trees[0], 0) > 200, what="the other lane's memory")
-        assert ticks(8000, grown) == []  # no lane of its own
-        set_memory(60000)
-        hold = "import time; held = b'x' * (120 << 20); time.sleep(60)"
-        lab.set_behaviour(f'cd / && exec {sys.executable} -c "{hold}"')
-        lane = lab.started("--kind", "author")
-        tree = lanerecord.owned(lab.root, lane)["worktree"]
-        lab.wait(lambda: process.resident([tree]).get(tree, 0) > 120, what="the lane's memory", lane=lane)
-        assert ticks(8000) == []  # its own lane holds little
-        for available in (8191, 8000, 8200, 8000, 60000, 8000):  # the floor is 8192, a start needs 12288
-            said.append(len(rows := ticks(available, grown)))
-        assert said == [1, 1, 1, 1, 1, 2]
-    finally:
-        theirs.kill()
-        theirs.wait()
+    assert ticks(8000, grown) == []  # no lane runs
+    set_memory(60000)
+    hold = "import time; held = b'x' * (120 << 20); time.sleep(60)"
+    lab.set_behaviour(f'cd / && exec {sys.executable} -c "{hold}"')
+    lane = lab.started("--kind", "author")
+    tree = lanerecord.owned(lab.root, lane)["worktree"]
+    lab.wait(lambda: process.resident([tree]).get(tree, 0) > 120, what="the lane's memory", lane=lane)
+    assert ticks(8000) == []  # its lane holds little
+    for available in (8191, 8000, 8200, 8000, 60000, 8000):  # the floor is 8192, a start needs 12288
+        said.append(len(rows := ticks(available, grown)))
+    assert said == [1, 1, 1, 1, 1, 2]
     line = watch.line_of(lab.root, watch.WATCHERS["lanes"], rows[0])
     low = "LOW memory 8191 MiB available on this host, below the floor of 8192 MiB (1/8 of this host's 65536 "
     low += "MiB, no [lanes] min_available_mb), so no lane starts; the lanes that hold most: "
-    most = (
-        rf"{re.escape(f'{low}lane_other of {other} ')}\d+ MiB, {re.escape(f'{lane} of {lab.root} ')}(\d+) MiB"
-    )
-    assert (held := re.fullmatch(most, line)), line
+    assert (held := re.fullmatch(rf"{re.escape(low + f'{lane} of {lab.root} ')}(\d+) MiB", line)), line
     assert int(held[1]) > 2048 and lab.running(lane)
 
 
-@pytest.mark.parametrize("untellable", ["processes", "record"])
-def test_low_memory_is_said_where_what_the_projects_live_lane_holds_cannot_be_told(
-    project, monkeypatch, untellable
+# The MiB a live lane of the project's own and one of another project hold (None: it has none; else why it
+# cannot be told), and the LOW lines that makes
+@pytest.mark.parametrize(
+    ("own", "theirs", "lines"),
+    [
+        (2048, 9000, 0),
+        (2049, 0, 1),
+        (None, 9000, 0),
+        ("damaged record", 0, 1),
+        ("unreadable lanes folder", 0, 1),
+        ("unlisted processes", 0, 1),
+        (None, "unlisted processes", 0),
+    ],
+)
+def test_low_memory_is_said_only_where_a_lane_of_the_projects_own_holds_much_or_may(
+    project, tmp_path, monkeypatch, request, own, theirs, lines
 ):
-    def unlisted(tops):
-        raise OSError("no processes listed")
+    register(other := tmp_path / "other", os.environ)
+    (other / "local").mkdir(parents=True)
+    used = {}
 
-    lanerecord.write_record(project, "lane_1", {"backend": "plain", "kind": "author"})
-    if untellable == "record":
-        lanerecord.record_path(project, "lane_1").write_text("{")
-    else:
-        monkeypatch.setattr(process, "resident", unlisted)
+    def resident(tops):
+        if "unlisted processes" in (own, theirs):
+            raise OSError("no processes listed")
+        return {tree: used[tree] for tree in tops if tree in used}
+
+    monkeypatch.setattr(process, "resident", resident)
     set_memory(8000)
-    with lanelock.locked(project, "lane_1"):  # live, as its start holds it
+    with contextlib.ExitStack() as live:
+        for root, lane, held in ((project, "lane_own", own), (other, "lane_other", theirs)):
+            if held is None:
+                continue
+            used[tree := str(root / lane)] = held
+            lanerecord.write_record(root, lane, {"backend": "plain", "kind": "author", "worktree": tree})
+            live.enter_context(lanelock.locked(root, lane))  # as its start holds it
+        if own == "damaged record":
+            lanerecord.record_path(project, "lane_own").write_text("{")
+        if own == "unreadable lanes folder":
+            folder = lanerecord.state_dir(project)
+            folder.chmod(0)
+            request.addfinalizer(lambda: folder.chmod(0o700))
         lanewatch._memory(project, dict(os.environ))
-    assert len(logged(project, "host.low")) == 1
+    assert len(logged(project, "host.low")) == lines
 
 
 @pytest.mark.parametrize("answers", [False, True])

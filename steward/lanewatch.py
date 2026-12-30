@@ -111,23 +111,17 @@ def _memory(root: Path, environ: dict[str, str]) -> None:
 def _largest(own: Path, host: lanelive.OnHost, much: int) -> str | None:
     """The three lanes live on this host, of any project, whose processes hold the most memory. None unless a
     live lane of `own`'s holds more than `much` MiB, or may: what it holds cannot be told."""
-    trees, own_lives, own_unread = {}, False, False
-    for root, lane in host.live:
-        record = None
-        with contextlib.suppress(OSError, Refused):
-            record = lanerecord.record(root, lane)
-        own_lives = own_lives or root == own
-        own_unread = own_unread or (root == own and record is None)
-        if tree := (record or {}).get("worktree"):
-            trees[tree] = root, lane
+    records = {(root, lane): lanerecord.record(root, lane) for root, lane in host.live}
+    mine = [record for (root, _), record in records.items() if root == own]
+    if not mine and own not in host.untold:
+        return None
+    trees = {record["worktree"]: at for at, record in records.items() if record and record.get("worktree")}
     try:
         used = process.resident(trees)
     except OSError as error:
-        why = log.recordable(*refusals.parts(error))
-        return f"which lanes hold most cannot be told: {why}" if own_lives else None
-    if not own_unread and not any(
-        root == own and used.get(tree, 0) > much for tree, (root, _) in trees.items()
-    ):
+        return f"which lanes hold most cannot be told: {log.recordable(*refusals.parts(error))}"
+    told = own not in host.untold and None not in mine
+    if told and all(used.get(record.get("worktree"), 0) <= much for record in mine):
         return None
     ranked = sorted(used, key=used.get, reverse=True)[:3]
     most = [f"{trees[tree][1]} of {trees[tree][0]} {used[tree]} MiB" for tree in ranked]

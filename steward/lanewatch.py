@@ -86,9 +86,10 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
 def _memory(root: Path, environ: dict[str, str]) -> None:
     """LOW once per episode: the host's available memory fell below the floor lane starts leave free
     (`now.floor`), as running lanes grew or anything else did, before the kernel kills something for it. It
-    names the lanes of every project that hold most; steward stops none, and says nothing while none runs. The
-    episode ends only once a lane may start again, so memory that stays around the floor says it once, and it
-    is on file, so a watcher armed again meanwhile does not say it again."""
+    names the lanes of every project that hold most; steward stops none. It says and records nothing while the
+    coordinator has nothing to act on (`_largest`). The episode ends only once a lane may start again, so
+    memory that stays around the floor says it once, and it is on file, so a watcher armed again meanwhile
+    does not say it again."""
     from steward import now  # here: `now` is a tick's time in the functions below
 
     project = config.load(root)
@@ -98,26 +99,32 @@ def _memory(root: Path, environ: dict[str, str]) -> None:
     if shapes.stored(said, bool, top=local):
         if now.memory(project, environ)[1] is None:
             safefiles.replace(said, "false", top=local)
-    elif available < least and (host := lanelive.on_host(root, environ)).live:
+    elif available < least and (held := _largest(root, lanelive.on_host(root, environ), now.LANE_MB)):
         text = f"{available} MiB available on this host, below the floor of {least} MiB ({source}), so no "
-        data = {"text": log.fitted(f"{text}lane starts; {_largest(host)}")}
+        data = {"text": log.fitted(f"{text}lane starts; {held}")}
         events.append(
             root, "host.low", actor="monitor:lanes", subject="host:memory", data=data, environ=environ
         )
         safefiles.replace(said, "true", top=local)
 
 
-def _largest(host: lanelive.OnHost) -> str:
-    """The three lanes live on this host, of any project, whose processes hold the most memory."""
-    trees = {}
-    for root, lane in host.live:
-        if tree := (lanerecord.record(root, lane) or {}).get("worktree"):
-            trees[tree] = f"{lane} of {root}"
+def _largest(own: Path, host: lanelive.OnHost, much: int) -> str | None:
+    """The three lanes live on this host, of any project, whose processes hold the most memory. None unless a
+    live lane of `own`'s holds more than `much` MiB, or may: what it holds cannot be told."""
+    records = {(root, lane): lanerecord.record(root, lane) for root, lane in host.live}
+    mine = [record for (root, _), record in records.items() if root == own]
+    if not mine and own not in host.untold:
+        return None
+    trees = {record["worktree"]: at for at, record in records.items() if record and record.get("worktree")}
     try:
         used = process.resident(trees)
     except OSError as error:
         return f"which lanes hold most cannot be told: {log.recordable(*refusals.parts(error))}"
-    most = [f"{trees[tree]} {used[tree]} MiB" for tree in sorted(used, key=used.get, reverse=True)[:3]]
+    told = own not in host.untold and None not in mine
+    if told and all(used.get(record.get("worktree"), 0) <= much for record in mine):
+        return None
+    ranked = sorted(used, key=used.get, reverse=True)[:3]
+    most = [f"{trees[tree][1]} of {trees[tree][0]} {used[tree]} MiB" for tree in ranked]
     others = f" (other projects' cannot be told: {host.unread})" if host.unread else ""
     return f"the lanes that hold most: {', '.join(most) or 'none'}{others}"
 

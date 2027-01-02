@@ -1,11 +1,11 @@
 {
-  "id": "9093ce73-6c65-46e8-bf34-0e1a2393b60d",
+  "id": "f772e734-bbfc-438f-b3e4-73a848613291",
   "ok": false,
   "error": {
     "code": "runtime_error",
     "message": "Orca cannot confirm the checkout at /Projects/project/local/worktrees/probe_a, so it left the folder in place. Inspect the folder before removing it."
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

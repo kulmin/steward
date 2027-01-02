@@ -1,22 +1,22 @@
 {
-  "id": "c97b5075-a1c6-4103-8eea-2569350c7351",
+  "id": "ccf202bb-7e92-4079-a49d-2ab24d57919f",
   "ok": true,
   "result": {
     "terminal": {
-      "handle": "term_a424b3ad-56e6-4a60-85f5-1119b5fb3569",
-      "ptyId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04@@791d58a3",
-      "incarnationId": "fbc663a1-1f68-4b29-86cf-08dc6295ff69",
+      "handle": "term_5705258a-c8e8-4517-a140-8671e86342be",
+      "ptyId": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHC@@e6021757",
+      "incarnationId": "12645650-8189-42c2-bd4a-18f77a2402ac",
       "orphaned": false,
-      "worktreeId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04",
-      "worktreePath": "/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04",
-      "branch": "refs/heads/steward/lane_01manm2tkzc8f199djjs5tbz04",
-      "tabId": "59cb47ba-271c-4a9f-8105-0de666bd83f4",
-      "leafId": "5ad499c5-885a-4d79-a6de-7daf216c6b28",
-      "title": "lane_01MANM2TKZC8F199DJJS5TBZ04",
+      "worktreeId": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHC",
+      "worktreePath": "/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHC",
+      "branch": "refs/heads/steward/lane_01mbaqwwa7st4b5p2ybckmzvhc",
+      "tabId": "74878727-0d75-4516-9485-a24ace0f5cdf",
+      "leafId": "0d98872b-3e02-4a1e-95d5-8cf2aaad9c9b",
+      "title": "lane_01MBAQWWA7ST4B5P2YBCKMZVHC",
       "connected": true,
       "writable": true,
-      "lastOutputAt": 1798169522227,
-      "preview": "user@host:/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04$ exec /steward/bin/steward --project /Projects/project launch --role author\n❯",
+      "lastOutputAt": 1798878873030,
+      "preview": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt",
       "executionHostId": "local",
       "agentIdentity": "claude",
       "paneRuntimeId": -1,
@@ -25,6 +25,6 @@
     }
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

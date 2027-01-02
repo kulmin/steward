@@ -1,24 +1,24 @@
 {
-  "id": "a580749a-3056-4f17-b296-8761a0b926b5",
+  "id": "240f022b-97e0-4775-b745-7d6bcf9453a1",
   "ok": true,
   "result": {
-    "runId": "run_c11530881db6",
-    "deliveryId": "delivery_71810d2de098",
+    "runId": "run_4480d616ac60",
+    "deliveryId": "delivery_07d5c514ee14",
     "messages": [
       {
-        "id": "msg_b4423644e623",
-        "run_id": "run_c11530881db6",
+        "id": "msg_ba16d8b5277b",
+        "run_id": "run_4480d616ac60",
         "delivery_contract": "current_delivery",
-        "from_handle": "dispatch:ctx_e417e8f105cc",
-        "to_handle": "run:run_c11530881db6",
+        "from_handle": "dispatch:ctx_9bd0d5720def",
+        "to_handle": "run:run_4480d616ac60",
         "subject": "Question",
         "body": "Live check: pick a or b?",
         "type": "question",
         "priority": "normal",
-        "thread_id": "msg_b4423644e623",
-        "payload": "{\"taskId\":\"task_2c9305b52aac\",\"dispatchId\":\"ctx_e417e8f105cc\",\"question\":\"Live check: pick a or b?\",\"options\":[\"a\",\"b\"]}",
-        "created_at": "2026-12-25T03:31:55Z",
-        "delivered_at": null
+        "thread_id": "msg_ba16d8b5277b",
+        "payload": "{\"taskId\":\"task_0ed800364134\",\"dispatchId\":\"ctx_9bd0d5720def\",\"question\":\"Live check: pick a or b?\",\"options\":[\"a\",\"b\"]}",
+        "created_at": "2027-01-02T08:24:24Z",
+        "delivered_at": "2027-01-02T08:24:24Z"
       }
     ],
     "count": 1,
@@ -29,11 +29,11 @@
     "cancelled": false,
     "connectionLost": false,
     "mutation": {
-      "requestId": "ac6afdcb-6b89-447e-b9e0-c70681c7bfb8",
+      "requestId": "ac77667c-84f7-4440-8334-f16ecc70e7df",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

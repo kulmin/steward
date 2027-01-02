@@ -3,54 +3,55 @@
   "result": {
     "workers": [
       {
-        "dispatchId": "ctx_3bb4468c73a5",
-        "taskId": "task_b4e64376baf1",
+        "dispatchId": "ctx_763bd3c128e2",
+        "taskId": "task_67364bf3ae07",
         "state": "starting",
         "outcome": "in_progress",
-        "liveness": "live",
-        "agent": "claude",
-        "terminal": "term_08b20808-db0c-4ee0-a1c7-7045e2607e41",
+        "liveness": "unverifiable",
+        "terminal": "term_928b88ec-265e-439f-9fa2-1f6341961e40",
         "terminalState": "retained",
-        "workspace": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/src/app",
+        "workspace": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/src/app",
         "host": "local",
-        "next": "orca-ide orchestration worker-show --dispatch ctx_3bb4468c73a5"
+        "attention": [
+          "unverifiable"
+        ]
       },
       {
-        "dispatchId": "ctx_dedfef768c64",
-        "taskId": "task_5ec85ca32420",
+        "dispatchId": "ctx_8fa4491ad7af",
+        "taskId": "task_78b6008119f2",
         "state": "ready",
         "outcome": "in_progress",
         "liveness": "live",
         "agent": "claude",
-        "terminal": "term_63ff35ef-81ce-4927-b221-923342f776d9",
+        "terminal": "term_5705258a-c8e8-4517-a140-8671e86342be",
         "terminalState": "retained",
-        "workspace": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM3179GKVH4722D0AVQYM8",
+        "workspace": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHC",
         "host": "local"
       },
       {
-        "dispatchId": "ctx_73b02daa9cff",
-        "taskId": "task_86084c402263",
+        "dispatchId": "ctx_5d07744cf395",
+        "taskId": "task_72607d3920ff",
         "state": "succeeded",
         "liveness": "exited",
-        "terminal": "term_a424b3ad-56e6-4a60-85f5-1119b5fb3569",
+        "terminal": "term_a8836626-e12c-4ad9-800e-83bc5cbe1e7c",
         "terminalState": "released",
-        "workspace": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2TKZC8F199DJJS5TBZ04",
+        "workspace": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHB",
         "host": "local"
       },
       {
-        "dispatchId": "ctx_e417e8f105cc",
-        "taskId": "task_2c9305b52aac",
+        "dispatchId": "ctx_e9e25f6e0446",
+        "taskId": "task_50080d81de04",
         "state": "succeeded",
         "liveness": "exited",
-        "terminal": "term_0cf41f56-b8e1-406e-b443-89b562b16dae",
+        "terminal": "term_d01988ce-cfdc-40b0-81cd-13f312c7ab26",
         "terminalState": "released",
-        "workspace": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4",
+        "workspace": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHA",
         "host": "local"
       }
     ],
     "scope": {
-      "run": "run_c11530881db6",
-      "source": "bound"
+      "run": "run_04c7a994db78",
+      "source": "flag"
     }
   }
 }

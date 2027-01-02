@@ -1,25 +1,25 @@
 {
-  "id": "02f2c73b-c909-4f35-a2ec-6f8a4e376a18",
+  "id": "97fba95e-1e46-4f13-bbda-086d78ce7004",
   "ok": true,
   "result": {
-    "runId": "run_c11530881db6",
-    "dispatchId": "ctx_dedfef768c64",
-    "deliveryId": "delivery_52764506ad7a",
+    "runId": "run_2d6c8ce622aa",
+    "dispatchId": "ctx_91211564873b",
+    "deliveryId": "delivery_76dda2241058",
     "messages": [
       {
-        "id": "msg_f5dfe7dee5c8",
-        "run_id": "run_c11530881db6",
+        "id": "msg_8e3d85635f0d",
+        "run_id": "run_2d6c8ce622aa",
         "delivery_contract": "current_delivery",
-        "from_handle": "run:run_c11530881db6",
-        "to_handle": "dispatch:ctx_dedfef768c64",
+        "from_handle": "run:run_2d6c8ce622aa",
+        "to_handle": "dispatch:ctx_91211564873b",
         "subject": "Re: Question",
-        "body": "Your coordinator stopped without answering your question and has no worker running for it. Decide it yourself and say what you chose when you report. If an answer comes later, it still reaches you.",
+        "body": "Your coordinator's turn ended without an answer to your question; it may be asking the user. If only the user can decide, end your turn: an answer wakes you. Otherwise decide yourself and say what you chose when you report.",
         "type": "status",
         "priority": "normal",
-        "thread_id": "msg_c7a6535759f5",
+        "thread_id": "msg_40d4453f2566",
         "payload": null,
-        "created_at": "2026-12-25T03:32:17Z",
-        "delivered_at": "2026-12-25T03:32:17Z"
+        "created_at": "2027-01-02T08:37:59Z",
+        "delivered_at": null
       }
     ],
     "count": 1,
@@ -30,11 +30,11 @@
     "cancelled": false,
     "connectionLost": false,
     "mutation": {
-      "requestId": "9687e025-8ccf-47ad-ad41-65b89f3cd05f",
+      "requestId": "e8b250e9-3f6f-42d1-ba74-4b8d2f263bc4",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

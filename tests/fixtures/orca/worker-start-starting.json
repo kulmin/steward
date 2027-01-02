@@ -1,13 +1,13 @@
 {
-  "id": "760da307-f044-40dc-a2fd-d430f3f752ec",
+  "id": "f7756b62-cfa4-4871-a2e6-a8904de684fd",
   "ok": true,
   "result": {
-    "runId": "run_c11530881db6",
-    "taskId": "task_b4e64376baf1",
-    "dispatchId": "ctx_3bb4468c73a5",
+    "runId": "run_04c7a994db78",
+    "taskId": "task_67364bf3ae07",
+    "dispatchId": "ctx_763bd3c128e2",
     "state": "starting",
     "stage": "awaiting_agent",
-    "readyBy": "2026-12-25T03:45:03.615Z",
+    "readyBy": "2027-01-02T08:44:28.033Z",
     "setup": {
       "requested": "not_applicable",
       "effective": "not_applicable",
@@ -26,7 +26,8 @@
         "agent": null,
         "model": null,
         "effort": null
-      }
+      },
+      "effectiveSource": "unavailable"
     },
     "mode": {
       "mode": "terminal",
@@ -39,7 +40,7 @@
       {
         "kind": "worktree",
         "action": "reused",
-        "id": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/src/app"
+        "id": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/src/app"
       },
       {
         "kind": "setup",
@@ -50,29 +51,29 @@
         "kind": "terminal",
         "role": "agent",
         "action": "reused",
-        "id": "term_08b20808-db0c-4ee0-a1c7-7045e2607e41"
+        "id": "term_928b88ec-265e-439f-9fa2-1f6341961e40"
       }
     ],
-    "screen": "user@host:/Projects/project/src/app$ exec claude\nworking",
+    "screen": "bash-5.3$ /shared/slow/claude\nworking",
     "residualResources": [],
     "nextCommands": [
-      "orca-ide orchestration worker-show --dispatch ctx_3bb4468c73a5 --json",
-      "orca-ide terminal read --terminal term_08b20808-db0c-4ee0-a1c7-7045e2607e41 --screen",
-      "orca-ide orchestration worker-stop --dispatch ctx_3bb4468c73a5 --json"
+      "orca-ide orchestration worker-show --dispatch ctx_763bd3c128e2 --json",
+      "orca-ide terminal read --terminal term_928b88ec-265e-439f-9fa2-1f6341961e40 --screen",
+      "orca-ide orchestration worker-stop --dispatch ctx_763bd3c128e2 --json"
     ],
-    "next": "Worker term_08b20808-db0c-4ee0-a1c7-7045e2607e41 (Dispatch ctx_3bb4468c73a5) is live, but its agent isn't ready yet. Orca types the task in once it is, and you're told when it reports; if it isn't ready by 2026-12-25T03:45:03.615Z, the start fails and you're told then. Carry on with other work or end your turn; starting this task again would run it twice. If you think this launch has hung, because its screen (`orca terminal read --terminal term_08b20808-db0c-4ee0-a1c7-7045e2607e41 --screen`) shows something a fresh start would fix, stop it with `orca orchestration worker-stop --dispatch ctx_3bb4468c73a5` and retry it with `orca orchestration worker-start --task task_b4e64376baf1 --retry-of ctx_3bb4468c73a5`.",
+    "next": "Worker term_928b88ec-265e-439f-9fa2-1f6341961e40 (Dispatch ctx_763bd3c128e2) is live, but its agent isn't ready yet. Orca types the task in once it is, and you're told when it reports; if it isn't ready by 2027-01-02T08:44:28.033Z, the start fails and you're told then. Carry on with other work or end your turn; starting this task again would run it twice. If you think this launch has hung, because its screen (`orca terminal read --terminal term_928b88ec-265e-439f-9fa2-1f6341961e40 --screen`) shows something a fresh start would fix, stop it with `orca orchestration worker-stop --dispatch ctx_763bd3c128e2` and retry it with `orca orchestration worker-start --task task_67364bf3ae07 --retry-of ctx_763bd3c128e2`.",
     "keepOpenByDefault": false,
     "run": {
-      "id": "run_c11530881db6",
+      "id": "run_04c7a994db78",
       "objective": "steward project",
       "created": false
     },
     "mutation": {
-      "requestId": "18af01ae-9401-49a1-a7fd-b6b166902de5",
+      "requestId": "e3b3d57f-71c1-4735-b393-e3c7bfa7089c",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

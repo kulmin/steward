@@ -1,23 +1,23 @@
 {
-  "id": "f7cf4ee1-b72e-4c4f-90a9-3bd93bae02d3",
+  "id": "5f1918bc-0785-4a1b-8244-6808471d9165",
   "ok": true,
   "result": {
     "worktree": {
-      "id": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM3179GKVH4722D0AVQYM8",
+      "id": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHC",
       "identity": {
-        "key": "wt2:local:21da33ed-3012-46fe-a2c8-20afa6af8527",
+        "key": "wt2:local:9a041256-5e09-4c5f-bfa9-cb1799cec4a0",
         "executionHostId": "local",
-        "instanceId": "21da33ed-3012-46fe-a2c8-20afa6af8527"
+        "instanceId": "9a041256-5e09-4c5f-bfa9-cb1799cec4a0"
       },
-      "instanceId": "21da33ed-3012-46fe-a2c8-20afa6af8527",
-      "repoId": "87ffafa2-4882-48df-a8e7-92033730fcb7",
+      "instanceId": "9a041256-5e09-4c5f-bfa9-cb1799cec4a0",
+      "repoId": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c",
       "hostId": "local",
-      "path": "/Projects/project/local/worktrees/lane_01MANM3179GKVH4722D0AVQYM8",
-      "head": "24ec2b41ac03e1886ca8b3d97106aa14b44c2547",
-      "branch": "refs/heads/steward/lane_01manm3179gkvh4722d0avqym8",
+      "path": "/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHC",
+      "head": "28497b680c3b3c8801e738e7fb9a53b5c59e3d11",
+      "branch": "refs/heads/steward/lane_01mbaqwwa7st4b5p2ybckmzvhc",
       "isBare": false,
       "isMainWorktree": false,
-      "displayName": "steward/lane_01manm3179gkvh4722d0avqym8",
+      "displayName": "steward/lane_01mbaqwwa7st4b5p2ybckmzvhc",
       "displayNameMode": "automatic",
       "comment": "",
       "linkedIssue": null,
@@ -35,16 +35,16 @@
       "isArchived": false,
       "isUnread": false,
       "isPinned": false,
-      "sortOrder": 1798169528316,
-      "lastActivityAt": 1798169528688,
+      "sortOrder": 1798878800897,
+      "lastActivityAt": 1798878825082,
       "workspaceStatus": "in-progress",
       "parentWorktreeId": null,
       "childWorktreeIds": [],
       "lineage": null,
       "git": {
-        "path": "/Projects/project/local/worktrees/lane_01MANM3179GKVH4722D0AVQYM8",
-        "head": "24ec2b41ac03e1886ca8b3d97106aa14b44c2547",
-        "branch": "refs/heads/steward/lane_01manm3179gkvh4722d0avqym8",
+        "path": "/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHC",
+        "head": "28497b680c3b3c8801e738e7fb9a53b5c59e3d11",
+        "branch": "refs/heads/steward/lane_01mbaqwwa7st4b5p2ybckmzvhc",
         "isBare": false,
         "isMainWorktree": false
       },
@@ -57,12 +57,12 @@
       "parent": null,
       "address": {
         "environment": "local",
-        "worktree": "identity:wt2:local:21da33ed-3012-46fe-a2c8-20afa6af8527",
-        "line": "--environment local --worktree identity:wt2:local:21da33ed-3012-46fe-a2c8-20afa6af8527"
+        "worktree": "identity:wt2:local:9a041256-5e09-4c5f-bfa9-cb1799cec4a0",
+        "line": "--environment local --worktree identity:wt2:local:9a041256-5e09-4c5f-bfa9-cb1799cec4a0"
       }
     }
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

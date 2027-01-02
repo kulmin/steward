@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from steward import orca, scrub
 from steward.dispatch import Work
-from steward.refusals import Written
+from steward.refusals import Marked, Written
 
 # Milliseconds Orca may take to make a worker ready, below `orca.CALL_TIMEOUT`: past it Orca still answers,
 # with the dispatch it made, so steward can fence that dispatch instead of losing track of a starting agent.
@@ -20,6 +20,10 @@ READINESS = "agent_readiness"  # the stage of a start whose agent did not become
 # (recorded: `worker-start-starting.json`), where 1.4.269 failed it at READINESS: Orca still waits and types
 # the brief once the agent is ready, unless the dispatch is stopped first (`stop_worker`)
 STARTING = "starting"
+# The outcomes of a stopped worker's helper that Orca counts as ended. Any other may still be at work: one
+# whose stop is `unconfirmed`, one the user keeps open (`kept_open`, which Orca says only of one not settled),
+# and one `starting`, which Orca stops only once its start ends (orca-ide 1.4.310 to 1.4.329's source)
+HELPER_ENDED = ("stopped", "already_finished")
 
 
 class Unbound(orca.Unanswered):
@@ -221,14 +225,31 @@ def stop_worker(environ: Mapping[str, str], dispatch: str) -> str:
     still waiting for its agent, whose brief it then never types, as it tells that wait and the stop apart
     in one step; one whose brief it typed, on a terminal steward opened, it answers `stop_unknown`, or
     refuses (`dispatch_inactive`) while it types it, and refuses a second stop of a `stop_unknown` one alike
-    (its source)."""
-    result = orca.call(environ, "orchestration", "worker-stop", "--dispatch", dispatch)
-    state = orca.get(result, "state", str, "worker-stop")
-    return (
-        f"already {state}"
-        if orca.get(result, "alreadySettled", bool, "worker-stop", optional=True)
-        else state
-    )
+    (its source).
+
+    Orca stops the helper workers it started too, which may work in the same worktree, and answers what became
+    of each: OrcaError, naming them, unless all have ended, whatever the worker's own state (#920)."""
+    verb = "worker-stop"
+    result = orca.call(environ, "orchestration", verb, "--dispatch", dispatch)
+    state = orca.get(result, "state", str, verb)
+    running = []
+    for index, helper in enumerate(orca.get(result, "helpers", list, verb, optional=True) or []):
+        outcome = orca.get(helper, "outcome", str, f"{verb}: helpers[{index}]")
+        if outcome not in HELPER_ENDED:
+            running.append(f"{orca.get(helper, 'dispatchId', str, f'{verb}: helpers[{index}]')} ({outcome})")
+    # Why Orca could not stop or list helpers on the worker's host
+    unstopped = [
+        Written(why)
+        for field in ("helperStopError", "helperWarning")
+        if (why := orca.get(result, field, str, verb, optional=True))
+    ]
+    if running or unstopped:
+        at_work = "a helper worker it started may still be at work"
+        step = "close that helper's terminal in Orca first"
+        refusal = Marked((f"orchestration {verb}: {at_work}; {step}",))
+        refusal = refusal.marked("The helpers", *([Written(", ".join(running))] if running else []))
+        raise orca.OrcaError(*refusal.marked("Orca said", *unstopped))
+    return f"already {state}" if orca.get(result, "alreadySettled", bool, verb, optional=True) else state
 
 
 def release_worker(environ: Mapping[str, str], dispatch: str) -> str:

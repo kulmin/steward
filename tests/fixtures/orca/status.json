@@ -14,25 +14,36 @@
       "state": "ready",
       "reachable": true,
       "connectionState": "connected",
-      "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be",
-      "appVersion": "1.4.322",
+      "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93",
+      "appVersion": "1.4.329",
       "remoteUpdateSupport": {
-        "installMode": "unsupported-headless-serve",
-        "automatic": false,
-        "reason": "manual-service-update-required"
+        "installMode": "supervised-headless-serve",
+        "automatic": true,
+        "reason": "available",
+        "distribution": {
+          "kind": "server",
+          "arch": "x64"
+        }
       },
       "capabilities": [
         "emulator.opening-preferences.v1",
         "emulator.shutdown-active-device.v1",
         "emulator.shared-workspace-stream.v1"
       ],
-      "degradations": []
+      "degradations": [
+        {
+          "code": "browser_unavailable",
+          "capability": "browser.headless.v1",
+          "message": "Browser automation has no backend on this host. Install the Orca desktop app, or set ORCA_BROWSER_EXECUTABLE to a Chromium executable.",
+          "reason": "unconfigured"
+        }
+      ]
     },
     "graph": {
       "state": "ready"
     }
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

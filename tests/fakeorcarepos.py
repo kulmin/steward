@@ -204,7 +204,7 @@ def worktree_rm(args):
             elif removed.returncode and os.path.lexists(path / ".git") and not gitdir.exists():
                 failed = trashed(path)
             elif removed.returncode:
-                failed = removed.stderr.strip()
+                failed = f"Failed to force delete worktree at {path}. {removed.stderr.strip()}"
         finally:
             if failed is not None:
                 refused.write_text(failed)
@@ -215,7 +215,7 @@ def worktree_rm(args):
     os.waitpid(removal, 0)
     if refused.exists():
         answer = fixture("worktree-rm-trashed")
-        answer["error"]["message"] = f"Failed to force delete worktree at {path}. {refused.read_text()}"
+        answer["error"]["message"] = refused.read_text()
         emit(answer, 1)
     ok(fixture("worktree-rm")["result"])
 
@@ -238,6 +238,7 @@ def trashed(path):
     shutil.rmtree(trash, ignore_errors=True)
     if not os.path.lexists(trash):
         return None
-    recorded = fixture("worktree-rm-trashed")["error"]["message"]
-    _, _, said = recorded.removeprefix("Failed to force delete worktree at ").partition(". ")
-    return said.replace(re.search(r"[^ ]*/\.orca-trash-[0-9a-f-]{36}", said)[0], str(trash))
+    said = fixture("worktree-rm-trashed")["error"]["message"]
+    recorded_path = re.search(r"worktree at ([^ ]*)\. ", said)[1]
+    recorded_trash = re.search(r"[^ ]*/\.orca-trash-[0-9a-f-]{36}", said)[0]
+    return said.replace(recorded_trash, str(trash)).replace(recorded_path, str(path))

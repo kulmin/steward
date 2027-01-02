@@ -531,7 +531,7 @@ takes descriptors.
   `orca`, the one in `$ORCA_CLI_BIN_DIR`, which Orca's terminals set there, else in `/Applications/Orca.app`,
   #610; never a bare `orca`, which may be another program, on Linux the GNOME screen reader) and
   which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite
-  proved (`orca.PROVEN`, orca-ide 1.4.322, whose answers on a scratch serve are the recorded ones, #841),
+  proved (`orca.PROVEN`, orca-ide 1.4.329, whose answers on a scratch serve are the recorded ones, #920),
   else a WARN naming the version to re-prove (#546); whether it is
   reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
@@ -855,7 +855,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   on answers `worktree rm` only once that removal ended, and steward deletes what is left only after Orca
   answered that it removed the tree (1.4.305 so answers one whose `.git` the lane deleted, all in it left),
   has no record of it, or ended a removal git refused (`Failed to force delete worktree at …`, as for a file
-  it cannot delete, Orca keeping its record of the tree), and names whatever neither deletion took. A `.git`
+  it cannot delete, Orca keeping its record of the tree; 1.4.329 says first that it moved the tree aside, when
+  it did, #920), and names whatever neither deletion took. A `.git`
   the lane redirected or made a link, which 1.4.322 refuses at every retry before it ends the tree's
   terminals, steward first puts back as git made it, so Orca ends them, removes the tree and drops its record
   (#841): it writes the file in the lane's git directory and renames it over the changed one, so a retire cut
@@ -2143,7 +2144,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   - A lane that asks gets Orca's pointer ("You have 1 orchestration message") typed into its terminal for
     the coordinator's reply. When the coordinator's agent was not in a turn as the question was taken, it
     also gets one for Orca's notice on the ask ("Your coordinator stopped without answering your
-    question"). Orca types them even once `lane ask --resume` has read that mail (#634; orca-ide
+    question", or on 1.4.329 "Your coordinator's turn ended without an answer to your question" while that
+    agent still runs, #920). Orca types them even once `lane ask --resume` has read that mail (#634; orca-ide
     1.4.310). Typed while a stand-in agent works, the pointer waits as queued input in its terminal until its Stop,
     which comes right after `lane done` for its last turn. The agent would likely take it as a new prompt
     and spend one short turn on a check that finds nothing, which is unverified. The

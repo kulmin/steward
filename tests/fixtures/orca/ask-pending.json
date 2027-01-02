@@ -1,21 +1,21 @@
 {
-  "id": "202f3737-3044-4a1b-aae7-b69e5bc904bc",
+  "id": "5805c199-6606-4fa3-8d67-4608c3690e4c",
   "ok": true,
   "result": {
     "answer": null,
-    "messageId": "msg_c7a6535759f5",
-    "threadId": "msg_c7a6535759f5",
+    "messageId": "msg_40d4453f2566",
+    "threadId": "msg_40d4453f2566",
     "pending": true,
     "timedOut": false,
     "cancelled": false,
     "connectionLost": false,
     "next": "End your turn; Orca wakes you with the answer.",
     "mutation": {
-      "requestId": "9a24547b-5ba0-44f9-9211-c6515060a902",
+      "requestId": "d26ae973-e209-4f5a-b51d-68c5a8379c08",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

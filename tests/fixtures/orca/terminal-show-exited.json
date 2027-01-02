@@ -1,22 +1,22 @@
 {
-  "id": "8825cba8-6f0b-4e11-900f-fb7984aaaeaf",
+  "id": "c4d30439-980a-4ea6-958c-8a219a63ceb2",
   "ok": true,
   "result": {
     "terminal": {
-      "handle": "term_0cf41f56-b8e1-406e-b443-89b562b16dae",
-      "ptyId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4@@0d16d266",
-      "incarnationId": "fbdcee0a-e4de-4181-be27-429b32cd9b42",
+      "handle": "term_a8836626-e12c-4ad9-800e-83bc5cbe1e7c",
+      "ptyId": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHB@@60ceaeda",
+      "incarnationId": "dcff9185-7075-4f45-abec-4a107ac0a57f",
       "orphaned": true,
-      "worktreeId": "87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4",
-      "worktreePath": "/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4",
-      "branch": "refs/heads/steward/lane_01manm2ep3r3b3qydyev0q1yk4",
-      "tabId": "pty:87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4@@0d16d266",
-      "leafId": "pty:87ffafa2-4882-48df-a8e7-92033730fcb7::/Projects/project/local/worktrees/lane_01MANM2EP3R3B3QYDYEV0Q1YK4@@0d16d266",
-      "title": "lane_01MANM2EP3R3B3QYDYEV0Q1YK4",
+      "worktreeId": "3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHB",
+      "worktreePath": "/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHB",
+      "branch": "refs/heads/steward/lane_01mbaqwwa7st4b5p2ybckmzvhb",
+      "tabId": "pty:3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHB@@60ceaeda",
+      "leafId": "pty:3a1d8659-2b06-4ec1-8708-b67ebe0cd42c::/Projects/project/local/worktrees/lane_01MBAQWWA7ST4B5P2YBCKMZVHB@@60ceaeda",
+      "title": "lane_01MBAQWWA7ST4B5P2YBCKMZVHB",
       "connected": false,
       "writable": false,
-      "lastOutputAt": 1798169518628,
-      "preview": "eat --phase testing: exit 0\n● steward lane check: exit 0\n● steward lane ask --question 'Live check: pick a or b?' --options a,b: exit 0\n● rec terminal show --terminal term_0cf41f56-b8e1-406e-b443-89b562b16dae --json: exit 0\n● steward lane done --outcome succeeded --body 'Live check stand-in': exit 0",
+      "lastOutputAt": 1798878824522,
+      "preview": "bash-5.3$ claude --dangerously-skip-permissions --setting-sources user --model haiku\nResume this session with:\nclaude --dangerously-skip-permissions --setting-sources user --model haiku --resume e0fc5b9f-eda4-45b4-9dde-471a67852bd1\nbash-5.3$",
       "exitCause": {
         "kind": "operator_close"
       },
@@ -27,6 +27,6 @@
     }
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

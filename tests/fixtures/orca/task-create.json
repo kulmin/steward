@@ -1,14 +1,14 @@
 {
-  "id": "204bf6b5-0c83-452b-910e-407a33c5ca03",
+  "id": "5817b6af-d906-456d-b394-8860a8929ef1",
   "ok": true,
   "result": {
     "task": {
-      "id": "task_8359aebcae80",
-      "run_id": "run_7e15ae3d7184",
+      "id": "task_f8d0d3bebb20",
+      "run_id": "run_63c8955e1ac7",
       "parent_id": null,
-      "created_by_terminal_handle": "term_4c09c9bf-f4aa-41d4-a4d5-299ae0943cbf",
-      "created_by_pane_key": "5231fe0d-731d-4c82-a8f0-3aac12929980:16dfe89e-95ab-45fa-8ff1-fc709a4abdca",
-      "created_by_process_incarnation": "ac64e4c0-a5e6-4979-84d1-6308590e5b03::/Projects/project@@06801346:9db8be1f-36b9-4012-a31b-396dde4bff7f",
+      "created_by_terminal_handle": "term_5e4ce8b0-f128-4a1a-8e32-a5daed2c887a",
+      "created_by_pane_key": "5ba9f321-f208-459b-8644-186ef283a795:6790373e-afae-4aca-a075-bc0e4db8eaf2",
+      "created_by_process_incarnation": "7d08dc33-c841-4088-b4d9-1d3c4cbcdb8f::/Projects/project@@4ed1f3ed:a6058571-bdef-4a11-ae3a-ad4bcd3ccfb2",
       "created_by_run_generation": 1,
       "task_title": "slow",
       "display_name": "slow",
@@ -16,15 +16,15 @@
       "status": "ready",
       "deps": "[]",
       "result": null,
-      "created_at": "2026-12-25 03:29:18",
+      "created_at": "2027-01-02 08:28:29",
       "completed_at": null
     },
     "mutation": {
-      "requestId": "1ff447a3-d8c1-467b-96e9-af4f980debbf",
+      "requestId": "6c6ca5bf-1124-47f4-a449-86bc96959068",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "0d8834cb-ad94-4b42-9661-0edfa7a544be"
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
   }
 }

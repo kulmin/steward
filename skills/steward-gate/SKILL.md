@@ -45,8 +45,9 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    violation of it, DRY, KISS or any numbered rule, is **REAL** and requires a **CHANGES REQUESTED** verdict.
    Specify the shared, simpler or cleaner form the author must use in this PR. For a visible change, judge its
    before and after screenshots as the owner would: an ugly or out-of-place result is REAL. "What is this
-   ugly piece of garbage?" Of what else the body says, only a statement that is untrue is a finding, never one
-   that could say more. Keep the body as you read it in your `Scratch` folder, for step 7.
+   ugly piece of garbage?" What else the body says is a finding only when it is untrue or breaks a rule of the
+   lane contract, the project or the issue, never because it could say more. Keep the body as you read it in
+   your `Scratch` folder, for step 7.
 5. **Check the tests the PR adds or touches** against the six test-worth criteria. A new test that fails one
    is REAL (ask for its deletion); an absence guard is REAL wherever the PR touches it.
 6. **Check the project rules appended to your brief**, each one, on the diff.
@@ -62,13 +63,15 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    valid finding from now on, we have no time pressure anymore"
 
    **When the PR body's text alone needs a cure,** with no new REAL finding in code, tests or docs, ask the
-   coordinator to correct it before you post. Ask once, with every such finding: the statement as it stands,
-   its replacement, checked as you check a finding, and what shows both. Write the question to a file in
-   `Scratch` and pass it as `--question "$(cat <file>)"`, then repeat `steward lane ask --resume <id> --wait
-   <s>`, `<s>` below your tool's time limit, until the reply or 20 minutes after the ask.
+   coordinator to correct it before you post. Ask once, with every such finding: the text as it stands, its
+   replacement (the text to add where some is missing, none where it only has to go), checked as you check
+   a finding, and what shows both. Write the question to a file in `Scratch` and pass it as
+   `--question "$(cat <file>)"`, then repeat `steward lane ask --resume <id> --wait <s>`, `<s>` below your
+   tool's time limit, until the reply or 20 minutes after the ask.
    - On the reply, check the head again (step 1) and compare the body with the one you kept. Read each changed
-     line, asked for or not, as in step 4, and post by what the body says now: CHANGES REQUESTED when it
-     still holds a finding, an old or a new one, with no second ask, else CLEAN.
+     line, asked for or not, as in step 4, and rule each finding the reply declines again, on the evidence it
+     gives. Then post by what the body says now: CHANGES REQUESTED when it still holds a finding, an old or a
+     new one, else CLEAN.
    - Without a reply by then, post CHANGES REQUESTED with the findings you asked about.
 8. **Post the verdict** as one pull-request review, which is one write: `commit_id` the head, `event`
    `COMMENT`, the verdict as `body` and no `comments`. Every finding goes in the body with its file and line:

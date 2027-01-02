@@ -91,6 +91,8 @@ TAIL = "ghp_" + "A1b2" * 9 + " " + "e" * 459  # the last 500 characters, which s
         ("", "", "worker-start exited 1 with no output"),
         (json.dumps({"ok": False}), "", "worker-start: the output is neither ok nor an error"),
         (json.dumps({"result": {}}), "", "worker-start: the output is neither ok nor an error"),
+        # One without the state its reader tells it apart by is never taken as done (#920)
+        (json.dumps({"ok": False, "result": {}}), "", "worker-start: the output is neither ok nor an error"),
         (
             json.dumps({"ok": False, "error": {"code": "c"}}),
             "",
@@ -109,6 +111,7 @@ TAIL = "ghp_" + "A1b2" * 9 + " " + "e" * 459  # the last 500 characters, which s
         "no output",
         "no error",
         "no ok",
+        "no state",
         "no message",
     ],
 )

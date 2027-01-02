@@ -203,8 +203,9 @@ def worker_stop(args):
     """As orca-ide 1.4.305's `beginWorkerStop` and its CLI handler answer from the worker's state: a settled
     one its own state, settled already; a start still waiting for its agent `stopped`, its dispatch failed;
     one whose brief it typed `stop_unknown`, its dispatch left as it is, as Orca cannot close a terminal it
-    did not open; any other (`stop_unknown`, a second stop) refused `dispatch_inactive`. A stop closes the
-    dispatch's open questions."""
+    did not open, and `ok: false` with that result from 1.4.329 on (recorded: `worker-stop-unknown.json`); any
+    other (`stop_unknown`, a second stop) refused `dispatch_inactive`. A stop closes the dispatch's open
+    questions."""
     with state() as data:
         dispatch = data["dispatches"].get(args["dispatch"])
         if dispatch is None or os.environ.get("FAKE_ORCA_FORGETS_DISPATCHES"):
@@ -221,8 +222,8 @@ def worker_stop(args):
             dispatch |= {"status": "failed", "worker": "stopped"}
             ok(result | {"state": "stopped", "alreadySettled": False})
         dispatch["worker"] = "stop_unknown"
-    lost = "The worker terminal is external; no terminal was closed."
-    ok(result | {"state": "stop_unknown", "alreadySettled": False, "lastError": lost})
+    unknown = fixture("worker-stop-unknown")
+    emit(unknown | {"result": unknown["result"] | {"dispatchId": args["dispatch"]}}, 1)
 
 
 def closed(data, dispatch):

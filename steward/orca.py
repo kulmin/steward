@@ -275,11 +275,15 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
     if document.get("ok") is not True:
         error = document.get("error") if isinstance(document.get("error"), dict) else {}
         code, message = (word if isinstance(word := error.get(k), str) else "" for k in ("code", "message"))
-        if not (code or message):  # Orca named no error: an answer steward does not read
+        if code or message:
+            unnamed = "" if message else "Orca gave no error message: "
+            said = Written(": ".join(word for word in (code, message) if word))
+            raise OrcaError(f"{verb}: {unnamed}", said=said, code=error.get("code"))
+        # One that names its `state` is that outcome, which its reader tells apart: from 1.4.329 on, a stop or
+        # release Orca could not confirm (recorded: `worker-stop-unknown.json`, #920)
+        result = document.get("result")
+        if document.get("ok") is not False or not isinstance(result, dict) or "state" not in result:
             raise ContractError(f"{verb}: the output is neither ok nor an error")
-        unnamed = "" if message else "Orca gave no error message: "
-        said = Written(": ".join(word for word in (code, message) if word))
-        raise OrcaError(f"{verb}: {unnamed}", said=said, code=error.get("code"))
     result = document.get("result")
     if not isinstance(result, dict):
         raise ContractError(f"{verb}: result is missing or not an object")

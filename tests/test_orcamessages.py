@@ -13,7 +13,7 @@ from faketools import FIXTURES
 from helpers import steward
 from orcafixtures import answered, data_of, flag, mailbox, orca_calls, raw
 
-from steward import cli, lanelock, lanerecord, lanes
+from steward import cli, lanelock, lanerecord, lanes, orcaworkers
 from steward.orcabackend import OrcaBackend
 
 # The fixtures of the Orca lane tests
@@ -166,7 +166,8 @@ def test_an_ask_orca_closed_as_it_stopped_the_worker_leaves_the_lanes_check_work
     )
     lane = lab.started("--kind", "investigate")
     assert lab.wait(code.exists, what="the ask", lane=lane) and code.read_text() == "3\n"
-    raw("orchestration", "worker-stop", "--dispatch", data_of(lab, lane, "lane.dispatched")["dispatch"])
+    dispatch = data_of(lab, lane, "lane.dispatched")["dispatch"]
+    assert orcaworkers.stop_worker(os.environ, dispatch) == "stop_unknown"
     go.touch()
     lab.wait(checked.exists, what="the lane's check", lane=lane)
     assert checked.read_text() == "0\n"

@@ -1,0 +1,18 @@
+{
+  "id": "94bf0230-b9ea-4fd1-8d91-2ad6f5fa7458",
+  "ok": false,
+  "result": {
+    "dispatchId": "ctx_41e3e198d691",
+    "state": "stop_unknown",
+    "alreadySettled": false,
+    "processAction": "none",
+    "lastError": "The worker terminal is external; no terminal was closed.",
+    "mutation": {
+      "requestId": "3aff75b5-c1e0-424f-a204-a8a42233bfdb",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "ff0119bb-37fc-4fae-a4ec-bdc7b504ff93"
+  }
+}

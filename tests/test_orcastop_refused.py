@@ -152,6 +152,44 @@ def test_a_release_orca_refuses_as_inactive_leaves_only_the_terminal_on_record_t
     assert not Path(lanerecord.owned(lab.root, lane)["worktree"]).exists() and not worker_running(lab)
 
 
+@pytest.mark.parametrize(
+    ("lane_is", "ok", "answer", "named"),
+    [
+        ("done", False, "unconfirmed", "The helpers: ctx_helper (unconfirmed)"),
+        ("at work", False, "unconfirmed", "The helpers: ctx_helper (unconfirmed)"),
+        ("done", True, "unconfirmed", "The helpers: ctx_helper (unconfirmed)"),  # up to orca-ide 1.4.322
+        ("done", True, "kept_open", "The helpers: ctx_helper (kept_open)"),
+        ("done", True, "starting", "The helpers: ctx_helper (starting)"),
+        ("done", False, "helperStopError", "Orca said: the host did not answer"),
+    ],
+)
+def test_a_retire_keeps_the_tree_while_a_helper_its_lane_started_may_still_write_there(
+    lab, monkeypatch, lane_is, ok, answer, named
+):
+    # Orca answers a stop with what became of the worker's helpers, whatever the worker's own state: each
+    # retire keeps the tree until all of them ended, also one after a stop Orca could not confirm, whose
+    # second stop it refuses without a word of them (#920).
+    done = "steward lane done --outcome succeeded --body done; " if lane_is == "done" else ""
+    lab.set_behaviour(f"{done}exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    if done:
+        lab.wait_kind(lane, "lane.done")
+    worktree = Path(lanerecord.owned(lab.root, lane)["worktree"])
+    ended = {"dispatchId": "ctx_ended", "outcome": "already_finished"}
+    helpers = {"helpers": [ended, {"dispatchId": "ctx_helper", "outcome": answer}]}
+    if answer == "helperStopError":
+        helpers = {answer: "the host did not answer"}
+    monkeypatch.setenv("FAKE_ORCA_HELPERS", json.dumps({"ok": ok} | helpers))
+    for _ in range(2):
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+        assert kept.returncode == 1 and lab.status(lane) == "stopped", kept.stderr
+        assert "close that helper's terminal in Orca first); retire or resume" in kept.stderr, kept.stderr
+        assert kept.stderr.endswith(f". {named}\n") and worktree.is_dir(), kept.stderr
+    monkeypatch.setenv("FAKE_ORCA_HELPERS", json.dumps({"helpers": [ended]}))
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not worktree.exists(), retired.stderr
+
+
 CLOSE = "close it, then retire or resume {lane} again, with `--agent-stopped` once it is stopped"
 NOT_ON_RECORD = (
     "and no terminal of it is on record here; close it yourself, then retire or resume {lane} again with "

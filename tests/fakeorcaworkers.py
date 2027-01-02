@@ -28,9 +28,13 @@ next page's `nextCursor` while more follow, each as a running one whose agent Or
 (recorded: `worker-list-unhooked.json`).
 FAKE_ORCA_FORGETS_DISPATCHES answers every `worker-stop` `dispatch_not_found`, as an Orca that restarted does,
 and leaves the dispatch's terminal running and shown.
+FAKE_ORCA_HELPERS, a JSON object, is what each `worker-stop` Orca does not refuse adds to its result of the
+worker's helpers (`helpers`, `helperStopError`), and, as `ok`, whether it answers so with `ok: true` (its
+source).
 """
 
 import copy
+import json
 import os
 import sys
 import time
@@ -204,26 +208,33 @@ def worker_stop(args):
     one its own state, settled already; a start still waiting for its agent `stopped`, its dispatch failed;
     one whose brief it typed `stop_unknown`, its dispatch left as it is, as Orca cannot close a terminal it
     did not open, and `ok: false` with that result from 1.4.329 on (recorded: `worker-stop-unknown.json`); any
-    other (`stop_unknown`, a second stop) refused `dispatch_inactive`. A stop closes the dispatch's open
-    questions."""
+    other (`stop_unknown`, a second stop) refused `dispatch_inactive`, until its terminal ends, which settles
+    it. A stop closes the dispatch's open questions."""
     with state() as data:
         dispatch = data["dispatches"].get(args["dispatch"])
         if dispatch is None or os.environ.get("FAKE_ORCA_FORGETS_DISPATCHES"):
             emit(fixture("error"), 1)
+        if dispatch["worker"] == "stop_unknown" and held_terminal(data, dispatch["terminal"]).get("closed"):
+            dispatch |= {"status": "failed", "worker": "stopped"}
         was = dispatch["worker"]
         result = fixture("worker-stop")["result"] | {"dispatchId": args["dispatch"], "state": was}
         if was in SETTLED:
-            ok(result | {"alreadySettled": True})
+            stop_answered(result | {"alreadySettled": True})
         if was not in ("starting", "ready"):
             said = f"Dispatch {args['dispatch']} cannot stop from {was}."
             refuse("dispatch_inactive", said)
         closed(data, args["dispatch"])
         if was == "starting":
             dispatch |= {"status": "failed", "worker": "stopped"}
-            ok(result | {"state": "stopped", "alreadySettled": False})
+            stop_answered(result | {"state": "stopped", "alreadySettled": False})
         dispatch["worker"] = "stop_unknown"
-    unknown = fixture("worker-stop-unknown")
-    emit(unknown | {"result": unknown["result"] | {"dispatchId": args["dispatch"]}}, 1)
+    stop_answered(fixture("worker-stop-unknown")["result"] | {"dispatchId": args["dispatch"]}, False)
+
+
+def stop_answered(result, confirmed=True):
+    helpers = json.loads(os.environ.get("FAKE_ORCA_HELPERS", "{}"))
+    answered = helpers.pop("ok", confirmed)
+    emit({"id": "fake", "ok": answered, "result": result | helpers}, 0 if answered else 1)
 
 
 def closed(data, dispatch):

@@ -280,7 +280,8 @@ def _result(verb: str, code: int, out: str, err: str) -> dict:
             said = Written(": ".join(word for word in (code, message) if word))
             raise OrcaError(f"{verb}: {unnamed}", said=said, code=error.get("code"))
         # One that names its `state` is that outcome, which its reader tells apart: from 1.4.329 on, a stop or
-        # release Orca could not confirm (recorded: `worker-stop-unknown.json`, #920)
+        # release Orca could not confirm (recorded: `worker-stop-unknown.json`, #920), or a stop, whatever its
+        # `state`, that left a helper of the worker unconfirmed (its source; `orcaworkers.stop_worker`)
         result = document.get("result")
         if document.get("ok") is not False or not isinstance(result, dict) or "state" not in result:
             raise ContractError(f"{verb}: the output is neither ok nor an error")

@@ -27,7 +27,9 @@ class OrcaStop:
         worker to release, but its agent's terminal may still run (#298), as does a release Orca refuses as
         `dispatch_inactive` (`release`, #544), and a stop it refuses so: orca-ide 1.4.305 stops a worker
         once, and refuses a second stop of one it could not confirm stopped (`stop_unknown`), as every retire
-        after one that kept the tree sends (#574)."""
+        after one that kept the tree sends (#574). That refusal names none of the worker's helpers, one of
+        which may be why the tree was kept (`orcaworkers.stop_worker`), so once the terminal is gone, which
+        settles the worker in Orca, steward asks for the stop again and goes on only on its answer (#920)."""
         record = lanerecord.owned(self.root, lane)
         dispatch, terminal = record.get("dispatch"), record.get("terminal")
         # a start refused before its dispatch may leave the terminal it opened (`orcastart.OrcaStart._launch`)
@@ -37,6 +39,7 @@ class OrcaStop:
             kept = self._shut(lane, record, None, terminal, Marked(("no worker was dispatched to it",)))
             return None if agent_stopped else kept
         kept: tuple[str, ...] | None = None
+        refused = False  # whether Orca refused the stop as `dispatch_inactive`
         try:
             try:
                 orcaworkers.stop_worker(self.environ, dispatch)
@@ -45,6 +48,7 @@ class OrcaStop:
             except orca.OrcaError as error:
                 if error.code not in (orca.NO_DISPATCH, orca.INACTIVE):
                     raise
+                refused = error.code == orca.INACTIVE
                 answer = orca.said(error)  # no worker to release: only its agent's terminal may still run
             else:
                 # A settled worker's agent still idles in its terminal, which only the release closes, one
@@ -56,6 +60,8 @@ class OrcaStop:
                 if released in RELEASED and not record.get("opened"):
                     return None
             kept = self._shut(lane, record, dispatch, terminal, answer)
+            if kept is None and refused:
+                orcaworkers.stop_worker(self.environ, dispatch)
         except orca.OrcaError as error:
             kept = _unstopped(lane, error)
         return None if agent_stopped else kept

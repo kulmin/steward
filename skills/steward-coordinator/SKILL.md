@@ -89,7 +89,11 @@ Every wake runs the same steps, in one turn:
      since the ack's retire is what shows a tree that still holds work. A gate's PRE-EXISTING findings you
      file, never the gate: one issue per cause with every instance, label `found-by-gate`, after searching
      the open issues (a match gets a comment instead), and a lane for each, dispatched in the same turn.
-   - an ask: answer it with `steward lane reply <lane> --body "<answer>"`;
+   - an ask: answer it with `steward lane reply <lane> --body "<answer>"`. A gate's ask to correct the PR body
+     (`steward-gate` step 7) holds its verdict, for a short time only: check that what it shows supports each
+     replacement, make those you accept in one edit that changes nothing else, and reply which you made and why
+     not the others. While a gate runs, you alone edit the body: tell an author lane that still lives to leave
+     it and send you its changes.
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
      (`steward lane show <lane>`), then steer, restart or retire it. Where project.toml sets `save_work`,
